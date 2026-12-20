@@ -20,15 +20,10 @@ klinx/
 
 ## Engine crates come from Clinker via a git pin
 
-Klinx does not vendor the Clinker engine. The five engine crates it consumes —
-`cxl`, `clinker-core`, `clinker-record`, `clinker-schema`, and
-`clinker-channel` — are declared as git dependencies pinned to a single
-Clinker commit:
-
-```toml
-cxl = { git = "https://github.com/rustpunk/clinker", rev = "c233a38" }
-# ...and the other four, same git + rev
-```
+The workspace pins all eight Clinker dependencies to `35d3227` in
+[`Cargo.toml`](Cargo.toml). These are `cxl`, `clinker-core-types`,
+`clinker-plan`, `clinker-exec`, `clinker-record`, `clinker-schema`,
+`clinker-channel` and `clinker-lineage`.
 
 The first build fetches that commit from the public Clinker repository, so the
 initial `cargo build` needs network access. Subsequent builds use the cached
