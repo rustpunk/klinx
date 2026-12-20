@@ -65,8 +65,8 @@ ignore = [
     # update the fixture and remove this exception once cargo tree -i chrono
     # shows no remaining consumers. Other chrono advisories remain enforced.
     "RUSTSEC-2026-0543",
-    # The pinned clinker-format still requires quick-xml 0.37.5. Recheck
-    # both advisories when updating the Clinker pin (#211).
+    # Retained pending policy cleanup. The combined desktop and engine
+    # updates now resolve only quick-xml 0.41.0.
     "RUSTSEC-2026-0194",
     "RUSTSEC-2026-0195",
 ]
