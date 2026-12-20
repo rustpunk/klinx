@@ -22,7 +22,8 @@ chrono = { version = "0.4", features = ["serde"] }
 regex = "1"
 indexmap = { version = "2", features = ["serde"] }
 dioxus = { version = "=0.7.4" }
-rfd = "0.15"
+# Share the existing Dioxus desktop file dialog backend.
+rfd = { version = "0.17.2", default-features = false, features = ["xdg-portal"] }
 blake3 = { version = "1", default-features = false, features = ["pure"] }
 uuid = { version = "1", features = ["v4"] }
 dirs = "6"
