@@ -2,7 +2,7 @@
 
 ## Project Summary
 
-Klinx is a Rust 2024 workspace for a Dioxus 0.7 desktop IDE that authors Clinker YAML pipeline configurations. It contains the `klinx` desktop app crate and the `klinx-git` git abstraction crate.
+Klinx is a Rust 2024 workspace for a Dioxus 0.7 desktop IDE that authors Clinker YAML pipeline configurations. It contains the `klinx` desktop app, the `klinx-server` workspace host and the libraries both share: `klinx-core`, `klinx-api` and `klinx-git`.
 
 Detailed architecture, commands, rules, and open questions live under [docs/ai/](docs/ai/). Treat `Cargo.toml`, source, and tests as authoritative when prose disagrees.
 
@@ -26,6 +26,9 @@ Read what the task needs, when it needs it:
 
 - `crates/klinx`: Dioxus desktop IDE binary.
 - `crates/klinx-git`: CLI-backed git/VCS abstraction.
+- `crates/klinx-core`: portable pipeline views, diagnostics, lineage and YAML editing. Must compile for `wasm32-unknown-unknown`.
+- `crates/klinx-api`: compile messages and workspace contracts shared by clients.
+- `crates/klinx-server`: Linux workspace host. See [docs/server.md](docs/server.md).
 - `examples/pipelines`: sample Clinker workspace and fixtures.
 - `docs/perf.md`: performance measurement guide.
 - `.github/workflows/ci.yml`: CI command source of truth.

@@ -4,6 +4,14 @@
 
 This file is lightweight architecture/change memory for future agents. It should record durable facts, major changes, and resolved uncertainty. Do not invent past decisions.
 
+## 2026-12-23: Shared Libraries and Workspace Server
+
+- **Graph, lineage, layout and YAML patching moved from `klinx` to `klinx-core`.** The desktop keeps executor-backed recovery and reads views through `pipeline_view/mod.rs`. `klinx-api` holds the workspace contract both clients use.
+- **Inspector note edits never rebuild a stage or the document.** `yaml_patch` finds the changed entry with the YAML event parser, checks the result by parsing it, and otherwise refuses with a message. `serialize_yaml_full` is gone.
+- **`klinx-server` hosts workspaces on Linux** with demo, local and OpenID Connect modes. Guide: [../server.md](../server.md).
+- **All Clinker crates are pinned to `993c7ef64`.**
+- **TLS, signatures and token encryption use `graviola`**, which is Rust and assembly with no C build step. It needs AVX2 and ADX on x86.
+
 ## 2026-09-23: Clinker Pin Bump to `35d3227` + `clinker-lineage` (#211)
 
 - **All Clinker/CXL crates, plus the new `clinker-lineage`, are pinned to one revision, `35d3227`** (was `997ea7d`). Upstream breaking changes absorbed: Output→Sink (`type: sink`; examples, templates, and fixtures migrated), `mapping:` as an ordered sequence, `best_effort` removed, one unified source `schema:` column type, the legacy channel-file path removed in favor of channel/group overlays (examples migrated to `channel.cfg.yaml`), `artifacts()` moved onto plan nodes, and new `PipelineError` diagnostic variants.

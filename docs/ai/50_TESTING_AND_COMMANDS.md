@@ -24,7 +24,8 @@
 | Command | Status | Notes |
 | --- | --- | --- |
 | `cargo test -p klinx-git` | Verified on 2026-06-15 | Passed 12 unit tests; doc-tests had zero tests. |
-| `cargo test -p klinx <module-filter>` | Inferred | Use filters such as `pipeline_view`, `field_lineage`, `sync`, `yaml_patch`, `template`, `search`, `tokenizer`, `file_explorer`, `inspector`. |
+| `cargo test -p klinx-core <module-filter>` | Verified | Use filters such as `pipeline_view`, `field_lineage`, `sync`, `yaml_patch`. |
+| `cargo test -p klinx <module-filter>` | Inferred | Use filters such as `template`, `search`, `tokenizer`, `file_explorer`, `inspector`. |
 
 ## Full Test Command
 
@@ -91,10 +92,17 @@ The close gate is owned by the Definition Of Done in root `AGENTS.md`. While ite
 - `scripts/shot.sh` depends on Xvfb, ImageMagick, and software rendering setup.
 - `gh` PR creation requires authentication and should not be run without explicit user intent.
 
+## Server And Portable Crate Checks
+
+- `cargo check --locked -p klinx-core -p klinx-api --target wasm32-unknown-unknown`: the shared crates must stay portable. CI runs this.
+- `cargo test --locked -p klinx-server`: Linux only.
+- `cargo test --locked -p klinx-server --features debugger`: includes the optional record preview.
+- `cargo test -p klinx browser_fixture_matches_native`: compares the compile response with the saved JSON. After reviewing an intended model change, regenerate it with `KLINX_UPDATE_BROWSER_FIXTURE=1`.
+
 ## Troubleshooting Notes
 
 - If Dioxus desktop fails on Linux, check WebKitGTK/GTK/libxdo packages first.
-- If Clinker types fail to resolve, verify root `Cargo.toml` pins the split crates at `35d3227` and source imports use `clinker_plan`, `clinker_exec`, `clinker_core_types`, `clinker_record`, `clinker_schema`, `clinker_channel`, and `cxl`.
+- If Clinker types fail to resolve, verify root `Cargo.toml` pins the split crates at `993c7ef64` and source imports use `clinker_plan`, `clinker_exec`, `clinker_core_types`, `clinker_record`, `clinker_schema`, `clinker_channel`, and `cxl`.
 - If UI text highlighting drifts, check YAML sidebar CSS line height and `LINE_HEIGHT`.
 - If git UI status does not update after file changes, inspect `hooks/git_state.rs` and `fs_watcher.rs`; background watcher refresh is tracked in `docs/ai/80_OPEN_QUESTIONS.md`.
 
@@ -102,4 +110,4 @@ The close gate is owned by the Definition Of Done in root `AGENTS.md`. While ite
 
 Linux uses the XDG portal backend of rfd with Zenity as its fallback. From the welcome screen, check both Open File and Open Workspace. Cancel each and confirm the editor retains its workspace.
 
-Run `cargo deny check` after lockfile updates. At the next Clinker migration run `cargo tree -i chrono`, update the desktop date fixture and remove the RUSTSEC-2026-0543 exception when the dependency is gone.
+Run `cargo deny check` after lockfile updates.

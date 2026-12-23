@@ -3,7 +3,7 @@
 ## Core Philosophy
 
 - **Verified:** Keep Klinx as a desktop-first Dioxus app for Clinker YAML authoring. Evidence: `README.md`, `crates/klinx/src/main.rs`, `Dioxus.toml`.
-- **Verified:** Treat current manifests as dependency source of truth. Evidence: root `Cargo.toml` pins Clinker crates to `35d3227`.
+- **Verified:** Treat current manifests as dependency source of truth. Evidence: root `Cargo.toml` pins Clinker crates to `993c7ef64`.
 - **Strong inference:** Prefer preserving user-authored YAML text and comments over regenerating documents from parsed models. Evidence: `yaml_patch.rs` tests and AppShell/tab comments.
 
 ## Dependency Direction
@@ -37,7 +37,7 @@
 ## YAML And Pipeline Rules
 
 - **Verified:** YAML text is authoritative for saving.
-- **Verified:** Use `patch_yaml_preserving_nodes` for normal inspector edits; full serialization is fallback behavior.
+- **Verified:** Use `patch_yaml_preserving_nodes` for inspector edits. It changes only the edited note, or refuses, including when the note uses a variable or comes from an alias; never write a stage from the parsed config, which holds variable values instead of `${NAME}` references.
 - **Verified:** Composition YAML is detected by root `_compose:`.
 - **Verified:** `PipelineNode` variant matches should stay exhaustive; do not add broad wildcard arms around engine variants.
 - **Verified:** Field lineage should use clean CXL parses; parse errors render diagnostics/rows but should not drive inferred edges. This includes control-flow *predicates*: a `Cull` `drop_group_when` or `Route` branch condition that fails `field_lineage::predicate_support` (a parse failure) infers NO INDIRECT edges — never lineage from unparseable CXL (#147).
