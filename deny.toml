@@ -60,11 +60,6 @@ ignore = [
     # unavoidable transitive proc-macro of the Dioxus desktop AVIF image
     # decoder (dioxus-desktop -> image -> ravif -> rav1e -> paste).
     "RUSTSEC-2024-0436",
-    # chrono is unmaintained across all versions. Pinned Clinker crates and
-    # the desktop date fixture depend on it. At the next Clinker migration,
-    # update the fixture and remove this exception once cargo tree -i chrono
-    # shows no remaining consumers. Other chrono advisories remain enforced.
-    "RUSTSEC-2026-0543",
     # Retained pending policy cleanup. The combined desktop and engine
     # updates now resolve only quick-xml 0.41.0.
     "RUSTSEC-2026-0194",
