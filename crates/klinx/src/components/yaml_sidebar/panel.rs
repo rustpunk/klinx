@@ -82,6 +82,7 @@ pub fn YamlSidebar() -> Element {
     let _warnings = (state.schema_warnings)();
 
     let is_editable = true;
+    let scroll_top = use_signal(|| 0u32);
 
     // Blame visibility state — provided as context for blame sub-components.
     let blame_visible = use_signal(|| false);
@@ -90,12 +91,10 @@ pub fn YamlSidebar() -> Element {
     let section_title = "PIPELINE YAML";
 
     rsx! {
-        div {
-            class: "klinx-yaml-sidebar",
+        div { class: "klinx-yaml-sidebar",
 
             // Section header with blame toggle
-            div {
-                class: "klinx-section-header",
+            div { class: "klinx-section-header",
                 span { class: "klinx-diamond", "\u{25C6}" }
                 span { class: "klinx-section-title", "{section_title}" }
                 span { class: "klinx-section-rule" }
@@ -104,27 +103,27 @@ pub fn YamlSidebar() -> Element {
             }
 
             // Code area: blame gutter + line numbers + editor
-            div {
-                class: "klinx-yaml-code-area",
+            div { class: "klinx-yaml-code-area",
 
-                BlameGutter { line_count }
+                BlameGutter { line_count, scroll_top }
 
                 // Line-number gutter
-                div {
-                    class: "klinx-yaml-gutter",
-                    for i in 0..line_count {
-                        {
-                            let line_num = i + 1;
-                            let in_range = sel_range
-                                .is_some_and(|(s, e)| line_num >= s && line_num <= e);
-                            // Check for schema warnings on this line
-                            let _has_warning = false; // TODO: map warnings to line numbers
-                            rsx! {
-                                div {
-                                    key: "gutter-{i}",
-                                    class: "klinx-yaml-line-num",
-                                    "data-selected": if in_range { "true" },
-                                    "{line_num}"
+                div { class: "klinx-yaml-gutter",
+                    GutterRows { scroll_top,
+                        for i in 0..line_count {
+                            {
+                                let line_num = i + 1;
+                                let in_range = sel_range
+                                    .is_some_and(|(s, e)| line_num >= s && line_num <= e);
+                                // Check for schema warnings on this line
+                                let _has_warning = false; // TODO: map warnings to line numbers
+                                rsx! {
+                                    div {
+                                        key: "gutter-{i}",
+                                        class: "klinx-yaml-line-num",
+                                        "data-selected": if in_range { "true" },
+                                        "{line_num}"
+                                    }
                                 }
                             }
                         }
@@ -132,31 +131,24 @@ pub fn YamlSidebar() -> Element {
                 }
 
                 // Editor container: virtualized syntax overlay + textarea.
-                // Lives in its own component so scrolling re-renders only the
-                // editor, not the gutters.
                 EditorPane {
                     lines: raw_lines,
                     selected_range: sel_range,
                     editable: is_editable,
+                    scroll_top,
                 }
             }
 
             // Parse error bar
             if !errors.is_empty() {
-                div {
-                    class: "klinx-yaml-errors",
-                    for (i, err) in errors.iter().enumerate() {
+                div { class: "klinx-yaml-errors",
+                    for (i , err) in errors.iter().enumerate() {
                         {
                             let err_text = err.clone();
                             let err_display = err.clone();
                             rsx! {
-                                div {
-                                    key: "err-{i}",
-                                    class: "klinx-yaml-error",
-                                    span {
-                                        class: "klinx-yaml-error-text",
-                                        "{err_display}"
-                                    }
+                                div { key: "err-{i}", class: "klinx-yaml-error",
+                                    span { class: "klinx-yaml-error-text", "{err_display}" }
                                     button {
                                         class: "klinx-yaml-error-copy",
                                         title: "Copy error to clipboard",
@@ -164,7 +156,7 @@ pub fn YamlSidebar() -> Element {
                                             let text = err_text.clone();
                                             let js = format!(
                                                 "navigator.clipboard.writeText({})",
-                                                serde_json::to_string(&text).unwrap_or_default()
+                                                serde_json::to_string(&text).unwrap_or_default(),
                                             );
                                             document::eval(&js);
                                         },
@@ -182,6 +174,15 @@ pub fn YamlSidebar() -> Element {
 
 // ── Blame components ────────────────────────────────────────────────────
 
+/// Only the wrappers subscribe to scroll updates. Keep the existing row trees.
+#[component]
+fn GutterRows(scroll_top: Signal<u32>, children: Element) -> Element {
+    let offset = scroll_top();
+    rsx! {
+        div { style: "transform:translateY(-{offset}px)", {children} }
+    }
+}
+
 /// Blame toggle button — rendered when git is available for the workspace.
 #[component]
 fn BlameToggle() -> Element {
@@ -194,11 +195,7 @@ fn BlameToggle() -> Element {
     if (tab_mgr.git_state)().is_some() {
         rsx! {
             button {
-                class: if show_blame {
-                    "klinx-blame-toggle klinx-blame-toggle--active"
-                } else {
-                    "klinx-blame-toggle"
-                },
+                class: if show_blame { "klinx-blame-toggle klinx-blame-toggle--active" } else { "klinx-blame-toggle" },
                 onclick: move |_| {
                     blame_visible.set(!show_blame);
                 },
@@ -212,95 +209,111 @@ fn BlameToggle() -> Element {
 
 /// Blame gutter — shows per-line git blame data.
 #[component]
-fn BlameGutter(line_count: usize) -> Element {
-    use klinx_git::BlameLine;
-
-    let tab_mgr = use_context::<TabManagerState>();
-    let mut blame_data = use_signal(Vec::<BlameLine>::new);
-    let blame_visible = use_context::<Signal<bool>>();
-    let show_blame = (blame_visible)();
-
-    // Load blame data when toggled on
-    if show_blame && (blame_data)().is_empty() {
-        load_blame(&tab_mgr, &mut blame_data);
-    }
-
-    if !show_blame {
+fn BlameGutter(line_count: usize, scroll_top: Signal<u32>) -> Element {
+    let tabs = use_context::<TabManagerState>();
+    let state = use_app_state();
+    let visible = use_context::<Signal<bool>>();
+    if !visible() || tabs.git_state.read().is_none() {
         return rsx! {};
     }
-
+    let active = tabs.active_tab_id.read();
+    let entries = tabs.tabs.read();
+    let target = entries
+        .iter()
+        .find(|tab| Some(tab.id) == *active)
+        .and_then(|tab| Some((tab.file_path.clone()?, tab.saved_hash()?)));
+    let Some((path, hash)) = target else {
+        return rsx! {
+            div { class: "klinx-blame-gutter", "Save to view blame" }
+        };
+    };
+    if crate::file_ops::compute_hash(&state.yaml_text.read()) != hash {
+        return rsx! {
+            div { class: "klinx-blame-gutter", "Unsaved changes" }
+        };
+    }
     rsx! {
-        div {
-            class: "klinx-blame-gutter",
-            for i in 0..line_count {
-                {
-                    let bl = (blame_data)();
-                    let blame = bl.iter().find(|b| b.line == i + 1).cloned();
-                    let prev_blame = if i > 0 {
-                        bl.iter().find(|b| b.line == i).cloned()
-                    } else {
-                        None
-                    };
-                    let is_group_start = blame.as_ref().map(|b| {
-                        prev_blame.as_ref().map(|pb| pb.commit_id != b.commit_id).unwrap_or(true)
-                    }).unwrap_or(false);
+        SavedBlame {
+            path,
+            hash,
+            line_count,
+            scroll_top,
+        }
+    }
+}
 
-                    if let Some(ref b) = blame {
-                        let author = if b.author.len() > 8 { b.author[..8].to_string() } else { b.author.clone() };
-                        let time = relative_time_short(b.timestamp);
-                        let hash = b.commit_id.clone();
-
-                        rsx! {
-                            div {
-                                key: "blame-{i}",
-                                class: "klinx-blame-line",
-                                if is_group_start {
-                                    span { class: "klinx-blame-author", "{author}" }
-                                    span { class: "klinx-blame-time", "{time}" }
-                                    span { class: "klinx-blame-hash", "{hash}" }
-                                } else {
-                                    span { class: "klinx-blame-continuation", "│" }
+/// Mount the resource only when the gutter is open on a saved document.
+#[component]
+fn SavedBlame(
+    path: std::path::PathBuf,
+    hash: [u8; 32],
+    line_count: usize,
+    scroll_top: Signal<u32>,
+) -> Element {
+    use crate::components::version_mode::{branch_bar::use_checkout, command::use_read};
+    let checkout = use_checkout(use_context::<TabManagerState>());
+    let result = use_read(
+        &checkout,
+        &Some((path, hash)),
+        |source, root, (path, hash)| source.blame(root, &path, hash),
+    );
+    let lines = match result {
+        None => {
+            return rsx! {
+                div { class: "klinx-blame-gutter", "Loading blame…" }
+            };
+        }
+        Some(Err(error)) => {
+            return rsx! {
+                div { class: "klinx-blame-gutter", "{error}" }
+            };
+        }
+        Some(Ok(lines)) => lines,
+    };
+    rsx! {
+        div { class: "klinx-blame-gutter",
+            GutterRows { scroll_top,
+                for i in 0..line_count {
+                    {
+                        let blame = lines
+                            .get(i)
+                            .filter(|b| b.line as usize == i + 1 && b.commit_id != "00000000");
+                        let prev_blame = i.checked_sub(1).and_then(|j| lines.get(j));
+                        let is_group_start = blame
+                            .as_ref()
+                            .map(|b| {
+                                prev_blame.as_ref().map(|pb| pb.commit_id != b.commit_id).unwrap_or(true)
+                            })
+                            .unwrap_or(false);
+                        if let Some(b) = blame {
+                            let author = b.author.chars().take(8).collect::<String>();
+                            let time = relative_time_short(b.timestamp);
+                            let hash = b.commit_id.clone();
+                            rsx! {
+                                div {
+                                    key: "blame-{i}",
+                                    class: "klinx-blame-line",
+                                    title: "{b.author} · {hash} · {b.summary}",
+                                    if is_group_start {
+                                        span { class: "klinx-blame-author", "{author}" }
+                                        span { class: "klinx-blame-time", "{time}" }
+                                        span { class: "klinx-blame-hash", "{hash}" }
+                                    } else {
+                                        span { class: "klinx-blame-continuation", "│" }
+                                    }
                                 }
                             }
-                        }
-                    } else {
-                        rsx! {
-                            div {
-                                key: "blame-{i}",
-                                class: "klinx-blame-line",
-                                span { class: "klinx-blame-uncommitted", "uncommitted" }
+                        } else {
+                            rsx! {
+                                div { key: "blame-{i}", class: "klinx-blame-line",
+                                    span { class: "klinx-blame-uncommitted", "uncommitted" }
+                                }
                             }
                         }
                     }
                 }
             }
         }
-    }
-}
-
-/// Load blame data for the current file.
-fn load_blame(tab_mgr: &TabManagerState, blame_data: &mut Signal<Vec<klinx_git::BlameLine>>) {
-    use klinx_git::GitOps;
-
-    let ws = (tab_mgr.workspace)();
-    let Some(ws) = ws else { return };
-
-    // Get the active tab's file path
-    let active_id = (tab_mgr.active_tab_id)();
-    let tabs = tab_mgr.tabs.read();
-    let active_tab = active_id.and_then(|id| tabs.iter().find(|t| t.id == id));
-    let Some(tab) = active_tab else { return };
-    let Some(ref file_path) = tab.file_path else {
-        return;
-    };
-
-    // Make path relative to repo root
-    let relative = file_path.strip_prefix(&ws.root).unwrap_or(file_path);
-
-    if let Ok(ops) = klinx_git::GitCliOps::discover(&ws.root)
-        && let Ok(lines) = ops.blame(relative)
-    {
-        blame_data.set(lines);
     }
 }
 

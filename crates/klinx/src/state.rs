@@ -592,6 +592,8 @@ pub fn current_pipeline_view(state: AppState) -> PipelineView {
 /// Global tab management context — used by tab bar, title bar, keyboard handlers.
 #[derive(Clone, Copy)]
 pub struct TabManagerState {
+    /// Capture the outgoing session before replacing the workspace and tabs.
+    pub enqueue_session: Callback<()>,
     pub tabs: Signal<Vec<TabEntry>>,
     pub active_tab_id: Signal<Option<TabId>>,
     pub workspace: Signal<Option<Workspace>>,
@@ -603,6 +605,12 @@ pub struct TabManagerState {
     pub show_template_gallery: Signal<bool>,
     /// Git repository status — branch, ahead/behind, file changes.
     pub git_state: Signal<Option<klinx_git::RepoStatus>>,
+    /// The active commit message lives in memory and belongs to one workspace.
+    pub commit_draft: Signal<Option<(PathBuf, String)>>,
+    /// Rebuild status and its subscription without retrying a Git command.
+    pub refresh_git: Callback<()>,
+    /// Shared across the picker, keyboard saves and Version mode.
+    pub git_pending: Signal<Option<crate::local_backend::branches::GitActivity>>,
     /// Whether the command palette overlay is visible.
     pub show_command_palette: Signal<bool>,
     /// Whether the settings overlay is visible.

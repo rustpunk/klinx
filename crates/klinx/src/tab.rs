@@ -182,6 +182,11 @@ impl TabEntry {
         current != saved_hash
     }
 
+    /// Validator for an ordinary save to the original file.
+    pub(crate) fn saved_hash(&self) -> Option<[u8; 32]> {
+        self.content_hash
+    }
+
     /// Mark the current YAML as saved.
     pub fn mark_saved(&mut self, path: PathBuf, yaml: &str) {
         self.content_hash = Some(compute_hash(yaml));
@@ -211,7 +216,7 @@ impl TabEntry {
 /// File path of the active tab, if any.
 ///
 /// Shared by the compile effect's active-file memo (`use_compiled_plan`) and
-/// session persistence (`workspace::save_full_session`), which both need the
+/// session persistence (`workspace::build_state_snapshot`), which both need the
 /// active tab's `file_path` and previously duplicated this lookup.
 pub fn active_tab_file_path(tabs: &[TabEntry], active: Option<TabId>) -> Option<&PathBuf> {
     let id = active?;

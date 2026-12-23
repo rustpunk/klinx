@@ -40,7 +40,7 @@ nodes:
     input: filter_active
     config:
       cxl: |
-        emit full_name = first_name + " " + last_name
+        emit full_name = first_name.concat(" ", last_name)
 
   - type: sink
     name: result

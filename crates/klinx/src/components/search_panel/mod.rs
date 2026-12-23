@@ -1,3 +1,4 @@
+mod model;
 pub mod panel;
 pub mod search_results;
 

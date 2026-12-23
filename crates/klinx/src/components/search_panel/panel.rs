@@ -54,7 +54,7 @@ pub fn SearchPanel() -> Element {
             whole_word: (whole_word)(),
         };
 
-        let found = search::text_search(&ws.root, &q, &opts);
+        let found = super::model::text_search(&ws.root, q, opts);
         results.set(found);
     };
 
@@ -76,7 +76,7 @@ pub fn SearchPanel() -> Element {
             return;
         };
 
-        let found = search::structural_search(&ws.root, &tags);
+        let found = super::model::structural_search(&ws.root, q);
         sr.set(found);
     };
 

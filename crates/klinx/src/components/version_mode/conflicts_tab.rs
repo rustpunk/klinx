@@ -1,49 +1,51 @@
-//! Conflicts tab — structured merge conflict resolution.
+//! Read-only view of the unmerged index and current working text.
 
+use super::{branch_bar::Checkout, command};
+use crate::state::TabManagerState;
 use dioxus::prelude::*;
 
-use klinx_git::GitOps;
-
-use crate::components::toast::{ToastState, toast_error, toast_success};
-use crate::state::TabManagerState;
-
-/// A parsed merge conflict.
-#[derive(Clone, Debug, PartialEq)]
-struct ConflictEntry {
-    /// File path with conflict.
-    path: String,
-    /// Number of conflict markers found.
-    conflict_count: usize,
-    /// Whether all conflicts in this file are resolved.
-    resolved: bool,
-}
-
-/// Conflicts tab component.
+/// Display unmerged files without staging resolutions.
 #[component]
-pub fn ConflictsTab() -> Element {
-    let mut tab_mgr = use_context::<TabManagerState>();
-    let mut conflicts = use_signal(Vec::<ConflictEntry>::new);
-    let mut loaded = use_signal(|| false);
-    let mut selected_file = use_signal(|| None::<String>);
-    let mut file_content = use_signal(String::new);
-
-    // Detect conflicts on first render
-    if !(loaded)() {
-        let ws = (tab_mgr.workspace)();
-        if let Some(ws) = ws
-            && let Ok(entries) = detect_conflicts(&ws.root)
-        {
-            conflicts.set(entries);
+pub fn ConflictsTab(#[props(!optional)] source: Option<Checkout>) -> Element {
+    let tabs = use_context::<TabManagerState>();
+    let mut selected_file = use_signal(|| None::<(Checkout, klinx_api::WorkspacePath)>);
+    let list = command::use_read(&source, &Some(()), |source, root, ()| {
+        source.conflicts(root)
+    });
+    let selected = selected_file()
+        .filter(|(checkout, path)| {
+            Some(checkout) == source.as_ref()
+                && matches!(&list,Some(Ok(entries)) if entries.iter().any(|entry|entry.path==*path))
+        })
+        .map(|(_, path)| path);
+    let text = command::use_read(&source, &selected, |source, root, path| {
+        source.conflict_text(root, path)
+    });
+    let conflict_list = match list {
+        None => {
+            return rsx! {
+                div { class: "klinx-conflicts-tab__empty", "Loading conflicts…" }
+            };
         }
-        loaded.set(true);
-    }
-
-    let conflict_list = (conflicts)();
+        Some(Err(error)) => {
+            return rsx! {
+                div { class: "klinx-conflicts-tab__empty",
+                    "{error}"
+                    button {
+                        class: "klinx-branch-bar__btn",
+                        onclick: move |_| tabs.refresh_git.call(()),
+                        "Refresh status"
+                    }
+                }
+            };
+        }
+        Some(Ok(entries)) => entries,
+    };
     let has_conflicts = !conflict_list.is_empty();
-    let all_resolved = conflict_list.iter().all(|c| c.resolved);
-    let selected = (selected_file)();
-    let content = (file_content)();
-
+    let content = text
+        .as_ref()
+        .and_then(|r| r.as_deref().ok())
+        .unwrap_or_default();
     rsx! {
         div { class: "klinx-conflicts-tab",
             if !has_conflicts {
@@ -58,45 +60,24 @@ pub fn ConflictsTab() -> Element {
                 div { class: "klinx-conflicts-sidebar",
                     div { class: "klinx-conflicts-sidebar__header",
                         "CONFLICTS"
-                        span { class: "klinx-conflicts-sidebar__count",
-                            "{conflict_list.len()}"
-                        }
+                        span { class: "klinx-conflicts-sidebar__count", "{conflict_list.len()}" }
                     }
 
                     for entry in &conflict_list {
                         {
-                            let path = entry.path.clone();
-                            let is_active = selected.as_deref() == Some(&path);
-                            let is_resolved = entry.resolved;
+                            let path = entry.path.as_str();
+                            let is_active = selected.as_ref() == Some(&entry.path);
+
                             let class = if is_active {
                                 "klinx-conflicts-file klinx-conflicts-file--active"
                             } else {
                                 "klinx-conflicts-file"
                             };
-                            let p = path.clone();
+                            let selection = source.clone().map(|s| (s, entry.path.clone()));
 
                             rsx! {
-                                div {
-                                    class: "{class}",
-                                    onclick: move |_| {
-                                        selected_file.set(Some(p.clone()));
-                                        // Load file content
-                                        let ws = (tab_mgr.workspace)();
-                                        if let Some(ws) = ws {
-                                            let full_path = ws.root.join(&p);
-                                            if let Ok(c) = std::fs::read_to_string(&full_path) {
-                                                file_content.set(c);
-                                            }
-                                        }
-                                    },
-
-                                    span {
-                                        class: if is_resolved {
-                                            "klinx-conflicts-file__led klinx-conflicts-file__led--resolved"
-                                        } else {
-                                            "klinx-conflicts-file__led klinx-conflicts-file__led--unresolved"
-                                        },
-                                    }
+                                div { class: "{class}", onclick: move |_| selected_file.set(selection.clone()),
+                                    span { class: "klinx-conflicts-file__led klinx-conflicts-file__led--unresolved" }
                                     span { class: "klinx-conflicts-file__path", "{path}" }
                                     span { class: "klinx-conflicts-file__count", "{entry.conflict_count}" }
                                 }
@@ -104,27 +85,31 @@ pub fn ConflictsTab() -> Element {
                         }
                     }
 
-                    if all_resolved {
-                        button {
-                            class: "klinx-conflicts-sidebar__merge-btn",
-                            onclick: move |_| {
-                                complete_merge(&mut tab_mgr, &mut conflicts);
-                            },
-                            "Complete Merge"
-                        }
-                    }
                 }
 
                 // ── Conflict content area ───────────────────────────
                 div { class: "klinx-conflicts-content",
                     if selected.is_none() {
                         div { class: "klinx-conflicts-content__empty",
-                            "Select a file to resolve its conflicts."
+                            "Select a file to inspect its conflicts."
                         }
-                    } else if !content.is_empty() {
+                    } else if let Some(Err(error)) = &text {
+                        div { class: "klinx-conflicts-content__empty",
+                            "{error}"
+                            button {
+                                class: "klinx-branch-bar__btn",
+                                onclick: move |_| tabs.refresh_git.call(()),
+                                "Refresh status"
+                            }
+                        }
+                    } else if text.is_none() {
+                        div { class: "klinx-conflicts-content__empty", "Loading file…" }
+                    } else if content.is_empty() {
+                        div { class: "klinx-conflicts-content__empty", "The unmerged file is empty." }
+                    } else {
                         // Render conflict markers with highlighting
                         div { class: "klinx-conflicts-content__text",
-                            for (i, line) in content.lines().enumerate() {
+                            for (i , line) in content.lines().enumerate() {
                                 {
                                     let line_str = line.to_string();
                                     let class = if line.starts_with("<<<<<<<")
@@ -149,65 +134,5 @@ pub fn ConflictsTab() -> Element {
                 }
             }
         }
-    }
-}
-
-/// Detect files with merge conflicts via `git diff --name-only --diff-filter=U`.
-fn detect_conflicts(
-    repo_path: &std::path::Path,
-) -> Result<Vec<ConflictEntry>, klinx_git::GitError> {
-    let output = std::process::Command::new("git")
-        .args(["diff", "--name-only", "--diff-filter=U"])
-        .current_dir(repo_path)
-        .output()
-        .map_err(|e| klinx_git::GitError::Cli(e.to_string()))?;
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let entries = stdout
-        .lines()
-        .filter(|l| !l.is_empty())
-        .map(|path| {
-            // Count conflict markers in file
-            let full_path = repo_path.join(path);
-            let count = std::fs::read_to_string(&full_path)
-                .map(|c| c.lines().filter(|l| l.starts_with("<<<<<<<")).count())
-                .unwrap_or(0);
-
-            ConflictEntry {
-                path: path.to_string(),
-                conflict_count: count,
-                resolved: false,
-            }
-        })
-        .collect();
-
-    Ok(entries)
-}
-
-/// Complete the merge — stage resolved files and prepare commit.
-fn complete_merge(tab_mgr: &mut TabManagerState, conflicts: &mut Signal<Vec<ConflictEntry>>) {
-    let ws = (tab_mgr.workspace)();
-    let Some(ws) = ws else { return };
-
-    let Ok(ops) = klinx_git::GitCliOps::discover(&ws.root) else {
-        return;
-    };
-    let mut toast: Signal<Option<ToastState>> = use_context();
-
-    // Stage all resolved conflict files
-    if let Err(e) = ops.stage_all() {
-        toast_error(&mut toast, format!("staging failed: {e}"));
-        return;
-    }
-
-    toast_success(
-        &mut toast,
-        "All conflicts resolved. Use commit to finalize the merge.",
-    );
-    conflicts.set(Vec::new());
-
-    // Refresh git state
-    if let Ok(status) = ops.status() {
-        tab_mgr.git_state.set(Some(status));
     }
 }

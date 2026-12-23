@@ -1,0 +1,69 @@
+pipeline:
+  name: layout_benchmark_dense
+
+# Trace widely separated rows through a transform that carries its inputs.
+# The longest labels sit just above the four numeric inputs to the total.
+nodes:
+  - type: source
+    name: shipments
+    config:
+      name: shipments
+      type: csv
+      path: ./data/layout_dense.csv
+      options:
+        has_header: true
+      schema:
+        - { name: order_id, type: string }
+        - { name: customer_id, type: string }
+        - { name: order_date, type: string }
+        - { name: product_code, type: string }
+        - { name: priority_level, type: string }
+        - { name: payment_method, type: string }
+        - { name: currency, type: string }
+        - { name: region, type: string }
+        - { name: sales_channel, type: string }
+        - { name: warehouse, type: string }
+        - { name: ship_country, type: string }
+        - { name: ship_state, type: string }
+        - { name: ship_city, type: string }
+        - { name: ship_postcode, type: string }
+        - { name: carrier, type: string }
+        - { name: tracking_code, type: string }
+        - { name: delivery_service, type: string }
+        - { name: estimated_delivery_date, type: string }
+        - { name: actual_delivery_date, type: string }
+        - { name: billing_country, type: string }
+        - { name: billing_state, type: string }
+        - { name: billing_city, type: string }
+        - { name: billing_postcode, type: string }
+        - { name: invoice_reference, type: string }
+        - { name: purchase_order_reference, type: string }
+        - { name: receipt_reference, type: string }
+        - { name: support_ticket_reference, type: string }
+        - { name: return_authorization_reference, type: string }
+        - { name: fulfillment_service_level_agreement, type: string }
+        - { name: warehouse_reconciliation_reference, type: string }
+        - { name: shipment_exception_resolution_status, type: string }
+        - { name: customer_notification_preference, type: string }
+        - { name: quantity, type: int }
+        - { name: unit_price, type: float }
+        - { name: discount, type: float }
+        - { name: shipping_cost, type: float }
+
+  - type: transform
+    name: delivery_summary
+    input: shipments
+    config:
+      cxl: |
+        emit order_id = order_id
+        emit expected = estimated_delivery_date
+        emit resolution = shipment_exception_resolution_status
+        emit total = quantity * unit_price - discount + shipping_cost
+
+  - type: sink
+    name: delivery_report
+    input: delivery_summary
+    config:
+      name: delivery_report
+      type: csv
+      path: ./output/layout_dense.csv

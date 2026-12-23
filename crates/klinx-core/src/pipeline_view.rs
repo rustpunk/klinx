@@ -10,20 +10,25 @@ use clinker_plan::config::node_header::NodeInput;
 use clinker_plan::config::{PipelineConfig, PipelineNode};
 use clinker_plan::yaml::Spanned;
 
+mod checked_body;
+#[cfg(feature = "debugger")]
+pub mod debug_boundaries;
+pub use checked_body::{
+    BranchLink, checked_caller_joins, derive_checked_body_scope, envelope_body, valid_cull,
+};
 mod field_lineage;
 pub mod layout_model;
+mod reshape;
 
 pub use field_lineage::{
     EdgeNature, FieldEdge, FieldEdgeKind, FieldKind, FieldRow, Precision, compact_type,
     field_lineage_full, field_lineage_full_capped, group_endpoints_by_node, lineage_closure,
     lineage_keep_nodes,
 };
-/// Composition input-boundary marker grammar (#155), re-exported crate-internally so
+/// Composition input-boundary marker grammar (#155), re-exported so
 /// the Inspector's scope-aware trace builds/parses the marker through the SAME
 /// single-source-of-truth helpers `field_lineage` uses to mint it (#154).
-pub(crate) use field_lineage::{
-    composition_in_boundary_field, parse_composition_in_boundary_field,
-};
+pub use field_lineage::{composition_in_boundary_field, parse_composition_in_boundary_field};
 pub const NODE_HEIGHT: f32 = 92.0;
 pub const NODE_WIDTH: f32 = 160.0;
 
@@ -61,7 +66,7 @@ pub const FIELD_HEADER_HEIGHT: f32 = NODE_HEIGHT;
 pub const FIELD_ROW_HEIGHT: f32 = 22.0;
 
 /// One point in a routed canvas connector path.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CanvasPoint {
     pub x: f32,
     pub y: f32,
@@ -72,12 +77,13 @@ pub struct CanvasPoint {
 /// Empty views use endpoint-derived connector geometry. Port-aware layout
 /// migration fills these paths so the SVG renderer can draw reserved lanes
 /// without re-running layout work in the component layer.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CanvasConnectorPath {
     pub points: Vec<CanvasPoint>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum StageKind {
     Source,
     Transform,
@@ -162,6 +168,30 @@ pub fn stage_kind_for_node(node: &PipelineNode) -> StageKind {
         PipelineNode::Reshape { .. } => StageKind::Reshape,
         PipelineNode::Cull { .. } => StageKind::Cull,
         PipelineNode::Envelope { .. } => StageKind::Envelope,
+    }
+}
+
+// A composition can bind several upstream ports or supply its own sources.
+// Older callers may have only the primary input in an incomplete draft.
+fn composition_inputs(node: &PipelineNode, mut visit: impl FnMut(&NodeInput)) {
+    let PipelineNode::Composition { inputs, .. } = node else {
+        return;
+    };
+    if inputs.is_empty() {
+        if let Some(input) = node.primary_input() {
+            visit(input);
+        }
+        return;
+    }
+    for binding in inputs.values() {
+        let input = match binding.split_once('.') {
+            Some((node, port)) => NodeInput::Port {
+                node: node.into(),
+                port: port.into(),
+            },
+            None => NodeInput::Single(binding.clone()),
+        };
+        visit(&input);
     }
 }
 
@@ -300,28 +330,6 @@ fn resolve_from_branch(
     node_branches[from].iter().position(|b| b.name == port)
 }
 
-/// Append one resolved input edge: looks up the source by name, records the
-/// source branch (if it leaves a Route via `route.branch`), and extends the
-/// predecessor relation. A reference that names no declared node is skipped.
-fn push_input_edge(
-    ni: &NodeInput,
-    to: usize,
-    name_to_idx: &std::collections::HashMap<String, usize>,
-    node_branches: &[Vec<RouteBranch>],
-    connections: &mut Vec<Connection>,
-    predecessors: &mut [Vec<usize>],
-) {
-    if let Some(&from) = name_to_idx.get(node_input_name(ni)) {
-        let from_branch = resolve_from_branch(ni, from, node_branches);
-        connections.push(Connection {
-            from,
-            to,
-            from_branch,
-        });
-        predecessors[to].push(from);
-    }
-}
-
 /// Card height for a stack of `rows` field+branch rows below the header — the
 /// free-function form of [`StageView::card_height`], used during layout before a
 /// `StageView` exists. `0` rows keeps the classic [`NODE_HEIGHT`].
@@ -338,7 +346,7 @@ fn row_stack_height(rows: usize) -> f32 {
 /// (`None` for the always-present `default`/fallback branch). Downstream nodes
 /// consume a specific branch via `route_name.branch` — so each branch is an
 /// individually-addressable port, not "just another rule" (#77).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RouteBranch {
     pub name: String,
     /// The branch's CXL boolean predicate; `None` for the default/fallback.
@@ -348,7 +356,8 @@ pub struct RouteBranch {
 }
 
 /// Which side of a stage card a semantic role port attaches to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum StagePortSide {
     Input,
     Output,
@@ -359,13 +368,14 @@ pub enum StagePortSide {
 /// These are distinct from output-record fields: a role port explains how an
 /// input value is used by the operator (for example an Aggregate grouping key),
 /// while [`FieldRow`] explains fields present on the node's output record.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum StagePortKind {
     AggregateGroupKey,
 }
 
 /// A named semantic role port rendered as a fixed-height row.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct StagePortRow {
     pub id: String,
     pub label: String,
@@ -375,7 +385,7 @@ pub struct StagePortRow {
 }
 
 /// Lineage from an output field row into a semantic role input port.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RoleEdge {
     pub from_node: usize,
     pub from_field: String,
@@ -384,7 +394,7 @@ pub struct RoleEdge {
     pub kind: FieldEdgeKind,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct StageView {
     pub id: String,
     pub label: String,
@@ -632,7 +642,7 @@ const COLUMN_CENTER_Y: f32 = 260.0;
 
 /// A node-level connection between two stages, optionally leaving a specific
 /// Route branch.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Connection {
     pub from: usize,
     pub to: usize,
@@ -654,8 +664,44 @@ impl Connection {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+/// A static declaration from a compiled pipeline. Values stay out of the graph.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PipelineVariable {
+    /// Key in the pipeline's vars mapping.
+    pub name: String,
+    /// Declared primitive type, independent of any runtime overrides.
+    #[serde(rename = "type")]
+    pub var_type: clinker_plan::config::ScopedVarType,
+}
+
+/// Rule order follows the compiled stage. Keep expressions and values in
+/// the authorized draft, never in the rule navigation metadata.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RuleEffect {
+    /// Route an entire group to the removed output.
+    Cull { name: String },
+    /// Mutations apply to trigger rows and overrides to synthesized rows.
+    Reshape {
+        name: String,
+        mutate: Vec<String>,
+        /// Absent when the rule does not synthesize a row.
+        overrides: Option<Vec<String>>,
+    },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PipelineView {
+    /// Local operator requirements from a resolved debugger build, never an execution grant.
+    #[cfg(feature = "debugger")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub debug_boundaries: Option<Vec<debug_boundaries::DebugBoundary>>,
+    /// Absent on older snapshots and uncompiled views. Empty means no declarations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pipeline_variables: Option<Vec<PipelineVariable>>,
+    /// Compiled rule actions in this scope, indexed by stage name.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub rule_effects: std::collections::BTreeMap<String, Vec<RuleEffect>>,
     pub stages: Vec<StageView>,
     /// Explicit connections between stages. A connection that leaves a Route
     /// node records the source branch it originates from (`from_branch`).
@@ -944,7 +990,78 @@ pub fn derive_pipeline_view(config: &PipelineConfig) -> PipelineView {
 /// pipeline view. Missing typed rows degrade to empty field rows for that node
 /// instead of falling back to confident approximation.
 pub fn derive_resolved_pipeline_view(plan: &clinker_plan::plan::CompiledPlan) -> PipelineView {
-    derive_view_from_nodes_inner(&plan.config().nodes, Some(plan))
+    resolved_view(plan, CompositionExits::Boundary)
+}
+
+/// Preserve the consuming expression's role on composition exits for checked
+/// call-site traces. Input markers still identify composition boundaries.
+pub fn derive_call_site_view(plan: &clinker_plan::plan::CompiledPlan) -> PipelineView {
+    resolved_view(plan, CompositionExits::Consumer)
+}
+
+enum CompositionExits {
+    Boundary,
+    Consumer,
+}
+
+fn rule_effects<'a>(
+    nodes: impl Iterator<Item = &'a clinker_plan::plan::execution::PlanNode>,
+) -> std::collections::BTreeMap<String, Vec<RuleEffect>> {
+    let mut result = std::collections::BTreeMap::new();
+    use clinker_plan::plan::execution::PlanNode;
+    for node in nodes {
+        let (stage, effects) = match node {
+            PlanNode::Reshape {
+                name,
+                compiled_rules,
+                ..
+            } => (
+                name,
+                compiled_rules
+                    .iter()
+                    .map(|r| RuleEffect::Reshape {
+                        name: r.name.clone(),
+                        mutate: r.set.iter().map(|(field, _)| field.clone()).collect(),
+                        overrides: r
+                            .synth
+                            .as_ref()
+                            .map(|s| s.overrides.iter().map(|(field, _)| field.clone()).collect()),
+                    })
+                    .collect(),
+            ),
+            PlanNode::Cull { name, config, .. } => (
+                name,
+                config
+                    .rules
+                    .iter()
+                    .map(|r| RuleEffect::Cull {
+                        name: r.name.clone(),
+                    })
+                    .collect(),
+            ),
+            _ => continue,
+        };
+        result.insert(stage.clone(), effects);
+    }
+    result
+}
+
+fn resolved_view(plan: &clinker_plan::plan::CompiledPlan, exits: CompositionExits) -> PipelineView {
+    let mut view = derive_view_from_nodes_inner(&plan.config().nodes, Some(plan), exits);
+    view.rule_effects = rule_effects(plan.dag().graph.node_weights());
+    view.pipeline_variables = Some(
+        plan.config()
+            .pipeline
+            .vars
+            .iter()
+            .flatten()
+            .map(|(name, decl)| PipelineVariable {
+                name: name.clone(),
+                var_type: decl.var_type,
+            })
+            .collect(),
+    );
+    view
 }
 
 /// Derive a canvas view from a flat node list.
@@ -959,58 +1076,51 @@ pub fn derive_resolved_pipeline_view(plan: &clinker_plan::plan::CompiledPlan) ->
 /// shared [`compute_field_lineage`] core (the same core the composition path
 /// uses; only the origin-field source differs).
 pub fn derive_view_from_nodes(nodes: &[Spanned<PipelineNode>]) -> PipelineView {
-    derive_view_from_nodes_inner(nodes, None)
+    derive_view_from_nodes_inner(nodes, None, CompositionExits::Boundary)
+}
+
+// A producer can appear later in the YAML. Walk dependencies without
+// recursion, retaining original indices for stage selection and edge IDs.
+// Back edges belong to an incomplete draft and cannot seed inferred rows.
+fn dependency_order(predecessors: &[Vec<usize>]) -> Vec<usize> {
+    let n = predecessors.len();
+    if predecessors
+        .iter()
+        .enumerate()
+        .all(|(to, inputs)| inputs.iter().all(|&from| from < to))
+    {
+        return (0..n).collect();
+    }
+    let mut order = Vec::with_capacity(n);
+    let mut seen = vec![false; n];
+    for root in (0..n).rev() {
+        if seen[root] {
+            continue;
+        }
+        seen[root] = true;
+        let mut stack = vec![(root, 0)];
+        while let Some((node, next)) = stack.last_mut() {
+            if let Some(&from) = predecessors[*node].get(*next) {
+                *next += 1;
+                if !seen[from] {
+                    seen[from] = true;
+                    stack.push((from, 0));
+                }
+            } else {
+                order.push(*node);
+                stack.pop();
+            }
+        }
+    }
+    order
 }
 
 fn derive_view_from_nodes_inner(
     nodes: &[Spanned<PipelineNode>],
     resolved_plan: Option<&clinker_plan::plan::CompiledPlan>,
+    exits: CompositionExits,
 ) -> PipelineView {
     use std::collections::HashMap;
-
-    // Column = 1 + max column of inputs; sources sit in column 0.
-    let mut name_to_idx: HashMap<String, usize> = HashMap::new();
-    let mut cols: Vec<usize> = Vec::with_capacity(nodes.len());
-    for (idx, spanned) in nodes.iter().enumerate() {
-        let node = &spanned.value;
-        name_to_idx.insert(node.name().to_string(), idx);
-        let col = match node {
-            PipelineNode::Source { .. } => 0,
-            PipelineNode::Merge { header, .. } => header
-                .inputs
-                .iter()
-                .filter_map(|ni| name_to_idx.get(node_input_name(&ni.value)).copied())
-                .map(|i| cols[i] + 1)
-                .max()
-                .unwrap_or(1),
-            PipelineNode::Combine { header, .. } => header
-                .input
-                .values()
-                .filter_map(|ni| name_to_idx.get(node_input_name(&ni.value)).copied())
-                .map(|i| cols[i] + 1)
-                .max()
-                .unwrap_or(1),
-            PipelineNode::Reshape { header, .. }
-            | PipelineNode::Cull { header, .. }
-            | PipelineNode::Transform { header, .. }
-            | PipelineNode::Aggregate { header, .. }
-            | PipelineNode::Route { header, .. }
-            | PipelineNode::Sink { header, .. }
-            | PipelineNode::Composition { header, .. } => name_to_idx
-                .get(node_input_name(&header.input.value))
-                .copied()
-                .map(|i| cols[i] + 1)
-                .unwrap_or(1),
-            // Envelope's primary input is `body`; its header/trailer ports are
-            // accepted in config but not wired this engine release.
-            PipelineNode::Envelope { header, .. } => name_to_idx
-                .get(node_input_name(&header.body.value))
-                .copied()
-                .map(|i| cols[i] + 1)
-                .unwrap_or(1),
-        };
-        cols.push(col);
-    }
 
     // Per-node extra output ports: a Route's condition+default branches, or a
     // Cull's `removed_to` side-output; empty for every other node. Computed
@@ -1022,36 +1132,62 @@ fn derive_view_from_nodes_inner(
     let node_role_ports: Vec<Vec<StagePortRow>> =
         nodes.iter().map(|s| role_ports(&s.value)).collect();
 
-    // Connections: resolve each consumer's input header reference. These also
-    // form the predecessor relation the barycenter layout pass consumes. An edge
-    // that leaves a Route via `route.branch` records that branch (`from_branch`).
-    let mut connections: Vec<Connection> = Vec::new();
-    let mut predecessors: Vec<Vec<usize>> = vec![Vec::new(); nodes.len()];
+    // A repeated stage name makes even an earlier reference ambiguous.
+    let mut name_to_idx = HashMap::new();
+    let mut duplicates = std::collections::HashSet::new();
     for (idx, spanned) in nodes.iter().enumerate() {
-        match &spanned.value {
+        let name = spanned.value.name();
+        if name_to_idx.insert(name.to_owned(), idx).is_some() {
+            duplicates.insert(name);
+        }
+    }
+    for name in duplicates {
+        name_to_idx.remove(name);
+    }
+
+    let mut links = std::collections::HashSet::new();
+    let mut incomplete = vec![false; nodes.len()];
+    let mut connections = Vec::new();
+    let mut predecessors = vec![Vec::new(); nodes.len()];
+    for (idx, spanned) in nodes.iter().enumerate() {
+        let node = &spanned.value;
+        let mut connect = |input: &NodeInput| {
+            let Some(from) = name_to_idx.get(node_input_name(input)).copied() else {
+                incomplete[idx] = true;
+                return;
+            };
+            let from_branch = resolve_from_branch(input, from, &node_branches);
+            if resolved_plan.is_none() {
+                let producer = &nodes[from].value;
+                let missing_port = from_branch.is_none()
+                    && (matches!(producer, PipelineNode::Route { .. })
+                        || (node_input_port(input).is_some()
+                            && !matches!(producer, PipelineNode::Composition { .. })));
+                if missing_port || matches!(producer, PipelineNode::Sink { .. }) {
+                    incomplete[idx] = true;
+                    return;
+                }
+            }
+            if !links.insert((from, idx, from_branch)) {
+                return;
+            }
+            connections.push(Connection {
+                from,
+                to: idx,
+                from_branch,
+            });
+            predecessors[idx].push(from);
+        };
+        match node {
             PipelineNode::Source { .. } => {}
             PipelineNode::Merge { header, .. } => {
-                for ni in &header.inputs {
-                    push_input_edge(
-                        &ni.value,
-                        idx,
-                        &name_to_idx,
-                        &node_branches,
-                        &mut connections,
-                        &mut predecessors,
-                    );
+                for input in &header.inputs {
+                    connect(&input.value);
                 }
             }
             PipelineNode::Combine { header, .. } => {
-                for ni in header.input.values() {
-                    push_input_edge(
-                        &ni.value,
-                        idx,
-                        &name_to_idx,
-                        &node_branches,
-                        &mut connections,
-                        &mut predecessors,
-                    );
+                for input in header.input.values() {
+                    connect(&input.value);
                 }
             }
             PipelineNode::Reshape { header, .. }
@@ -1059,40 +1195,34 @@ fn derive_view_from_nodes_inner(
             | PipelineNode::Transform { header, .. }
             | PipelineNode::Aggregate { header, .. }
             | PipelineNode::Route { header, .. }
-            | PipelineNode::Sink { header, .. }
-            | PipelineNode::Composition { header, .. } => {
-                push_input_edge(
-                    &header.input.value,
-                    idx,
-                    &name_to_idx,
-                    &node_branches,
-                    &mut connections,
-                    &mut predecessors,
-                );
-            }
-            // Envelope frames its `body` input; header/trailer ports unwired.
-            PipelineNode::Envelope { header, .. } => {
-                push_input_edge(
-                    &header.body.value,
-                    idx,
-                    &name_to_idx,
-                    &node_branches,
-                    &mut connections,
-                    &mut predecessors,
-                );
-            }
+            | PipelineNode::Sink { header, .. } => connect(&header.input.value),
+            PipelineNode::Composition { .. } => composition_inputs(node, connect),
+            // Only the body supplies record fields. Document sections are separate.
+            PipelineNode::Envelope { header, .. } => connect(&header.body.value),
         }
     }
+    let order = dependency_order(&predecessors);
+    let mut cols = vec![0usize; nodes.len()];
+    let mut visited = vec![false; nodes.len()];
+    for &idx in &order {
+        predecessors[idx].retain(|&from| {
+            incomplete[idx] |= !visited[from] || incomplete[from];
+            visited[from]
+        });
+        if !matches!(nodes[idx].value, PipelineNode::Source { .. }) {
+            cols[idx] = predecessors[idx]
+                .iter()
+                .map(|&p| cols[p] + 1)
+                .max()
+                .unwrap_or(1);
+        }
+        visited[idx] = true;
+    }
+    connections.retain(|edge| cols[edge.from] < cols[edge.to]);
 
-    // Field-level lineage pass (#68): Source nodes seed Declared origin fields
-    // from their declared `schema.columns`; every other node is analyzed as a
-    // transform against its predecessors' output columns. Declaration order is
-    // topological for the column DAG built above (a node references only
-    // earlier-declared nodes), so the shared core reads final producer rows in
-    // one sweep. `out_fields[i]` is parallel to `nodes`.
     let (out_fields, field_edges, role_edges) = match resolved_plan {
-        Some(plan) => resolved_pipeline_field_lineage(nodes, plan, &predecessors),
-        None => pipeline_field_lineage(nodes, &predecessors),
+        Some(plan) => resolved_pipeline_field_lineage(nodes, &order, plan, &predecessors, exits),
+        None => pipeline_field_lineage(nodes, &order, &predecessors, &incomplete, &name_to_idx),
     };
 
     // Per-node card heights drive the column stacking so a tall field-bearing
@@ -1135,6 +1265,7 @@ fn derive_view_from_nodes_inner(
         field_edge_paths: Vec::new(),
         role_edges,
         role_edge_paths: Vec::new(),
+        ..Default::default()
     }
 }
 
@@ -1238,12 +1369,18 @@ pub fn derive_composition_view(comp: &CompositionFile) -> PipelineView {
             | PipelineNode::Transform { header, .. }
             | PipelineNode::Aggregate { header, .. }
             | PipelineNode::Route { header, .. }
-            | PipelineNode::Sink { header, .. }
-            | PipelineNode::Composition { header, .. } => {
+            | PipelineNode::Sink { header, .. } => {
                 if let Some(e) = resolve_edge(&header.input.value, &body_idx) {
                     preds.push(e);
                 }
             }
+            PipelineNode::Composition { .. } => composition_inputs(node, |input| {
+                if let Some(edge) = resolve_edge(input, &body_idx)
+                    && !preds.contains(&edge)
+                {
+                    preds.push(edge);
+                }
+            }),
             PipelineNode::Envelope { header, .. } => {
                 if let Some(e) = resolve_edge(&header.body.value, &body_idx) {
                     preds.push(e);
@@ -1350,6 +1487,7 @@ pub fn derive_composition_view(comp: &CompositionFile) -> PipelineView {
         field_edge_paths: Vec::new(),
         role_edges,
         role_edge_paths: Vec::new(),
+        ..Default::default()
     }
 }
 
@@ -1357,7 +1495,7 @@ pub fn derive_composition_view(comp: &CompositionFile) -> PipelineView {
 ///
 /// Only Transform / Aggregate / Combine bodies hold a `cxl:` block; every other
 /// variant returns `None` and is treated as passthrough-only in Phase 1.
-fn node_cxl(node: &PipelineNode) -> Option<&str> {
+pub(crate) fn node_cxl(node: &PipelineNode) -> Option<&str> {
     match node {
         PipelineNode::Transform { config, .. } => Some(config.cxl.as_ref()),
         PipelineNode::Aggregate { config, .. } => Some(config.cxl.as_ref()),
@@ -1377,8 +1515,8 @@ fn node_cxl(node: &PipelineNode) -> Option<&str> {
 ///
 /// - **Reshape** synthesizes new rows and appends `$meta.*` audit columns, and
 ///   may mutate trigger rows — its output schema is not the input schema.
-/// - **Envelope** frames body records into documents — its framed-document
-///   output shape differs from the body input.
+/// - **Envelope** frames body records into documents. The resolved path can
+///   prove its body row separately, but a raw draft lacks that evidence.
 ///
 /// For those two we have no resolvable output schema at this layer, so we emit
 /// NO field rows rather than the wrong ones (an empty card, classic
@@ -1395,9 +1533,9 @@ fn node_preserves_input_schema(node: &PipelineNode) -> bool {
 /// Declared origin field rows from a source/port schema's columns.
 ///
 /// Shared by both lineage entry points: a composition input port and a pipeline
-/// Source node both declare their shape as `[{name, type}]` ([`SchemaDecl`]), and
+/// Source node both declare their shape as `[{name, type}]` (a column list), and
 /// both seed the lineage graph with [`FieldKind::Declared`] origin rows. Each
-/// row carries its declared datatype ([`Column::ty`](clinker_plan::config::Column)) as a compact label
+/// row carries its declared datatype (a column's type) as a compact label
 /// (#73); these origin types then propagate to downstream passthrough rows.
 ///
 /// `correlation_key` is the slot's optional [`CorrelationKey`](clinker_plan::config::CorrelationKey)
@@ -1427,10 +1565,10 @@ fn declared_rows(
         .collect()
 }
 
-/// Per-index classification fed to the shared lineage core: each slot is either
-/// a fixed-shape origin (its output rows are pre-seeded and it runs no transform
-/// logic) or a node to analyze as a transform.
+/// Per-index classification fed to the shared lineage core.
 enum LineageSlot<'a> {
+    /// A draft stage with unresolved ancestry has no inferred rows or edges.
+    Unresolved,
     /// A boundary/origin slot with a pre-seeded output record:
     /// - composition **input port** → declared columns (empty when accept-any),
     /// - composition **output port** → one [`FieldKind::Declared`] row named for
@@ -1705,12 +1843,12 @@ impl EdgeAccumulator {
 /// downstream column, and the de-dup keeps the closure bounded.
 ///
 /// `predicate` is the raw CXL predicate string; it is run through
-/// [`field_lineage::predicate_support`], which returns `None` on a parse failure
+/// [`field_lineage::raw_predicate_support`], which returns `None` on a parse failure
 /// — in which case NO edges are emitted (never infer from unparseable CXL). Each
 /// resolved support column is mapped to its producer anchors via
 /// [`resolve_support_anchors`] (so a fan-in column connects to each producing
 /// input). Edges are de-duplicated on the full tuple.
-fn emit_predicate_influence_edges(
+fn raw_emit_predicate_influence_edges(
     acc: &mut EdgeAccumulator,
     idx: usize,
     predicate: &str,
@@ -1719,51 +1857,56 @@ fn emit_predicate_influence_edges(
     producers_of: &std::collections::HashMap<String, Vec<usize>>,
     input_aliases: &std::collections::HashMap<String, usize>,
 ) {
-    let Some(support) = field_lineage::predicate_support(predicate) else {
+    let Some(support) = field_lineage::raw_predicate_support(predicate) else {
         return;
     };
-    emit_support_influence_edges(
-        acc,
-        idx,
-        &support,
-        kind,
-        surviving_rows,
-        producers_of,
-        input_aliases,
-    );
+    for member in &support {
+        emit_influence_from_column(
+            acc,
+            idx,
+            member,
+            kind,
+            surviving_rows,
+            producers_of,
+            input_aliases,
+        );
+    }
 }
 
-/// Emit INDIRECT influence edges from a predicate's already-resolved read-set
-/// (its support columns) onto every surviving output row of node `idx`.
-fn emit_support_influence_edges<'s>(
+/// Emit influence for one column read by a raw or compiler-resolved predicate.
+fn emit_influence_from_column(
     acc: &mut EdgeAccumulator,
     idx: usize,
-    support: impl IntoIterator<Item = &'s String>,
+    member: &str,
     kind: FieldEdgeKind,
     surviving_rows: &[FieldRow],
     producers_of: &std::collections::HashMap<String, Vec<usize>>,
     input_aliases: &std::collections::HashMap<String, usize>,
 ) {
-    for member in support {
-        for (p, from_field) in resolve_support_anchors(member, producers_of, input_aliases) {
-            for row in surviving_rows {
-                // INDIRECT influence edges are always Approximate (#148): the
-                // predicate column states which rows survive, not a value.
-                acc.push_deduped(FieldEdge::influence(
-                    p,
-                    from_field.clone(),
-                    idx,
-                    row.name.clone(),
-                    kind,
-                ));
-            }
+    // An unresolved synthetic join qualifier cannot identify a visible input.
+    if (kind == FieldEdgeKind::JoinKey
+        || (kind == FieldEdgeKind::Filter && !input_aliases.is_empty()))
+        && let Some((alias, _)) = member.split_once('.')
+        && !input_aliases.contains_key(alias)
+    {
+        return;
+    }
+    for (p, from_field) in resolve_support_anchors(member, producers_of, input_aliases) {
+        for row in surviving_rows {
+            // INDIRECT influence edges are always Approximate (#148): the
+            // predicate column states which rows survive, not a value.
+            acc.push_deduped(FieldEdge::influence(
+                p,
+                from_field.clone(),
+                idx,
+                row.name.clone(),
+                kind,
+            ));
         }
     }
 }
 
-/// The control-flow predicates a node imposes, each paired with the INDIRECT
-/// edge kind it produces (#147) — the single place the clinker config shapes for
-/// influence predicates are read.
+/// Read authored predicate expressions only for the approximate raw view.
 ///
 /// - **Route** (`RouteBody.conditions: IndexMap<String, CxlSource>`): each branch
 ///   condition is a `Conditional` predicate. The always-present default/fallback
@@ -1774,14 +1917,14 @@ fn emit_support_influence_edges<'s>(
 ///   columns influence which rows survive).
 /// - **Combine** (`CombineBody.where_expr: CxlSource`): the join predicate is the
 ///   real join key. It is a `JoinKey` influence predicate, resolved through the
-///   SAME `predicate_support` path as Cull/Route — its read columns (including
+///   same `raw_predicate_support` path as Cull/Route — its read columns (including
 ///   qualified `products.product_code` refs, resolved via `input_aliases`)
 ///   influence which records are matched. A `Merge` is a streamwise row UNION
 ///   (`MergeMode::Concat`/`Interleave`), never a join, so it imposes no predicate
 ///   and yields no `JoinKey` edge.
 ///
 /// Returns the borrowed predicate source strings; every other node yields none.
-fn node_influence_predicates(node: &PipelineNode) -> Vec<(&str, FieldEdgeKind)> {
+fn raw_node_influence_predicates(node: &PipelineNode) -> Vec<(&str, FieldEdgeKind)> {
     match node {
         PipelineNode::Route { config, .. } => config
             .conditions
@@ -1800,22 +1943,8 @@ fn node_influence_predicates(node: &PipelineNode) -> Vec<(&str, FieldEdgeKind)> 
     }
 }
 
-/// Emit every INDIRECT influence edge a node contributes (#147): Route's
-/// `Conditional` branch conditions, Cull's `Filter` removal predicates, and
-/// Combine's `JoinKey` `where_expr` join predicate. Shared by both lineage paths
-/// so they stay identical.
-///
-/// Every influence edge now flows from one place — [`node_influence_predicates`]
-/// → [`emit_predicate_influence_edges`] — so the same `predicate_support`
-/// resolution backs all influence kinds. A `Merge` is a streamwise row UNION, not
-/// a join, so it imposes no predicate and contributes no `JoinKey` edge.
-///
-/// Called AFTER the node's normal DIRECT rows/carries are emitted, reading the
-/// node's already-populated output record (`surviving_rows`) so predicate edges
-/// land on the real surviving rows. `Aggregate` `group_by` `GroupBy` edges are
-/// NOT emitted here — they are produced inline alongside the group-key rows in
-/// each path (where the group-key resolution already happens).
-fn emit_indirect_influence_edges(
+/// Approximate authored predicates only when no compiled plan is available.
+fn raw_emit_indirect_influence_edges(
     acc: &mut EdgeAccumulator,
     idx: usize,
     node: &PipelineNode,
@@ -1823,8 +1952,8 @@ fn emit_indirect_influence_edges(
     producers_of: &std::collections::HashMap<String, Vec<usize>>,
     input_aliases: &std::collections::HashMap<String, usize>,
 ) {
-    for (predicate, kind) in node_influence_predicates(node) {
-        emit_predicate_influence_edges(
+    for (predicate, kind) in raw_node_influence_predicates(node) {
+        raw_emit_predicate_influence_edges(
             acc,
             idx,
             predicate,
@@ -1910,7 +2039,7 @@ fn stamp_passthrough_metadata(
 fn mark_rows_unknown(rows: &mut [FieldRow]) {
     for row in rows {
         row.lineage_precision = Precision::Unknown;
-        row.precision_reason = "CXL did not parse; lineage edges suppressed";
+        row.precision_reason = "CXL did not parse; lineage edges suppressed".into();
     }
 }
 
@@ -1928,21 +2057,22 @@ fn mark_rows_unknown(rows: &mut [FieldRow]) {
 /// downstream filter is itself exact — the approximation is in how it is used
 /// downstream, and that degradation correctly lands on the downstream consumer
 /// row (which is the `to` endpoint there), not back on the pristine producer.
-fn derive_row_precision(out_fields: &mut [Vec<FieldRow>], edges: &[FieldEdge]) {
+fn derive_row_precision<'a>(
+    out_fields: &mut [Vec<FieldRow>],
+    edges: impl IntoIterator<Item = &'a FieldEdge>,
+) {
     // Per (node, field) worst producing-edge precision, folded in one pass over
-    // edges so the cost is O(edges) rather than O(rows × edges). The `&'static str`
-    // reason is copied from the edge whose precision currently wins, so the worst
-    // tier's explanation is kept; no allocation, since the reason is static.
-    let mut worst: std::collections::HashMap<(usize, &str), (Precision, &'static str)> =
+    // edges, keeping its explanation together with the winning precision.
+    let mut worst: std::collections::HashMap<(usize, &str), &FieldEdge> =
         std::collections::HashMap::new();
     for edge in edges {
         let entry = worst
             .entry((edge.to_node, edge.to_field.as_str()))
-            .or_insert((Precision::Exact, edge.precision_reason));
+            .or_insert(edge);
         // `worst` keeps the less-precise tier; update the stored reason only when
         // this edge is strictly worse so the winning tier's explanation survives.
-        if edge.precision.worst(entry.0) != entry.0 {
-            *entry = (edge.precision, edge.precision_reason);
+        if edge.precision.worst(entry.precision) != entry.precision {
+            *entry = edge;
         }
     }
     for (node, rows) in out_fields.iter_mut().enumerate() {
@@ -1952,14 +2082,14 @@ fn derive_row_precision(out_fields: &mut [Vec<FieldRow>], edges: &[FieldEdge]) {
             if row.lineage_precision == Precision::Unknown {
                 continue;
             }
-            if let Some((precision, reason)) = worst.get(&(node, row.name.as_str())) {
-                row.lineage_precision = *precision;
+            if let Some(edge) = worst.get(&(node, row.name.as_str())) {
+                row.lineage_precision = edge.precision;
                 // `Exact` carries no degraded reason, so clear any stale one; a
                 // degraded tier keeps its producing edge's explanation.
-                row.precision_reason = if *precision == Precision::Exact {
-                    ""
+                row.precision_reason = if edge.precision == Precision::Exact {
+                    "".into()
                 } else {
-                    *reason
+                    edge.precision_reason.clone()
                 };
             }
         }
@@ -2049,7 +2179,7 @@ enum StageProgram<'a> {
 /// - `output_gate` — `Resolved` gates emits/carries on the engine row set;
 ///   `Unfiltered` admits everything (the raw path's emit-derived rows).
 /// - `aliases` — input-port alias → producer-index map for alias-qualified Combine
-///   refs (empty for every non-Combine node and for the body path).
+///   refs (empty for every non-Combine node).
 /// - `group_keys` — Aggregate group-key columns: a `GroupBy` influence edge (plus
 ///   its role edge) is emitted for each, and they are skipped by the emit/carry
 ///   loops (a group key defines grain, it is not a value derive). The top-level and
@@ -2261,6 +2391,7 @@ fn field_edges_for_stage(
 /// disambiguate a column shared by two inputs). It is empty for every non-Combine
 /// node, whose bare / single-source refs resolve by bare-column fallback.
 fn compute_field_lineage(
+    order: impl IntoIterator<Item = usize>,
     slots: &[LineageSlot<'_>],
     predecessors: &[Vec<usize>],
     input_aliases: &[std::collections::HashMap<String, usize>],
@@ -2285,9 +2416,9 @@ fn compute_field_lineage(
         }
     }
 
-    // Second pass: analyze transform nodes in slot order (topological).
-    for (idx, slot) in slots.iter().enumerate() {
-        let LineageSlot::Node(node) = slot else {
+    // Read producer rows before consumers without renumbering slots.
+    for idx in order {
+        let LineageSlot::Node(node) = &slots[idx] else {
             continue;
         };
 
@@ -2527,7 +2658,7 @@ fn compute_field_lineage(
         // output rows. Aggregate `group_by` GroupBy edges are emitted inline in
         // the Aggregate arm above (which `continue`s before reaching here). A
         // Merge is a row UNION and contributes none.
-        emit_indirect_influence_edges(
+        raw_emit_indirect_influence_edges(
             &mut acc,
             idx,
             node,
@@ -2575,10 +2706,7 @@ fn composition_field_lineage(
     for decl in sig.inputs.values() {
         // Composition input ports declare a shape but never a correlation key
         // (that is a Source-only concept), so no driver columns are marked.
-        let rows = decl
-            .schema
-            .as_ref()
-            .map(|columns| declared_rows(columns, None));
+        let rows = decl.schema.as_ref().map(|s| declared_rows(s, None));
         slots.push(LineageSlot::Origin(rows.unwrap_or_default()));
     }
     // Body nodes analyzed as transforms. No CK marking happens here (#88):
@@ -2628,7 +2756,7 @@ fn composition_field_lineage(
     }
 
     let (mut out_fields, mut field_edges, role_edges) =
-        compute_field_lineage(&slots, predecessors, &input_aliases);
+        compute_field_lineage(0..slots.len(), &slots, predecessors, &input_aliases);
 
     // Producer → output-port field edge, one per output port. The output port
     // surfaces its producer body node's records; on the canvas we draw a single
@@ -2679,7 +2807,8 @@ fn composition_field_lineage(
         // (precision is orthogonal to edge identity, so this never splits an edge).
         if producer_degraded {
             edge.precision = producer_row.lineage_precision;
-            edge.precision_reason = "composition output port surfaces a degraded producer column";
+            edge.precision_reason =
+                "composition output port surfaces a degraded producer column".into();
         }
         field_edges.push(edge);
     }
@@ -2698,9 +2827,8 @@ fn composition_field_lineage(
 ///
 /// Slots are parallel to `nodes` (declaration order). A [`PipelineNode::Source`]
 /// becomes a [`LineageSlot::Origin`] seeded from its declared `schema.columns`
-/// (the pipeline analogue of a composition input port); every other node becomes
-/// a [`LineageSlot::Node`] analyzed as a transform. `predecessors` is the
-/// node-index relation the caller already built.
+/// (the pipeline analogue of a composition input port). Analyze other nodes as
+/// transforms only when all their upstream references resolve.
 ///
 /// SCOPE: this RAW (CXL-only) path materializes NO composition boundary edges
 /// (#154). Boundary crossings + synthesized composition output rows require the
@@ -2710,20 +2838,23 @@ fn composition_field_lineage(
 /// is intended, not an omission.
 fn pipeline_field_lineage(
     nodes: &[Spanned<PipelineNode>],
+    order: &[usize],
     predecessors: &[Vec<usize>],
+    incomplete: &[bool],
+    name_to_idx: &std::collections::HashMap<String, usize>,
 ) -> (Vec<Vec<FieldRow>>, Vec<FieldEdge>, Vec<RoleEdge>) {
     let slots: Vec<LineageSlot<'_>> = nodes
         .iter()
-        .map(|spanned| match &spanned.value {
+        .zip(incomplete)
+        .map(|(spanned, &unresolved)| match &spanned.value {
+            // An emit on an incomplete input cannot seed downstream lineage.
+            _ if unresolved => LineageSlot::Unresolved,
             PipelineNode::Source { config: body, .. } => {
                 // Mark the source columns named in `correlation_key` as CK
                 // drivers (#88). The flag then propagates onto downstream
                 // carried passthrough rows in `compute_field_lineage`.
-                // A multi-record source seeds the discriminator-led superset of
-                // its record types; a generated or file schema has no authored
-                // columns here.
                 LineageSlot::Origin(declared_rows(
-                    &body.schema.bound_columns().unwrap_or_default(),
+                    body.schema.bound_columns().as_deref().unwrap_or_default(),
                     body.correlation_key.as_ref(),
                 ))
             }
@@ -2733,19 +2864,13 @@ fn pipeline_field_lineage(
 
     // Per-node input-port alias → node-index map, so a Combine body's
     // alias-qualified CXL refs (`orders.order_id`) resolve to the right
-    // predecessor. Rebuilds the same name→index relation `derive_view_from_nodes`
-    // used to wire predecessors; empty for every non-Combine node.
-    let name_to_idx: std::collections::HashMap<String, usize> = nodes
-        .iter()
-        .enumerate()
-        .map(|(i, spanned)| (spanned.value.name().to_string(), i))
-        .collect();
+    // predecessor using the same unambiguous names as the stage connections.
     let input_aliases: Vec<std::collections::HashMap<String, usize>> = nodes
         .iter()
-        .map(|spanned| node_input_aliases(&spanned.value, &name_to_idx))
+        .map(|spanned| node_input_aliases(&spanned.value, name_to_idx))
         .collect();
 
-    compute_field_lineage(&slots, predecessors, &input_aliases)
+    compute_field_lineage(order.iter().copied(), &slots, predecessors, &input_aliases)
 }
 
 /// Engine-resolved top-level field rows plus conservative lineage edges.
@@ -2757,9 +2882,28 @@ fn pipeline_field_lineage(
 /// the engine did not produce.
 fn resolved_pipeline_field_lineage(
     nodes: &[Spanned<PipelineNode>],
+    order: &[usize],
     plan: &clinker_plan::plan::CompiledPlan,
     predecessors: &[Vec<usize>],
+    exits: CompositionExits,
 ) -> (Vec<Vec<FieldRow>>, Vec<FieldEdge>, Vec<RoleEdge>) {
+    use clinker_plan::plan::execution::PlanNode;
+
+    // A lowered N-way join can be several plan nodes for one authored stage.
+    // Retain the planner's traversal order and resolve only visible producers.
+    let mut predicates = std::collections::HashMap::<&str, Vec<_>>::new();
+    for node in plan.dag().graph.node_weights() {
+        let stage = match node {
+            PlanNode::Combine {
+                decomposed_from: Some(name),
+                ..
+            } => name.as_str(),
+            _ => node.name(),
+        };
+        for read in compiled_predicate_columns(node) {
+            predicates.entry(stage).or_default().push(read);
+        }
+    }
     let total = nodes.len();
     let name_to_idx: std::collections::HashMap<String, usize> = nodes
         .iter()
@@ -2771,14 +2915,32 @@ fn resolved_pipeline_field_lineage(
         .map(|spanned| node_input_aliases(&spanned.value, &name_to_idx))
         .collect();
 
+    let reshape_rules: std::collections::HashMap<_, _> = plan
+        .dag()
+        .graph
+        .node_weights()
+        .filter_map(|node| {
+            if let clinker_plan::plan::execution::PlanNode::Reshape {
+                name,
+                compiled_rules,
+                ..
+            } = node
+            {
+                Some((name.as_str(), compiled_rules.as_slice()))
+            } else {
+                None
+            }
+        })
+        .collect();
+
     let mut out_fields: Vec<Vec<FieldRow>> = vec![Vec::new(); total];
     // Edge list + its O(1) dedup index (see [`EdgeAccumulator`]). Mirrors the raw
     // builder (`compute_field_lineage`) so both paths dedup identically.
     let mut acc = EdgeAccumulator::new();
     let mut role_edges: Vec<RoleEdge> = Vec::new();
 
-    for (idx, spanned) in nodes.iter().enumerate() {
-        let node = &spanned.value;
+    for &idx in order {
+        let node = &nodes[idx].value;
 
         let mut input_cols: Vec<String> = Vec::new();
         let mut producers_of: std::collections::HashMap<String, Vec<usize>> =
@@ -2812,29 +2974,10 @@ fn resolved_pipeline_field_lineage(
             .map(|program| field_lineage::emit_copy_targets(program, &input_cols))
             .unwrap_or_default();
 
-        // Composition boundary handling (#154): the engine's `output_row` for a
-        // Composition is only its FIRST bound output port's row, so reading it
-        // would drop the columns every other port surfaces, and the value chain
-        // must pass through the composition (for #155's descent) rather than skip
-        // from the upstream producer to the downstream consumer. So we:
-        //   1. SYNTHESIZE the composition's output rows from the body's declared
-        //      output-port columns, set into `out_fields[idx]` here (before the
-        //      typed-row `continue`) so the DOWNSTREAM node — processed later in
-        //      topological order — sees them as real producer columns and draws
-        //      normal `comp.col → consumer.col` carry/derive edges automatically.
-        //      Those `comp → consumer` edges are re-tagged `Boundary` in a
-        //      post-loop pass (they ARE the OUTPUT boundary crossings).
-        //   2. Emit the INPUT boundary edges (outer producer column → synthetic
-        //      `\u{2190}in:port:col` marker on `comp`), reading the predecessors'
-        //      already-computed output rows (topological order guarantees they
-        //      exist) and the bound body.
+        // The plan's single output row covers only the first port. Use the
+        // bound body to surface every port and preserve input boundary markers.
         if let PipelineNode::Composition { inputs, .. } = node {
-            // Resolve the bound body ONCE (the resolved view is rebuilt on every
-            // render, so the duplicate `composition_body_assignments` lookups across
-            // synthesize + emit-input were pure waste). A missing assignment or a
-            // `body_of` miss degrades gracefully: the composition still renders, just
-            // with no synthesized rows and no boundary edges.
-            if let Some((_, body)) = composition_body(plan, node.name()) {
+            if let Some((_, body)) = crate::composition_scope::resolve(plan, &[node.name()]) {
                 out_fields[idx] = synthesize_composition_output_rows(body);
                 emit_composition_input_boundary_edges(
                     &mut acc,
@@ -2843,11 +2986,9 @@ fn resolved_pipeline_field_lineage(
                     inputs,
                     &name_to_idx,
                     &out_fields,
+                    matches!(exits, CompositionExits::Consumer).then_some(node.name()),
                 );
             }
-            // A Composition's rows are the synthesized all-port union above and it
-            // runs no transform/emit analysis. Skip the rest of the per-node body
-            // (it is keyed on the engine's per-node `output_row`).
             continue;
         }
 
@@ -2862,6 +3003,14 @@ fn resolved_pipeline_field_lineage(
             PipelineNode::Aggregate { config, .. } => config.group_by.iter().cloned().collect(),
             _ => std::collections::HashSet::new(),
         };
+
+        if matches!(node, PipelineNode::Reshape { .. }) {
+            if let Some(rules) = reshape_rules.get(node.name()) {
+                reshape::mark_writes(&mut out_fields[idx], rules);
+                reshape::links(&mut acc, idx, rules, &producers_of, &out_fields[idx]);
+            }
+            continue;
+        }
 
         if let Some(program) = &parsed {
             // The shared stage analyzer (#180): the engine row set is authoritative,
@@ -2880,7 +3029,14 @@ fn resolved_pipeline_field_lineage(
                 &input_aliases[idx],
                 &aggregate_group_keys,
             );
-        } else if node_cxl(node).is_none() && node_preserves_input_schema(node) {
+        } else if node_cxl(node).is_none()
+            && (node_preserves_input_schema(node)
+                || matches!(node, PipelineNode::Envelope { header, .. }
+                    if name_to_idx.get(node_input_name(&header.body.value))
+                        .is_some_and(|body| predecessors[idx].as_slice() == [*body])))
+        {
+            // Envelope preserves the compiled body row. Its document sections
+            // never supply a body value, even for identically named fields.
             // No CXL: the shared analyzer's no-program fallback carries each
             // engine-produced input column, grading a multi-producer fan-in
             // conservatively (#67/#148).
@@ -2901,52 +3057,62 @@ fn resolved_pipeline_field_lineage(
             mark_rows_unknown(&mut out_fields[idx]);
         }
 
-        // INDIRECT influence edges (#147): Route's `Conditional` and Cull's
-        // `Filter` predicate edges and Combine's `JoinKey` `where_expr` edges,
-        // added AFTER this node's DIRECT carries so they land on the real
-        // surviving output rows. A Merge is a row UNION and contributes none.
-        emit_indirect_influence_edges(
-            &mut acc,
-            idx,
-            node,
-            &out_fields[idx],
-            &producers_of,
-            &input_aliases[idx],
-        );
-    }
-
-    // OUTPUT boundary crossings (#154): every edge LEAVING a Composition node is a
-    // value crossing OUT of the composition wall, so re-tag it `Boundary`. The
-    // downstream consumer drew these as ordinary carry/derive edges (it saw the
-    // composition's synthesized output rows as producer columns); re-tagging marks
-    // them as the "exit composition / descend here" crossings #155 consumes,
-    // distinguished from intra-scope carries. Approximate-ness is preserved from the
-    // original edge (a degraded producer column stays degraded across the wall).
-    let composition_nodes: std::collections::HashSet<usize> = nodes
-        .iter()
-        .enumerate()
-        .filter(|(_, s)| matches!(s.value, PipelineNode::Composition { .. }))
-        .map(|(i, _)| i)
-        .collect();
-    for edge in &mut acc.edges {
-        // A `\u{2190}in:` input-marker edge ENTERS a composition (its `to_node` is
-        // the comp); it is already `Boundary` and must keep its kind. Only re-tag
-        // edges whose SOURCE is a composition (a true exit crossing).
-        if composition_nodes.contains(&edge.from_node) && edge.kind != FieldEdgeKind::Boundary {
-            let approximate = edge.precision != Precision::Exact;
-            *edge = FieldEdge::boundary(
-                edge.from_node,
-                edge.from_field.clone(),
-                edge.to_node,
-                edge.to_field.clone(),
-                approximate,
-            );
+        if let Some(reads) = predicates.get(node.name()) {
+            for (column, kind) in reads {
+                emit_influence_from_column(
+                    &mut acc,
+                    idx,
+                    column,
+                    *kind,
+                    &out_fields[idx],
+                    &producers_of,
+                    &input_aliases[idx],
+                );
+            }
         }
     }
 
-    // Fold each row's precision from its incident edges (#148); `Unknown` rows
-    // (parse-fail nodes) are preserved.
-    derive_row_precision(&mut out_fields, &acc.edges);
+    if matches!(exits, CompositionExits::Boundary) {
+        // Only values cross the composition wall. Retagging predicates as
+        // Boundary would turn an indirect use into a direct value path.
+        let composition_nodes: std::collections::HashSet<usize> = nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| matches!(s.value, PipelineNode::Composition { .. }))
+            .map(|(i, _)| i)
+            .collect();
+        for edge in &mut acc.edges {
+            // A `\u{2190}in:` input-marker edge ENTERS a composition (its `to_node` is
+            // the comp); it is already `Boundary` and must keep its kind. Only re-tag
+            // edges whose SOURCE is a composition (a true exit crossing).
+            if composition_nodes.contains(&edge.from_node)
+                && edge.kind.nature() == EdgeNature::Direct
+                && edge.kind != FieldEdgeKind::Boundary
+            {
+                let approximate = edge.precision != Precision::Exact;
+                *edge = FieldEdge::boundary(
+                    edge.from_node,
+                    edge.from_field.clone(),
+                    edge.to_node,
+                    edge.to_field.clone(),
+                    approximate,
+                );
+            }
+        }
+    }
+    // Checked caller links prove value dependencies for surviving records.
+    // A row filter does not change a Transform or Aggregate value expression.
+    // Retain its edge and the ordinary canvas's conservative precision. Keep
+    // join, grouping, fan-out and unknown-value checks in both projections.
+    let evidence = acc.edges.iter().filter(|edge| {
+        !(matches!(exits, CompositionExits::Consumer)
+            && edge.kind == FieldEdgeKind::Filter
+            && matches!(
+                &nodes[edge.to_node].value,
+                PipelineNode::Transform { .. } | PipelineNode::Aggregate { .. }
+            ))
+    });
+    derive_row_precision(&mut out_fields, evidence);
 
     (out_fields, acc.edges, role_edges)
 }
@@ -2954,10 +3120,8 @@ fn resolved_pipeline_field_lineage(
 /// Synthesize a Composition node's output [`FieldRow`]s from its bound body's
 /// declared output ports (#154).
 ///
-/// The engine's `output_row` for a Composition is only its first bound output
-/// port's row, so reading it would lose the columns the other ports surface, and
-/// the value chain would bypass the composition entirely. We rebuild them from the
-/// body's `output_port_rows`: the user-facing columns each port surfaces back to the
+/// A composition can have multiple output ports. Read the bound body's
+/// `output_port_rows` to collect the columns each port surfaces back to the
 /// parent scope (engine-internal `$`-columns excluded via [`is_engine_internal_column`]),
 /// unioned across ports in port-declaration order. Each row carries the engine's
 /// compact type. The rows are classified [`FieldKind::PassThrough`] — a composition
@@ -3008,6 +3172,31 @@ fn synthesize_composition_output_rows(
     rows
 }
 
+/// Additional columns transported across a checked call boundary. The port
+/// declaration controls what a body may read, while the actual seed row
+/// proves which other caller columns travel with it. Never use these extra
+/// columns to resolve expressions or to extend the declared contract.
+pub fn carried_input_fields<'a>(
+    body: &'a clinker_plan::plan::BoundBody,
+    call: &'a str,
+    port: &'a str,
+) -> impl Iterator<Item = (&'a cxl::typecheck::QualifiedField, &'a cxl::typecheck::Type)> {
+    let declared = body.input_port_rows.get(port);
+    body.body_rows.get(port).into_iter().flat_map(move |seed| {
+        seed.carried_columns()
+            .filter_map(move |(field, ty, origin)| {
+                (field.qualifier.is_none()
+                    && !is_engine_internal_column(&field.name)
+                    && origin.access == cxl::typecheck::PortAccess::Undeclared
+                    && origin.port.call.as_ref() == call
+                    && origin.port.port.as_ref() == port
+                    && origin.also_from.is_empty()
+                    && declared.is_some_and(|r| !r.declared_map().contains_key(field)))
+                .then_some((field, ty))
+            })
+    })
+}
+
 /// Materialize composition INPUT boundary edges (#154) for one Composition node.
 ///
 /// In the resolved top-level view the engine gives a Composition no incoming field
@@ -3047,6 +3236,7 @@ fn emit_composition_input_boundary_edges(
     inputs: &indexmap::IndexMap<String, String>,
     name_to_idx: &std::collections::HashMap<String, usize>,
     out_fields: &[Vec<FieldRow>],
+    checked_call: Option<&str>,
 ) {
     // A port degrades when its bound outer node can't be resolved or surfaces none
     // of its declared user columns. All degrading ports share ONE node-level
@@ -3082,7 +3272,12 @@ fn emit_composition_input_boundary_edges(
             .unwrap_or_default();
 
         let mut any_column_bound = false;
-        for field in row.field_names() {
+        // Ordinary boundary views keep the declared interface. A checked
+        // call-site projection can also follow proven, unnameable columns.
+        let extra = checked_call
+            .into_iter()
+            .flat_map(|call| carried_input_fields(body, call, port));
+        for (field, _) in row.fields().chain(extra) {
             let col = field.name.as_ref();
             if is_engine_internal_column(col) || !producer_cols.contains(col) {
                 continue;
@@ -3533,16 +3728,98 @@ fn build_connections(
     conns
 }
 
-/// Derive canvas nodes from a `PartialPipelineConfig` (graceful degradation).
-pub fn derive_partial_pipeline_view(
-    partial: &clinker_exec::partial::PartialPipelineConfig,
+/// A recovered stage supplied by the native parser, without executor dependencies.
+pub enum RecoveredStage<'a> {
+    Source {
+        name: &'a str,
+        target: String,
+    },
+    Transform {
+        name: &'a str,
+        cxl: &'a str,
+        description: Option<&'a str>,
+    },
+    Output {
+        name: &'a str,
+        path: &'a str,
+    },
+    Error {
+        index: usize,
+        message: &'a str,
+    },
+}
+
+impl RecoveredStage<'_> {
+    fn at(self, category: &str, x: f32, y: f32) -> StageView {
+        let (id, label, kind, subtitle, cxl_source, description, error_message) = match self {
+            Self::Source { name, target } => (
+                name.into(),
+                name.into(),
+                StageKind::Source,
+                target,
+                None,
+                None,
+                None,
+            ),
+            Self::Transform {
+                name,
+                cxl,
+                description,
+            } => (
+                name.into(),
+                name.into(),
+                StageKind::Transform,
+                cxl_subtitle(cxl),
+                Some(cxl.into()),
+                description.map(str::to_owned),
+                None,
+            ),
+            Self::Output { name, path } => (
+                name.into(),
+                name.into(),
+                StageKind::Output,
+                path.into(),
+                None,
+                None,
+                None,
+            ),
+            Self::Error { index, message } => (
+                format!("_err_{category}_{index}"),
+                format!("{category} #{}", index + 1),
+                StageKind::Error,
+                truncate_error(message),
+                None,
+                None,
+                Some(message.into()),
+            ),
+        };
+        StageView {
+            id,
+            label,
+            kind,
+            subtitle,
+            cxl_source,
+            description,
+            error_message,
+            canvas_x: x,
+            canvas_y: y,
+            fields: Vec::new(),
+            branches: Vec::new(),
+            role_ports: Vec::new(),
+            explode_footprint: None,
+        }
+    }
+}
+
+/// Lay out recovered nodes in source order. Missing expressions provide no field evidence.
+pub fn recovered_pipeline_view<'a>(
+    inputs: impl ExactSizeIterator<Item = RecoveredStage<'a>>,
+    transformations: impl ExactSizeIterator<Item = RecoveredStage<'a>>,
+    outputs: impl ExactSizeIterator<Item = RecoveredStage<'a>>,
 ) -> PipelineView {
-    use clinker_exec::partial::PartialItem;
-
-    let input_count = partial.inputs.len();
-    let transform_count = partial.transformations.len();
-    let output_count = partial.outputs.len();
-
+    let input_count = inputs.len();
+    let transform_count = transformations.len();
+    let output_count = outputs.len();
     let y_for = |i: usize| BASE_Y + if i.is_multiple_of(2) { 0.0 } else { STAGGER_Y };
 
     let transform_x_start = if input_count == 0 {
@@ -3553,50 +3830,15 @@ pub fn derive_partial_pipeline_view(
     let mut x = transform_x_start;
     let mut transform_stages = Vec::new();
 
-    for (idx, item) in partial.transformations.iter().enumerate() {
+    for (idx, item) in transformations.enumerate() {
         let y = y_for(idx);
-        match item {
-            PartialItem::Ok(t) => {
-                transform_stages.push(StageView {
-                    id: t.name.clone(),
-                    label: t.name.clone(),
-                    kind: StageKind::Transform,
-                    subtitle: cxl_subtitle(t.cxl_source()),
-                    canvas_x: x,
-                    canvas_y: y,
-                    cxl_source: Some(t.cxl_source().to_string()),
-                    description: t.description.clone(),
-                    error_message: None,
-                    fields: Vec::new(),
-                    branches: Vec::new(),
-                    role_ports: Vec::new(),
-                    explode_footprint: None,
-                });
-            }
-            PartialItem::Err { index, message } => {
-                transform_stages.push(StageView {
-                    id: format!("_err_transform_{index}"),
-                    label: format!("transform #{}", index + 1),
-                    kind: StageKind::Error,
-                    subtitle: truncate_error(message),
-                    canvas_x: x,
-                    canvas_y: y,
-                    cxl_source: None,
-                    description: None,
-                    error_message: Some(message.clone()),
-                    fields: Vec::new(),
-                    branches: Vec::new(),
-                    role_ports: Vec::new(),
-                    explode_footprint: None,
-                });
-            }
-        }
+        transform_stages.push(item.at("transform", x, y));
         x += NODE_WIDTH + NODE_GAP;
     }
 
     let input_targets: Vec<usize> = vec![0; input_count];
     let mut input_stages = Vec::new();
-    for (input_idx, item) in partial.inputs.iter().enumerate() {
+    for (input_idx, item) in inputs.enumerate() {
         let (ix, iy) = if input_idx == 0 && !transform_stages.is_empty() {
             (LEFT_MARGIN, transform_stages[0].canvas_y)
         } else if !transform_stages.is_empty() {
@@ -3613,42 +3855,7 @@ pub fn derive_partial_pipeline_view(
                 BASE_Y + (input_idx as f32) * (NODE_HEIGHT + STACK_GAP),
             )
         };
-        match item {
-            PartialItem::Ok(input) => {
-                input_stages.push(StageView {
-                    id: input.name.clone(),
-                    label: input.name.clone(),
-                    kind: StageKind::Source,
-                    subtitle: input.display_target(),
-                    canvas_x: ix,
-                    canvas_y: iy,
-                    cxl_source: None,
-                    description: None,
-                    error_message: None,
-                    fields: Vec::new(),
-                    branches: Vec::new(),
-                    role_ports: Vec::new(),
-                    explode_footprint: None,
-                });
-            }
-            PartialItem::Err { index, message } => {
-                input_stages.push(StageView {
-                    id: format!("_err_input_{index}"),
-                    label: format!("input #{}", index + 1),
-                    kind: StageKind::Error,
-                    subtitle: truncate_error(message),
-                    canvas_x: ix,
-                    canvas_y: iy,
-                    cxl_source: None,
-                    description: None,
-                    error_message: Some(message.clone()),
-                    fields: Vec::new(),
-                    branches: Vec::new(),
-                    role_ports: Vec::new(),
-                    explode_footprint: None,
-                });
-            }
-        }
+        input_stages.push(item.at("input", ix, iy));
     }
 
     let mut output_stages = Vec::new();
@@ -3660,43 +3867,8 @@ pub fn derive_partial_pipeline_view(
     };
     let center_y = BASE_Y + NODE_HEIGHT / 2.0 + STAGGER_Y / 2.0;
     let output_ys = stack_y_positions(output_count, center_y);
-    for (i, item) in partial.outputs.iter().enumerate() {
-        match item {
-            PartialItem::Ok(output) => {
-                output_stages.push(StageView {
-                    id: output.name.clone(),
-                    label: output.name.clone(),
-                    kind: StageKind::Output,
-                    subtitle: output.path.clone(),
-                    canvas_x: output_x,
-                    canvas_y: output_ys[i],
-                    cxl_source: None,
-                    description: None,
-                    error_message: None,
-                    fields: Vec::new(),
-                    branches: Vec::new(),
-                    role_ports: Vec::new(),
-                    explode_footprint: None,
-                });
-            }
-            PartialItem::Err { index, message } => {
-                output_stages.push(StageView {
-                    id: format!("_err_output_{index}"),
-                    label: format!("output #{}", index + 1),
-                    kind: StageKind::Error,
-                    subtitle: truncate_error(message),
-                    canvas_x: output_x,
-                    canvas_y: output_ys[i],
-                    cxl_source: None,
-                    description: None,
-                    error_message: Some(message.clone()),
-                    fields: Vec::new(),
-                    branches: Vec::new(),
-                    role_ports: Vec::new(),
-                    explode_footprint: None,
-                });
-            }
-        }
+    for (i, item) in outputs.enumerate() {
+        output_stages.push(item.at("output", output_x, output_ys[i]));
     }
 
     let connections = build_connections(input_count, &input_targets, transform_count, output_count);
@@ -3714,6 +3886,7 @@ pub fn derive_partial_pipeline_view(
         field_edge_paths: Vec::new(),
         role_edges: Vec::new(),
         role_edge_paths: Vec::new(),
+        ..Default::default()
     }
 }
 
@@ -3721,7 +3894,7 @@ fn truncate_error(msg: &str) -> String {
     if msg.len() <= 40 {
         msg.to_string()
     } else {
-        format!("{}...", &msg[..37])
+        format!("{}...", &msg[..msg.floor_char_boundary(37)])
     }
 }
 
@@ -3750,9 +3923,8 @@ fn cxl_subtitle(cxl: &str) -> String {
 /// draws a `Derive` cable to its producer column; a body Route/Cull draws
 /// `Conditional`/`Filter` influence cables; an Aggregate group-by draws `GroupBy`
 /// cables; and a multi-producer Merge fan-in grades the shared carry `Approximate`.
-/// **Combine is not at parity** (clinker#621): a body Combine's computed columns and
-/// join key are not reachable from a `BoundBody`, so they fall to the same-name carry
-/// fallback.
+/// A body Combine uses its instance-local input aliases for qualified predicates
+/// and typed emissions.
 pub fn derive_body_view(body: &clinker_plan::plan::composition_body::BoundBody) -> PipelineView {
     // The public drill-in canvas needs laid-out coordinates, so run the barycenter
     // pass. The signature and behavior are unchanged; the implementation now delegates
@@ -3908,6 +4080,11 @@ fn build_body_view(
         }
     }
 
+    for (stage, &idx) in stages.iter_mut().zip(&body.topo_order) {
+        if let PlanNode::Reshape { compiled_rules, .. } = &body.graph[idx] {
+            reshape::mark_writes(&mut stage.fields, compiled_rules);
+        }
+    }
     let (field_edges, role_edges) = body_field_edges(body, &stages, &predecessors);
 
     if with_layout {
@@ -3937,6 +4114,10 @@ fn build_body_view(
         // role-usage list the same way the top-level paths' role edges do.
         role_edges,
         role_edge_paths: Vec::new(),
+        pipeline_variables: None,
+        rule_effects: rule_effects(body.graph.node_weights()),
+        #[cfg(feature = "debugger")]
+        debug_boundaries: None,
     };
     (view, idx_to_slot)
 }
@@ -3964,6 +4145,15 @@ fn build_body_view(
 /// is omitted from the map rather than panicking, so the trace degrades to a leaf
 /// at that crossing instead of crashing the Inspector.
 pub struct BodyScope {
+    /// First declared (port, producer reference) retained by checked authoring.
+    pub first_output: Option<(String, String)>,
+    /// Reshape, Cull and Envelope destinations (stage slot, field name) verified against the
+    /// actual child invocation. Empty until nested exits have been checked.
+    pub nested_value_fields: std::collections::BTreeSet<(usize, String)>,
+    /// Exact (stage slot, field index) literal origins in checked contracts.
+    pub literal_fields: std::collections::BTreeSet<(usize, usize)>,
+    /// Bare count(*) outputs with no column operand, keyed by stage and field slot.
+    pub row_counts: std::collections::BTreeSet<(usize, usize)>,
     pub view: PipelineView,
     pub input_port_to_slot: std::collections::HashMap<String, usize>,
     pub output_port_to_slot: std::collections::HashMap<String, usize>,
@@ -4000,6 +4190,10 @@ pub fn derive_body_scope(body: &clinker_plan::plan::composition_body::BoundBody)
     }
 
     BodyScope {
+        first_output: None,
+        nested_value_fields: Default::default(),
+        literal_fields: Default::default(),
+        row_counts: Default::default(),
         view,
         input_port_to_slot,
         output_port_to_slot,
@@ -4104,19 +4298,9 @@ fn aggregate_residual_support(
 
 /// Resolve one [`BindingArg`] to the input columns it reads (#180 GAP 1).
 ///
-/// **SHARP EDGE:** `BindingArg::Field(idx)` indexes the aggregate's input schema in
-/// the order `extract_aggregates` was fed — the aggregate's bound input row =
-/// `typed.field_types.keys()`, which is its predecessor's body Row in PORT order —
-/// NOT klinx's deduped `input_cols`. The caller passes that as `agg_input_schema`,
-/// reconstructed from the predecessor stage's `fields` (the predecessor's body row,
-/// port order; see [`body_field_edges`]). Only the DECLARED prefix is ever indexed:
-/// an aggregate cannot read an undeclared (open-tail) column — CXL rejects it at
-/// compile time with `E200`
-/// (see `body_aggregate_referencing_open_tail_column_does_not_compile`) — so every
-/// `Field(idx)` the adapter can see falls inside the declared columns, which the body
-/// Row reproduces in exactly the order `Field(idx)` expects. The `.get(idx)` guard
-/// against `None` is a belt-and-braces degrade-to-no-edge for an out-of-range index
-/// that today is unreachable.
+/// Resolve indexes against the bound predecessor row. The caller may supply
+/// columns in a different order from the input port declaration. An undeclared
+/// input read fails validation before the aggregate can be bound.
 fn binding_arg_support(
     arg: &cxl::plan::BindingArg,
     agg_input_schema: &[String],
@@ -4179,15 +4363,13 @@ fn aggregate_emit_supports(
 ///   [`aggregate_emit_supports`], so a computed aggregate column (`emit total =
 ///   sum(x)`) draws a `Derive` cable to the input column it folds (#180 GAP 1).
 ///   `agg_input_schema` is the aggregate's input schema — its sole predecessor's body
-///   row in PORT order (the caller reconstructs it from the predecessor stage's
+///   row in bound order (the caller reconstructs it from the predecessor stage's
 ///   `fields`; see [`body_field_edges`]), which is the index space `BindingArg::Field(idx)`
 ///   was assigned against. It is computed LAZILY — only this arm forces the closure.
 /// - Every other node — and a `Transform` whose `resolved` is `None` or an
 ///   `Aggregation` whose `compiled` is empty (a deserialized plan never populates
 ///   the `#[serde(skip)]` fields) — → [`StageProgram::None`], the same-name carry
-///   fallback. `Combine` stays on this fallback (its computed columns are
-///   engine-blocked, clinker#621), as does a nested `Composition` (its output
-///   columns surface from its body rows).
+///   fallback. A Combine with a typed emission uses the retained program.
 fn body_node_stage_program<'a>(
     node: &'a clinker_plan::plan::execution::PlanNode,
     agg_input_schema: impl FnOnce() -> Vec<String>,
@@ -4199,6 +4381,9 @@ fn body_node_stage_program<'a>(
             resolved: Some(payload),
             ..
         } => StageProgram::Cxl(&payload.typed.program),
+        PlanNode::Combine {
+            typed: Some(typed), ..
+        } => StageProgram::Cxl(&typed.program),
         PlanNode::Aggregation { compiled, .. } if !compiled.emits.is_empty() => {
             StageProgram::Aggregate(aggregate_emit_supports(compiled, &agg_input_schema()))
         }
@@ -4220,22 +4405,16 @@ fn body_node_stage_program<'a>(
 ///   ([`StageProgram::Aggregate`] via [`aggregate_emit_supports`]), so a computed
 ///   aggregate column (`emit total = sum(x)`) derives to the input column it folds,
 ///   and its `group_by` columns draw `GroupBy` influence + role edges (#180 GAP 1/2).
-/// - A body **Route**/**Cull** emits its `Conditional`/`Filter` INDIRECT influence
-///   edges via [`body_node_influence_support`] (#180 GAP 2). The body resolves
-///   predicate columns WITHOUT port-alias disambiguation (it passes an empty alias
-///   map), consistent with the body's empty-alias model for derive edges — a
-///   precision divergence from the top-level path, acceptable and pre-existing for the
-///   body (a body Merge/Combine join key is not alias-resolved here).
+/// - Route, Cull and Combine predicates share the planner support used by
+///   top-level stages. Combine inputs resolve within this body instance.
 /// - Multi-producer fan-in carries are graded conservatively, so a body Merge
 ///   join-key fan-in grades `Approximate` like the top level (#180 GAP 3).
 ///
 /// A body node with NO resolved program (every CXL-less node — Source/Route/Merge/
-/// Output/Cull/Reshape/Envelope/nested `Composition`, and `Combine`) keeps the
-/// same-name passthrough carry fallback. **Combine is NOT at parity** (clinker#621):
-/// its computed columns and its `JoinKey` influence are not reachable from a
-/// `BoundBody`, so they degrade to the carry fallback. A body **Aggregate** that folds
+/// Output/Cull/Reshape/Envelope/nested composition) keeps the same-name
+/// passthrough carry fallback. A body **Aggregate** that folds
 /// an open-tail pass-through column the input port did not declare is a non-issue: CXL
-/// rejects reading an undeclared column at compile time (E200), so no such aggregate
+/// rejects an undeclared input before binding (E169), so no such aggregate
 /// exists to trace (see `body_aggregate_referencing_open_tail_column_does_not_compile`).
 fn body_field_edges(
     body: &clinker_plan::plan::composition_body::BoundBody,
@@ -4251,24 +4430,42 @@ fn body_field_edges(
     let mut acc = EdgeAccumulator::new();
     // Role edges (Aggregate group-by role-port edges) are now LIVE for the body
     // (#180 GAP 2), so they accumulate across the whole body rather than being
-    // discarded per-stage. The Combine alias map stays empty — a body Combine has
-    // no resolved program / no alias-qualified support to resolve (clinker#621).
+    // discarded per-stage.
     let mut role_edges: Vec<RoleEdge> = Vec::new();
-    let no_aliases: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     for (to, stage) in stages.iter().enumerate() {
         let ordered_predecessors: Vec<usize> = body
             .node_input_refs
             .get(&stage.id)
             .map(|refs| {
+                // Envelope refs are body, header, trailer. Restrict before
+                // lookup so a missing body cannot promote a header.
+                let count = if stage.kind == StageKind::Envelope {
+                    1
+                } else {
+                    refs.len()
+                };
                 refs.iter()
+                    .take(count)
                     .filter_map(|raw| {
                         let producer = raw.split_once('.').map_or(raw.as_str(), |(node, _)| node);
                         name_to_slot.get(producer).copied()
                     })
                     .collect()
             })
-            .filter(|preds: &Vec<usize>| !preds.is_empty())
-            .unwrap_or_else(|| graph_predecessors.get(to).cloned().unwrap_or_default());
+            .unwrap_or_default();
+        let ordered_predecessors = if stage.kind == StageKind::Envelope {
+            let [from] = ordered_predecessors.as_slice() else {
+                continue;
+            };
+            if envelope_body(&body.graph, body.topo_order[to]) != Some(body.topo_order[*from]) {
+                continue;
+            }
+            ordered_predecessors
+        } else if ordered_predecessors.is_empty() {
+            graph_predecessors.get(to).cloned().unwrap_or_default()
+        } else {
+            ordered_predecessors
+        };
 
         if stage.fields.is_empty() {
             continue;
@@ -4298,6 +4495,13 @@ fn body_field_edges(
             continue;
         }
 
+        if let clinker_plan::plan::execution::PlanNode::Reshape { compiled_rules, .. } =
+            &body.graph[body.topo_order[to]]
+        {
+            reshape::links(&mut acc, to, compiled_rules, &producers_of, &stage.fields);
+            continue;
+        }
+
         // The consumer stage's real output columns; an edge is only emitted into one
         // of these (a support member naming a non-output column draws nothing). The
         // body row set is authoritative, so the shared analyzer gates on it
@@ -4315,6 +4519,24 @@ fn body_field_edges(
             .get(&stage.id)
             .and_then(|&idx| body.graph.node_weight(idx).map(|node| (idx, node)));
 
+        // Aliases are instance-local. The same Combine name may occur in
+        // multiple bodies, and input declaration order need not match graph order.
+        let mut aliases = std::collections::HashMap::new();
+        if let Some((
+            _,
+            clinker_plan::plan::execution::PlanNode::Combine {
+                combine_inputs: Some(inputs),
+                ..
+            },
+        )) = resolved
+        {
+            for (alias, input) in inputs {
+                if let Some(&slot) = name_to_slot.get(input.upstream_name.as_ref()) {
+                    aliases.insert(alias.clone(), slot);
+                }
+            }
+        }
+
         // Aggregate group keys define the grouped-record grain — a `GroupBy`
         // influence edge (#147) — and are skipped by the emit/carry loops. The body
         // path reads them off the plan node's `config.group_by` (#180 GAP 2), the
@@ -4328,16 +4550,11 @@ fn body_field_edges(
         // lazily — only the Aggregate arm needs it); fan-in grading is now Conservative,
         // so a body Merge fanning a column in from two distinct producers grades that
         // carry Approximate, matching the top-level paths. A CXL-less / unresolved
-        // node (Route/Merge/Output/Cull/nested Composition, and Combine — clinker#621)
+        // node (Route/Merge/Output/Cull/nested Composition, and body-less Combine)
         // falls to the same-name carry fallback.
         //
-        // The Aggregate's input schema is its sole predecessor stage's `fields` — the
-        // predecessor body row, in PORT order. That is exactly the index space
-        // `BindingArg::Field(idx)` was assigned against (the engine indexes it into the
-        // aggregate's bound input row = the predecessor's body Row, port order), and it
-        // is populated for EVERY predecessor kind (a Route's body row carries its
-        // preserved input schema), so it covers cases the engine `stored_output_schema`
-        // does not (a Route predecessor has no stored schema). See the closure below.
+        // Use the bound predecessor row even for Route, which preserves the
+        // incoming layout but does not store its own output schema.
         let stage_program = match resolved {
             Some((_node_idx, plan_node)) => body_node_stage_program(plan_node, || {
                 ordered_predecessors
@@ -4356,27 +4573,24 @@ fn body_field_edges(
             &input_cols,
             &producers_of,
             &OutputGate::Resolved(&output_names),
-            &no_aliases,
+            &aliases,
             &group_keys,
         );
 
         // INDIRECT influence edges (#147, #180 GAP 2): a body Route's branch
         // `Conditional` conditions and a body Cull's `Filter` removal predicates,
         // added AFTER the node's DIRECT carries so they land on the real surviving
-        // output rows. A Merge is a row UNION and contributes none; Combine's
-        // `JoinKey` is engine-blocked (clinker#621). The body resolves predicate
-        // columns WITHOUT port-alias disambiguation (`no_aliases`) — consistent with
-        // the body's empty-alias model for derive edges; see `body_field_edges` doc.
+        // output rows. Combine join keys resolve through the body aliases above.
         if let Some((_, plan_node)) = resolved {
-            for (support, kind) in body_node_influence_support(plan_node) {
-                emit_support_influence_edges(
+            for (column, kind) in compiled_predicate_columns(plan_node) {
+                emit_influence_from_column(
                     &mut acc,
                     to,
-                    &support,
+                    &column,
                     kind,
                     &stage.fields,
                     &producers_of,
-                    &no_aliases,
+                    &aliases,
                 );
             }
         }
@@ -4400,31 +4614,37 @@ fn body_node_group_keys(
     }
 }
 
-/// The control-flow predicate read-sets a BODY node imposes, each paired with
-/// the INDIRECT edge kind it produces (#180 GAP 2) — the body-scope analogue of
-/// [`node_influence_predicates`]. Read from Clinker's
-/// [`predicate_support`](clinker_plan::plan::predicate_support), which derives
-/// each predicate's columns from the node's retained typechecked programs, so
-/// the body never re-parses predicate source.
-///
-/// - **Route** — one `Conditional` read-set per branch condition; the default
-///   branch has none.
-/// - **Cull** — the OR-combined `drop_group_when` read-set is one `Filter`.
-/// - **Combine** `JoinKey` is not emitted for bodies yet (parity with the
-///   previous body path; #210 tracks it).
-fn body_node_influence_support(
+/// Read retained predicates in the current plan scope. The default Route
+/// branch has no predicate. Cull support already resolves decision aggregates
+/// to upstream columns.
+fn compiled_predicate_columns(
     node: &clinker_plan::plan::execution::PlanNode,
-) -> Vec<(std::collections::BTreeSet<String>, FieldEdgeKind)> {
-    use clinker_plan::plan::PredicateSupport;
+) -> Vec<(String, FieldEdgeKind)> {
+    use clinker_plan::plan::{PredicateSupport, predicate_support};
 
-    match clinker_plan::plan::predicate_support(node) {
+    let mut columns: Vec<_> = match predicate_support(node) {
         Some(PredicateSupport::RouteBranches(branches)) => branches
             .into_iter()
-            .map(|support| (support, FieldEdgeKind::Conditional))
+            .flatten()
+            .map(|column| (column, FieldEdgeKind::Conditional))
             .collect(),
-        Some(PredicateSupport::CullDrop(support)) => vec![(support, FieldEdgeKind::Filter)],
-        Some(PredicateSupport::CombineWhere(_)) | None => Vec::new(),
-    }
+        Some(PredicateSupport::CullDrop(columns)) => columns
+            .into_iter()
+            .map(|column| (column, FieldEdgeKind::Filter))
+            .collect(),
+        Some(PredicateSupport::CombineWhere(columns)) => columns
+            .into_iter()
+            .map(|column| (column, FieldEdgeKind::JoinKey))
+            .collect(),
+        // Merge has no predicate. Missing retained programs never fall back to source.
+        None => Vec::new(),
+    };
+    columns.extend(
+        clinker_plan::plan::predicate_support::inline_filter_support(node)
+            .into_iter()
+            .map(|column| (column, FieldEdgeKind::Filter)),
+    );
+    columns
 }
 
 #[cfg(test)]
@@ -4589,6 +4809,15 @@ nodes:
         let config = parse_config(yaml).expect("cull pipeline parses");
         let view = derive_pipeline_view(&config);
 
+        assert!(view.rule_effects.is_empty());
+        let plan = config.compile(&CompileContext::default()).unwrap();
+        let resolved = derive_resolved_pipeline_view(&plan);
+        assert_eq!(
+            resolved.rule_effects["prune"],
+            [RuleEffect::Cull {
+                name: "drop_small".into()
+            }]
+        );
         let cull_idx = stage_idx(&view, "prune");
         let cull = &view.stages[cull_idx];
         assert_eq!(cull.kind, StageKind::Cull);
@@ -4779,18 +5008,8 @@ nodes:
     /// [`compiled_body_fixture`] (which extracts the bound body) and the #154
     /// boundary-edge tests (which build the resolved top-level view) consume this.
     fn compiled_plan_fixture() -> clinker_plan::plan::CompiledPlan {
-        let unique = format!(
-            "klinx-body-view-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .expect("system clock after epoch")
-                .as_nanos()
-        );
-        let root = std::env::temp_dir().join(unique);
-        std::fs::create_dir_all(&root).expect("create temporary composition workspace");
-        std::fs::write(
-            root.join("body_lineage.comp.yaml"),
+        let fixture = crate::support::Composition::new(
+            "body_lineage.comp.yaml",
             r#"_compose:
   name: body_lineage
   inputs:
@@ -4816,8 +5035,7 @@ nodes:
       cxl: |
         emit d = c + 1
 "#,
-        )
-        .expect("write composition fixture");
+        );
 
         let pipeline = r#"
 pipeline:
@@ -4847,11 +5065,329 @@ nodes:
       path: ./out.csv
 "#;
         let config = parse_config(pipeline).expect("pipeline fixture parses");
-        let plan = config
-            .compile(&CompileContext::new(root.clone()))
-            .expect("pipeline fixture compiles");
-        let _ = std::fs::remove_dir_all(root);
-        plan
+        config
+            .compile(&fixture.context())
+            .expect("pipeline fixture compiles")
+    }
+
+    #[test]
+    fn reshape_reads_the_original_row_and_keeps_guards_out_of_values() {
+        let yaml = r#"pipeline:
+  name: costs
+nodes:
+  - type: source
+    name: src
+    config:
+      name: src
+      type: csv
+      path: ./in.csv
+      schema:
+        - {name: k, type: int}
+        - {name: price, type: int}
+        - {name: cost, type: int}
+        - {name: total, type: int}
+  - type: reshape
+    name: adjust
+    input: src
+    config:
+      partition_by: [k]
+      rules:
+        - name: change
+          when: "k > 0"
+          mutate:
+            set:
+              price: "cost + 1"
+        - name: extra
+          when: "k > 1"
+          synthesize:
+            copy_from: trigger
+            overrides:
+              total: "price + total"
+  - type: sink
+    name: out
+    input: adjust
+    config: {name: out, type: csv, path: ./out.csv}
+"#;
+        for empty in [false, true] {
+            let text = if empty {
+                yaml.replace("copy_from: trigger", "copy_from: none")
+                    .replace("              total:", "              k: '0'\n              price: '1'\n              cost: '2'\n              total:")
+            } else {
+                yaml.to_owned()
+            };
+            let plan = parse_config(&text)
+                .unwrap()
+                .compile(&CompileContext::default())
+                .unwrap();
+            let view = derive_resolved_pipeline_view(&plan);
+            let rules = serde_json::to_value(&view.rule_effects["adjust"]).unwrap();
+            assert_eq!(
+                rules[0],
+                serde_json::json!({"kind":"reshape","name":"change","mutate":["price"],"overrides":null})
+            );
+            assert_eq!(rules[1]["name"], "extra");
+            assert_eq!(
+                rules[1]["overrides"].as_array().unwrap().len(),
+                if empty { 4 } else { 1 }
+            );
+            assert!(!rules.to_string().contains("price + total"));
+            let target = stage_idx(&view, "adjust");
+            for name in [
+                "$meta.synthetic",
+                "$meta.synthesized_by",
+                "$meta.mutated_by",
+            ] {
+                let row = view.stages[target]
+                    .fields
+                    .iter()
+                    .find(|r| r.name == name)
+                    .unwrap();
+                assert_eq!(row.kind, FieldKind::Emitted);
+                assert!(
+                    !view
+                        .field_edges
+                        .iter()
+                        .any(|e| e.to_node == target && e.to_field == name)
+                );
+            }
+            let incoming = |field: &str| {
+                view.field_edges
+                    .iter()
+                    .filter(|edge| edge.to_node == target && edge.to_field == field)
+                    .map(|e| (e.from_field.as_str(), e.kind, e.precision))
+                    .collect::<Vec<_>>()
+            };
+            use FieldEdgeKind::{Conditional, Derive, Passthrough};
+            use Precision::{Approximate, Exact};
+            assert_eq!(
+                incoming("price"),
+                vec![
+                    ("price", Passthrough, Approximate),
+                    ("cost", Derive, Approximate),
+                    ("k", Conditional, Approximate)
+                ]
+            );
+            assert_eq!(
+                incoming("total"),
+                vec![
+                    ("price", Derive, Approximate),
+                    ("total", Derive, Approximate),
+                    ("k", Conditional, Approximate)
+                ]
+            );
+            assert!(incoming("cost").contains(&(
+                "cost",
+                Passthrough,
+                if empty { Approximate } else { Exact }
+            )));
+            assert!(
+                view.field_edges
+                    .iter()
+                    .all(|e| e.to_node != target || e.from_node == stage_idx(&view, "src"))
+            );
+            assert!(
+                view.stages[target]
+                    .fields
+                    .iter()
+                    .any(|row| row.name == "total"
+                        && row.kind == FieldKind::Emitted
+                        && !row.is_correlation_key)
+            );
+        }
+    }
+
+    #[test]
+    fn bound_reshape_preserves_both_roles_for_a_guard_also_used_as_a_value() {
+        let fixture = crate::support::Composition::new(
+            "rate.comp.yaml",
+            r#"_compose:
+  name: rate
+  inputs:
+    rows:
+      schema:
+        - {name: k, type: int}
+        - {name: rate, type: int}
+        - {name: cost, type: int}
+  outputs: {result: adjust}
+  config_schema: {}
+nodes:
+  - type: reshape
+    name: adjust
+    input: rows
+    config:
+      partition_by: [k]
+      rules:
+        - name: charge
+          when: "rate > 0"
+          mutate:
+            set:
+              cost: "rate + cost"
+        - name: supplement
+          when: "rate > 1"
+          synthesize:
+            copy_from: trigger
+            overrides:
+              cost: "rate * 3"
+"#,
+        );
+        let config = parse_config(
+            r#"pipeline:
+  name: fees
+nodes:
+  - type: source
+    name: src
+    config:
+      name: src
+      type: csv
+      path: ./in.csv
+      schema:
+        - {name: k, type: int}
+        - {name: rate, type: int}
+        - {name: cost, type: int}
+  - type: composition
+    name: apply
+    input: src
+    use: ./rate.comp.yaml
+    inputs: {rows: src}
+  - type: sink
+    name: out
+    input: apply
+    config: {name: out, type: csv, path: ./out.csv}
+"#,
+        )
+        .unwrap();
+        let plan = config.compile(&fixture.context()).unwrap();
+        let (_, body) = crate::composition_scope::resolve(&plan, &["apply"]).unwrap();
+        let view = derive_body_view(body);
+        let target = stage_idx(&view, "adjust");
+        let source = stage_idx(&view, "rows");
+        let edges: Vec<_> = view
+            .field_edges
+            .iter()
+            .filter(|e| e.to_node == target && e.to_field == "cost")
+            .map(|edge| {
+                assert_eq!(edge.precision, Precision::Approximate);
+                assert_eq!(edge.from_node, source);
+                (edge.from_field.as_str(), edge.kind)
+            })
+            .collect();
+        assert_eq!(
+            edges,
+            [
+                ("cost", FieldEdgeKind::Derive),
+                ("rate", FieldEdgeKind::Derive),
+                ("rate", FieldEdgeKind::Conditional)
+            ]
+        );
+        assert_eq!(
+            field_precision(&view, "adjust", "cost"),
+            Precision::Approximate
+        );
+    }
+
+    #[test]
+    fn resolved_envelope_carries_only_body_columns_across_calls() {
+        let fixture = crate::support::Composition::new(
+            "frame.comp.yaml",
+            r#"_compose:
+  name: frame
+  inputs:
+    rows:
+      schema:
+        - { name: k, type: int }
+    labels:
+      schema:
+        - { name: k, type: int }
+  outputs:
+    result: inner
+  config_schema: {}
+nodes:
+  - type: envelope
+    name: inner
+    body: rows
+    header: labels
+    config: { strategy: preserve }
+"#,
+        );
+        let config = parse_config(
+            r#"pipeline:
+  name: frames
+nodes:
+  - type: source
+    name: items
+    config:
+      name: items
+      type: csv
+      path: ./items.csv
+      schema: [{ name: k, type: int }]
+  - type: source
+    name: labels
+    config:
+      name: labels
+      type: csv
+      path: ./labels.csv
+      schema: [{ name: k, type: int }]
+  - type: composition
+    name: call
+    input: items
+    use: ./frame.comp.yaml
+    inputs: { rows: items, labels: labels }
+  - type: envelope
+    name: outer
+    body: call
+    header: labels
+    config: { strategy: concat }
+  - type: sink
+    name: out
+    input: outer
+    config: { name: out, type: csv, path: ./out.csv }
+"#,
+        )
+        .unwrap();
+        let plan = config.compile(&fixture.context()).unwrap();
+        let (_, body) = crate::composition_scope::resolve(&plan, &["call"]).unwrap();
+        let check = |view: PipelineView, from: &str, to: &str, kind| {
+            let target = stage_idx(&view, to);
+            let incoming: Vec<_> = view
+                .field_edges
+                .iter()
+                .filter(|e| e.to_node == target)
+                .collect();
+            let producer = stage_idx(&view, from);
+            assert!(incoming.iter().all(|edge| edge.from_node == producer));
+            let columns: Vec<_> = incoming.into_iter().filter(|e| e.to_field == "k").collect();
+            assert_eq!(columns.len(), 1);
+            let edge = columns[0];
+            assert_eq!(edge.from_field, "k");
+            assert_eq!(edge.to_field, "k");
+            assert_eq!(edge.kind, kind);
+            assert_eq!(edge.precision, Precision::Exact);
+        };
+        check(
+            derive_body_view(body),
+            "rows",
+            "inner",
+            FieldEdgeKind::Passthrough,
+        );
+        let mut missing = body.clone();
+        for refs in [vec!["missing".into(), "labels".into()], vec![]] {
+            missing.node_input_refs.insert("inner".into(), refs);
+            let view = derive_body_view(&missing);
+            let target = stage_idx(&view, "inner");
+            assert!(view.field_edges.iter().all(|edge| edge.to_node != target));
+        }
+        check(
+            derive_call_site_view(&plan),
+            "call",
+            "outer",
+            FieldEdgeKind::Passthrough,
+        );
+        check(
+            derive_resolved_pipeline_view(&plan),
+            "call",
+            "outer",
+            FieldEdgeKind::Boundary,
+        );
     }
 
     fn compiled_body_fixture() -> clinker_plan::plan::composition_body::BoundBody {
@@ -4878,18 +5414,8 @@ nodes:
     /// `src(a:int,b:string) → split (route on a>0) → joined (merge of both branches)`,
     /// output port `result: joined`. Returns the extracted [`BoundBody`].
     fn compiled_routing_body_fixture() -> clinker_plan::plan::composition_body::BoundBody {
-        let unique = format!(
-            "klinx-routing-body-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .expect("system clock after epoch")
-                .as_nanos()
-        );
-        let root = std::env::temp_dir().join(unique);
-        std::fs::create_dir_all(&root).expect("create temporary composition workspace");
-        std::fs::write(
-            root.join("routing.comp.yaml"),
+        let fixture = crate::support::Composition::new(
+            "routing.comp.yaml",
             r#"_compose:
   name: routing
   inputs:
@@ -4913,8 +5439,7 @@ nodes:
     name: joined
     inputs: [split.hi, split.lo]
 "#,
-        )
-        .expect("write routing composition fixture");
+        );
 
         let pipeline = r#"
 pipeline:
@@ -4945,9 +5470,8 @@ nodes:
 "#;
         let config = parse_config(pipeline).expect("routing pipeline parses");
         let plan = config
-            .compile(&CompileContext::new(root.clone()))
+            .compile(&fixture.context())
             .expect("routing pipeline compiles");
-        let _ = std::fs::remove_dir_all(root);
         let body_id = plan
             .dag()
             .graph
@@ -4978,17 +5502,7 @@ nodes:
         src_schema: &str,
         comp_yaml: &str,
     ) -> Result<clinker_plan::plan::CompiledPlan, Vec<clinker_core_types::Diagnostic>> {
-        let unique = format!(
-            "klinx-{label}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .expect("system clock after epoch")
-                .as_nanos()
-        );
-        let root = std::env::temp_dir().join(unique);
-        std::fs::create_dir_all(&root).expect("create temporary composition workspace");
-        std::fs::write(root.join("body.comp.yaml"), comp_yaml).expect("write composition fixture");
+        let fixture = crate::support::Composition::new("body.comp.yaml", comp_yaml);
 
         let pipeline = format!(
             r#"
@@ -5019,9 +5533,7 @@ nodes:
 "#
         );
         let config = parse_config(&pipeline).expect("pipeline fixture parses");
-        let result = config.compile(&CompileContext::new(root.clone()));
-        let _ = std::fs::remove_dir_all(root);
-        result
+        config.compile(&fixture.context())
     }
 
     /// Compile a body fixture expecting SUCCESS, extract the bound body of `comp`, and
@@ -5205,10 +5717,7 @@ nodes:
     /// A composition body whose input port declares its columns in a DIFFERENT order
     /// than the caller supplies: the caller's source is `[x, k]` (parent order); the
     /// port declares `[k, x]` (port order). Both columns are present, so it compiles.
-    /// The aggregate `emit total = sum(x)` binds `Field(idx)` in PORT order — so the
-    /// adapter MUST resolve `idx` against the port row (`body_rows["src"] = [k, x, …]`),
-    /// not the engine input-port Source's `stored_output_schema`, which carries the
-    /// PARENT order `[x, k, …]` and would mis-resolve to `k`. Guards #180 PR2 Finding 2.
+    /// The bound row retains the caller's layout for aggregate field indexes.
     fn compiled_port_reordered_aggregate_body_fixture() -> BoundBody {
         compile_body_fixture(
             "reorder-agg-body",
@@ -5273,18 +5782,8 @@ nodes:
     /// its body input-port row carries no user columns — the #154 degrade path's
     /// trigger. The body emits one computed output port. Returns the compiled plan.
     fn compiled_accept_any_plan_fixture() -> clinker_plan::plan::CompiledPlan {
-        let unique = format!(
-            "klinx-accept-any-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .expect("system clock after epoch")
-                .as_nanos()
-        );
-        let root = std::env::temp_dir().join(unique);
-        std::fs::create_dir_all(&root).expect("create temporary composition workspace");
-        std::fs::write(
-            root.join("accept_any.comp.yaml"),
+        let fixture = crate::support::Composition::new(
+            "accept_any.comp.yaml",
             r#"_compose:
   name: accept_any
   inputs:
@@ -5301,8 +5800,7 @@ nodes:
       cxl: |
         emit tag = 1
 "#,
-        )
-        .expect("write accept-any composition fixture");
+        );
 
         let pipeline = r#"
 pipeline:
@@ -5331,11 +5829,9 @@ nodes:
       path: ./out.csv
 "#;
         let config = parse_config(pipeline).expect("accept-any pipeline parses");
-        let plan = config
-            .compile(&CompileContext::new(root.clone()))
-            .expect("accept-any pipeline compiles");
-        let _ = std::fs::remove_dir_all(root);
-        plan
+        config
+            .compile(&fixture.context())
+            .expect("accept-any pipeline compiles")
     }
 
     /// Compile a composition with TWO accept-any input ports (`anyin`, `anyin2`),
@@ -5343,18 +5839,8 @@ nodes:
     /// user column). Returns the compiled plan; used to prove the node-level degrade
     /// connector is emitted at most once per composition.
     fn compiled_two_accept_any_plan_fixture() -> clinker_plan::plan::CompiledPlan {
-        let unique = format!(
-            "klinx-two-any-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .expect("system clock after epoch")
-                .as_nanos()
-        );
-        let root = std::env::temp_dir().join(unique);
-        std::fs::create_dir_all(&root).expect("create temporary composition workspace");
-        std::fs::write(
-            root.join("two_any.comp.yaml"),
+        let fixture = crate::support::Composition::new(
+            "two_any.comp.yaml",
             r#"_compose:
   name: two_any
   inputs:
@@ -5372,8 +5858,7 @@ nodes:
       cxl: |
         emit tag = 1
 "#,
-        )
-        .expect("write two-accept-any composition fixture");
+        );
 
         let pipeline = r#"
 pipeline:
@@ -5411,11 +5896,9 @@ nodes:
       path: ./out.csv
 "#;
         let config = parse_config(pipeline).expect("two-accept-any pipeline parses");
-        let plan = config
-            .compile(&CompileContext::new(root.clone()))
-            .expect("two-accept-any pipeline compiles");
-        let _ = std::fs::remove_dir_all(root);
-        plan
+        config
+            .compile(&fixture.context())
+            .expect("two-accept-any pipeline compiles")
     }
 
     /// Compile a composition with TWO input ports (`left`, `right`) that SHARE a
@@ -5423,18 +5906,8 @@ nodes:
     /// consumes both. Used to prove each port's columns bind to the right producer
     /// (the call-site `inputs:` mapping), not "any predecessor carrying the name".
     fn compiled_two_port_shared_column_plan_fixture() -> clinker_plan::plan::CompiledPlan {
-        let unique = format!(
-            "klinx-two-port-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .expect("system clock after epoch")
-                .as_nanos()
-        );
-        let root = std::env::temp_dir().join(unique);
-        std::fs::create_dir_all(&root).expect("create temporary composition workspace");
-        std::fs::write(
-            root.join("two_port.comp.yaml"),
+        let fixture = crate::support::Composition::new(
+            "two_port.comp.yaml",
             r#"_compose:
   name: two_port
   inputs:
@@ -5466,8 +5939,7 @@ nodes:
         emit lv = l.lv
         emit rv = r.rv
 "#,
-        )
-        .expect("write two-port composition fixture");
+        );
 
         let pipeline = r#"
 pipeline:
@@ -5507,11 +5979,9 @@ nodes:
       path: ./out.csv
 "#;
         let config = parse_config(pipeline).expect("two-port pipeline parses");
-        let plan = config
-            .compile(&CompileContext::new(root.clone()))
-            .expect("two-port pipeline compiles");
-        let _ = std::fs::remove_dir_all(root);
-        plan
+        config
+            .compile(&fixture.context())
+            .expect("two-port pipeline compiles")
     }
 
     /// #154 (MUST-FIX 1): when 2+ input ports degrade, exactly ONE node-level
@@ -5557,6 +6027,16 @@ nodes:
         let i_srcl = stage_idx(&view, "srcL");
         let i_srcr = stage_idx(&view, "srcR");
         let i_comp = comp_idx(&view);
+
+        for from in [i_srcl, i_srcr] {
+            assert_eq!(
+                view.connections
+                    .iter()
+                    .filter(|edge| edge.from == from && edge.to == i_comp)
+                    .count(),
+                1,
+            );
+        }
 
         // `left.k` binds to srcL; `right.k` binds to srcR — the shared name does NOT
         // cross-bind.
@@ -5761,6 +6241,26 @@ nodes:
     /// synthesized comp output rows + re-tag pass, `out` would draw its columns
     /// straight from its own typed row with ZERO upstream lineage through comp.
     #[test]
+    fn call_site_view_keeps_sink_copies_and_input_boundaries() {
+        let plan = compiled_plan_fixture();
+        let view = derive_call_site_view(&plan);
+        let comp = comp_idx(&view);
+        let out = stage_idx(&view, "out");
+        assert!(
+            view.field_edges
+                .iter()
+                .any(|e| e.to_node == comp && e.kind == FieldEdgeKind::Boundary)
+        );
+        for col in ["c", "d"] {
+            assert!(view.field_edges.iter().any(|e| e.from_node == comp
+                && e.to_node == out
+                && e.from_field == col
+                && e.to_field == col
+                && matches!(e.kind, FieldEdgeKind::Passthrough | FieldEdgeKind::Access)));
+        }
+    }
+
+    #[test]
     fn composition_output_crossing_connects_comp_to_consumer() {
         let plan = compiled_plan_fixture();
         let view = derive_resolved_pipeline_view(&plan);
@@ -5961,21 +6461,8 @@ nodes:
         );
     }
 
-    /// #180 PR2 GAP-1 schema-source characterization: this is WHY the predecessor body
-    /// row's DECLARED columns suffice as the aggregate input schema.
-    ///
-    /// The aggregate input schema is reconstructed from the predecessor body row (port
-    /// order); its declared prefix matches the engine's `field_types` order exactly. The
-    /// only place the two could diverge is the inferred-trailing (open-tail) region — a
-    /// column the caller supplies that the port did not declare. But an aggregate cannot
-    /// reference such a column: CXL `resolve` binds a `FieldRef` only against the
-    /// explicitly declared field set, so reading an undeclared (open-tail) column is a
-    /// compile-time `E200` "unresolved identifier" and the body never exists. So every
-    /// `BindingArg::Field(idx)` the adapter can ever see points at a DECLARED column,
-    /// which the body row reproduces in exactly the order `Field(idx)` expects — the
-    /// open-tail region is never indexed. If a future engine change lets an aggregate
-    /// fold open-tail columns, this test flips (the body would compile) — a deliberate
-    /// signal to revisit the schema source.
+    /// Callers may pass extra fields through an open port, but the body cannot
+    /// use an undeclared column in a calculation.
     #[test]
     fn body_aggregate_referencing_open_tail_column_does_not_compile() {
         let result = try_compile_open_tail_aggregate_reference();
@@ -5986,8 +6473,8 @@ nodes:
         assert!(
             diags
                 .iter()
-                .any(|d| d.message.contains("unresolved identifier")),
-            "expected an E200 unresolved-identifier diagnostic for the open-tail read, got {diags:?}",
+                .any(|d| d.code == "E169" && d.message.contains("column `x`")),
+            "expected E169 for an undeclared port column for the open-tail read, got {diags:?}",
         );
     }
 
@@ -6031,24 +6518,14 @@ nodes:
         );
     }
 
-    /// #180 PR2 Finding 2 regression: a body Aggregate resolves `BindingArg::Field(idx)`
-    /// in PORT order, not the parent's column order.
-    ///
-    /// The input port declares `[k, x]` while the caller supplies `[x, k]` (parent
-    /// order). The engine binds `Field(idx)` in PORT order, so `sum(x)` is `Field(1)`.
-    /// The adapter must resolve it against the predecessor body row (`[k, x, …]`,
-    /// port order) → `x`. The engine input-port Source's `stored_output_schema` carries
-    /// PARENT order (`[x, k, …]`), so resolving `Field(1)` against IT would wrongly
-    /// target `k`.
+    /// Reordered port declarations must not swap group and measure lineage.
     #[test]
-    fn body_view_aggregate_resolves_field_idx_in_port_order() {
+    fn body_view_aggregate_resolves_field_idx_in_bound_order() {
         let body = compiled_port_reordered_aggregate_body_fixture();
         let view = derive_body_view(&body);
         let src_idx = stage_idx(&view, "src");
         let agg_idx = stage_idx(&view, "agg");
 
-        // The derive edge targets `x` (the folded column), NOT `k` — proving the
-        // adapter indexed `Field(idx)` against the port-order body row.
         assert!(
             view.field_edges.contains(&FieldEdge {
                 from_node: src_idx,
@@ -6069,29 +6546,16 @@ nodes:
                     && e.to_field == "total"
                     && e.kind == FieldEdgeKind::Derive
             }),
-            "sum(x) must NOT derive agg.total from `k` (the parent-order mis-resolution): {:?}",
+            "sum(x) must NOT derive agg.total from `k` (a declaration-order mis-resolution): {:?}",
             view.field_edges
         );
 
-        // Single source of truth: the schema the adapter resolves against IS the
-        // predecessor body row in port order, distinct from the parent order here.
-        let port_order: Vec<String> = body
-            .body_rows
-            .get("src")
-            .expect("src body row")
+        let bound_order: Vec<_> = body.body_rows["src"]
             .fields()
-            .map(|(qf, _)| qf.name.to_string())
+            .take(2)
+            .map(|(field, _)| field.name.to_string())
             .collect();
-        assert_eq!(
-            port_order.iter().position(|c| c == "k"),
-            Some(0),
-            "the port row declares `k` first (port order), {port_order:?}",
-        );
-        assert_eq!(
-            port_order.iter().position(|c| c == "x"),
-            Some(1),
-            "the port row declares `x` second (port order), {port_order:?}",
-        );
+        assert_eq!(bound_order, ["x", "k"]);
     }
 
     /// #180 PR2 GAP 1 + GAP 2: a body Aggregate's computed column traces to the input
@@ -6392,6 +6856,20 @@ nodes:
             Some(second_idx),
             "output port `result` is surfaced by body node `second`: {:?}",
             scope.output_port_to_slot,
+        );
+    }
+
+    #[test]
+    fn resolved_variables_only_export_declaration_names_and_types() {
+        let yaml = include_str!("../../../examples/pipelines/customer_etl.yaml");
+        let config = parse_config(yaml).unwrap();
+        assert!(derive_pipeline_view(&config).pipeline_variables.is_none());
+        let plan = config.compile(&CompileContext::default()).unwrap();
+        let view = derive_resolved_pipeline_view(&plan);
+        let graph = serde_json::to_value(view).unwrap();
+        assert_eq!(
+            graph["pipeline_variables"],
+            serde_json::json!([{"name":"tier_threshold","type":"int"}])
         );
     }
 
@@ -6970,7 +7448,7 @@ nodes:
                     // The group key is incident to its INDIRECT GroupBy edge, so
                     // its row precision folds down to Approximate (#148).
                     lineage_precision: Precision::Approximate,
-                    precision_reason: "INDIRECT group-by grain influence",
+                    precision_reason: "INDIRECT group-by grain influence".into(),
                     ..Default::default()
                 },
                 FieldRow {
@@ -7471,7 +7949,7 @@ nodes:
                 // CXL failed to parse, so edges were suppressed and the row carries
                 // the degradation as Unknown precision (#148).
                 lineage_precision: Precision::Unknown,
-                precision_reason: "CXL did not parse; lineage edges suppressed",
+                precision_reason: "CXL did not parse; lineage edges suppressed".into(),
                 ..Default::default()
             }],
             "invalid aggregate CXL should degrade to config-derived group keys"
@@ -7928,6 +8406,176 @@ nodes:
             has_both_side_join_keys(&resolved),
             "resolved mode must emit Combine JoinKey edges from both sides too (raw/resolved parity), got {:?}",
             resolved.field_edges
+        );
+    }
+
+    #[test]
+    fn aggregate_inline_filters_influence_all_surviving_fields() {
+        let yaml = r#"
+pipeline: {name: totals}
+nodes:
+  - type: source
+    name: sales
+    config:
+      name: sales
+      type: csv
+      path: data/sales.csv
+      schema:
+        - {name: region, type: string}
+        - {name: active, type: bool}
+        - {name: amount, type: int}
+        - {name: posted, type: bool}
+  - type: aggregate
+    name: summary
+    input: sales
+    config:
+      group_by: [region]
+      cxl: |
+        let ok = active
+        filter ok
+        filter posted
+        emit region = region
+        emit total = sum(amount)
+  - type: sink
+    name: out
+    input: summary
+    config: {name: out, type: csv, path: data/totals.csv}
+"#;
+        let plan = parse_config(yaml)
+            .unwrap()
+            .compile(&CompileContext::default())
+            .unwrap();
+        let view = derive_resolved_pipeline_view(&plan);
+        let sales = stage_idx(&view, "sales");
+        let summary = stage_idx(&view, "summary");
+        for field in ["region", "total"] {
+            let mut filters = view
+                .field_edges
+                .iter()
+                .filter(|edge| {
+                    edge.kind == FieldEdgeKind::Filter
+                        && edge.from_node == sales
+                        && edge.to_node == summary
+                        && edge.to_field == field
+                })
+                .map(|edge| edge.from_field.as_str())
+                .collect::<Vec<_>>();
+            filters.sort_unstable();
+            assert_eq!(filters, ["active", "posted"]);
+        }
+        assert!(
+            view.field_edges
+                .iter()
+                .any(|e| e.from_field == "region" && e.kind == FieldEdgeKind::GroupBy)
+        );
+        assert!(view.field_edges.iter().any(|e| e.from_field == "amount"
+            && e.to_field == "total"
+            && e.kind == FieldEdgeKind::Derive));
+    }
+
+    #[test]
+    fn body_inline_filter_uses_the_composition_input() {
+        let body = compile_body_fixture(
+            "filtered",
+            "        - {name: active, type: bool}\n        - {name: amount, type: int}",
+            r#"_compose:
+  name: body
+  inputs:
+    src: {schema: [{name: active, type: bool}, {name: amount, type: int}]}
+  outputs: {result: kept}
+  config_schema: {}
+nodes:
+  - type: transform
+    name: kept
+    input: src
+    config:
+      cxl: |
+        filter active
+        emit total = amount
+"#,
+        );
+        let view = derive_body_view(&body);
+        let kept = stage_idx(&view, "kept");
+        assert!(view.field_edges.iter().any(|edge| edge.to_node == kept
+            && edge.from_field == "active"
+            && edge.to_field == "total"
+            && edge.kind == FieldEdgeKind::Filter));
+    }
+
+    #[test]
+    fn resolved_inline_filters_preserve_control_and_join_sides() {
+        let yaml = r#"
+pipeline: {name: filtered}
+nodes:
+  - type: source
+    name: accounts
+    config: {name: accounts, type: csv, path: data/accounts.csv, schema: [{name: id, type: int}, {name: active, type: bool}, {name: amount, type: int}]}
+  - type: transform
+    name: kept
+    input: accounts
+    config:
+      cxl: |
+        let eligible = active
+        filter eligible
+        emit id = id
+        emit amount = amount
+  - type: source
+    name: rates
+    config: {name: rates, type: csv, path: data/rates.csv, schema: [{name: id, type: int}, {name: amount, type: int}]}
+  - type: combine
+    name: priced
+    input: {facts: kept, lookup: rates}
+    config:
+      where: "facts.id == lookup.id"
+      propagate_ck: driver
+      match: first
+      on_miss: skip
+      cxl: |
+        let allowed = lookup.amount > 0
+        filter allowed
+        emit total = facts.amount
+  - type: sink
+    name: out
+    input: priced
+    config: {name: out, type: csv, path: data/out.csv}
+"#;
+        let plan = parse_config(yaml)
+            .unwrap()
+            .compile(&CompileContext::default())
+            .unwrap();
+        let view = derive_resolved_pipeline_view(&plan);
+        let accounts = stage_idx(&view, "accounts");
+        let kept = stage_idx(&view, "kept");
+        let rates = stage_idx(&view, "rates");
+        let priced = stage_idx(&view, "priced");
+        let edges = |from: usize, name: &str, to: usize, field: &str| {
+            view.field_edges
+                .iter()
+                .filter(|e| {
+                    e.from_node == from
+                        && e.from_field == name
+                        && e.to_node == to
+                        && e.to_field == field
+                })
+                .map(|e| e.kind)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            edges(accounts, "active", kept, "amount"),
+            [FieldEdgeKind::Filter]
+        );
+        assert_eq!(
+            edges(rates, "amount", priced, "total"),
+            [FieldEdgeKind::Filter]
+        );
+        assert_eq!(edges(kept, "id", priced, "total"), [FieldEdgeKind::JoinKey]);
+        assert_eq!(
+            edges(rates, "id", priced, "total"),
+            [FieldEdgeKind::JoinKey]
+        );
+        assert_eq!(
+            edges(kept, "amount", priced, "total"),
+            [FieldEdgeKind::Derive]
         );
     }
 
@@ -9543,7 +10191,7 @@ nodes:
                 ty: Some("float".to_string()),
                 // Parse failure suppressed edges, so the row is Unknown (#148).
                 lineage_precision: Precision::Unknown,
-                precision_reason: "CXL did not parse; lineage edges suppressed",
+                precision_reason: "CXL did not parse; lineage edges suppressed".into(),
                 ..Default::default()
             }]
         );
@@ -10026,6 +10674,176 @@ nodes:
             .map(|s| (s.canvas_x, s.canvas_y))
             .collect();
         assert_eq!(pos1, pos2);
+    }
+
+    #[test]
+    fn authored_draft_keeps_self_inputs_out_of_layout_and_lineage() {
+        let config: PipelineConfig = clinker_plan::yaml::from_str(
+            r#"
+pipeline: { name: draft }
+nodes:
+  - type: source
+    name: src
+    config:
+      name: src
+      type: csv
+      path: ./in.csv
+      schema: [{ name: a, type: int }]
+  - type: transform
+    name: t
+    input: t
+    config: { cxl: "emit b = a" }
+  - type: merge
+    name: m
+    inputs: [src, m]
+  - type: combine
+    name: joined
+    input: { left: src, right: joined }
+    config:
+      where: "left.a == right.a"
+      match: first
+      on_miss: skip
+      cxl: "emit b = right.a"
+      propagate_ck: driver
+  - type: transform
+    name: valid
+    input: src
+    config: { cxl: "emit b = a" }
+"#,
+        )
+        .unwrap();
+        let view = derive_pipeline_view(&config);
+        assert_eq!(view.stages.len(), 5);
+        assert_eq!(
+            view.connections
+                .iter()
+                .map(|c| (c.from, c.to))
+                .collect::<Vec<_>>(),
+            [(0, 2), (0, 3), (0, 4)]
+        );
+        assert!(view.stages[1..4].iter().all(|s| s.fields.is_empty()));
+        assert!(view.role_edges.is_empty());
+        assert_eq!(view.field_edges.len(), 2);
+        assert!(
+            view.field_edges
+                .iter()
+                .all(|e| e.from_node == 0 && e.to_node == 4)
+        );
+        assert_eq!(view.stages[4].canvas_x, col_x(1));
+    }
+
+    #[test]
+    fn authored_draft_does_not_bind_a_repeated_name_to_itself() {
+        let config: PipelineConfig = clinker_plan::yaml::from_str(
+            r#"
+pipeline: { name: draft }
+nodes:
+  - type: source
+    name: src
+    config:
+      name: src
+      type: csv
+      path: ./in.csv
+      schema: [{ name: a, type: int }]
+  - type: transform
+    name: src
+    input: src
+    config: { cxl: "emit b = a" }
+"#,
+        )
+        .unwrap();
+        let view = derive_pipeline_view(&config);
+        assert_eq!(view.stages.len(), 2);
+        assert!(view.connections.is_empty());
+        assert!(view.field_edges.is_empty());
+        assert!(view.stages[1].fields.is_empty());
+    }
+
+    #[test]
+    fn consumers_can_precede_their_producers_in_an_authored_or_compiled_pipeline() {
+        let mut config: PipelineConfig = clinker_plan::yaml::from_str(include_str!(
+            "../../../examples/pipelines/customer_etl.yaml"
+        ))
+        .unwrap();
+        config.nodes.swap(1, 2);
+        let raw = derive_pipeline_view(&config);
+        let plan = config
+            .compile(&clinker_plan::CompileContext::default())
+            .unwrap();
+        let resolved = derive_resolved_pipeline_view(&plan);
+        for view in [&raw, &resolved] {
+            assert_eq!(view.connections.len(), 3);
+            assert!(view.connections.iter().any(|c| c.from == 2 && c.to == 1));
+            assert!(view.stages[2].canvas_x < view.stages[1].canvas_x);
+        }
+        let carries_active = |view: &PipelineView| {
+            view.field_edges
+                .iter()
+                .any(|e| e.from_node == 2 && e.to_node == 1 && e.from_field == "is_active")
+        };
+        assert!(carries_active(&raw));
+        // A successful compile can still omit an output row for a forward
+        // reference. Only the plan can establish resolved fields.
+        assert_eq!(
+            carries_active(&resolved),
+            plan.output_row("final_flag")
+                .is_some_and(|row| row.has_field("is_active"))
+        );
+    }
+
+    #[test]
+    fn missing_branch_does_not_invent_a_connection_or_hide_valid_siblings() {
+        let yaml = include_str!("../../../examples/pipelines/order_fulfillment.yaml").replace(
+            "input: route_priority.fulfilled_orders",
+            "input: route_priority.missing",
+        );
+        let config: PipelineConfig = clinker_plan::yaml::from_str(&yaml).unwrap();
+        let view = derive_pipeline_view(&config);
+        let good = view.stages.len() - 1;
+        assert!(
+            view.connections
+                .iter()
+                .any(|c| c.to == good && c.from_branch.is_some())
+        );
+        assert!(!view.connections.iter().any(|c| c.to == good - 1));
+        assert!(view.stages[good - 1].fields.is_empty());
+    }
+
+    #[test]
+    fn authored_draft_cycle_cannot_feed_downstream_fields() {
+        let config: PipelineConfig = clinker_plan::yaml::from_str(
+            r#"
+pipeline: { name: draft }
+nodes:
+  - type: transform
+    name: first
+    input: second
+    config: { cxl: "emit a = 1" }
+  - type: transform
+    name: second
+    input: first
+    config: { cxl: "emit b = a" }
+  - type: transform
+    name: downstream
+    input: second
+    config: { cxl: "emit c = b" }
+"#,
+        )
+        .unwrap();
+        let view = derive_pipeline_view(&config);
+        assert_eq!(
+            view.connections
+                .iter()
+                .map(|c| (c.from, c.to))
+                .collect::<Vec<_>>(),
+            [(0, 1), (1, 2)]
+        );
+        assert!(view.stages.iter().all(|s| s.fields.is_empty()));
+        assert!(view.field_edges.is_empty());
+        assert!(view.role_edges.is_empty());
+        let preview = apply_canvas_layout(view.clone(), CanvasLayoutEngine::PortAwareSugiyama);
+        assert_eq!(preview.fallback, None);
+        assert_eq!(preview.view.connections, view.connections);
     }
 
     #[test]

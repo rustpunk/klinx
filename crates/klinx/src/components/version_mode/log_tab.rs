@@ -2,30 +2,25 @@
 
 use dioxus::prelude::*;
 
-use klinx_git::GitOps;
+use super::{branch_bar::Checkout, command};
 
 use crate::state::TabManagerState;
 
 /// Log tab component.
 #[component]
-pub fn LogTab() -> Element {
-    let tab_mgr = use_context::<TabManagerState>();
-    let mut commits = use_signal(Vec::new);
-    let mut loaded = use_signal(|| false);
-
-    // Load commits on first render
-    if !(loaded)() {
-        let ws = (tab_mgr.workspace)();
-        if let Some(ws) = ws
-            && let Ok(ops) = klinx_git::GitCliOps::discover(&ws.root)
-            && let Ok(log) = ops.log(30)
-        {
-            commits.set(log);
+pub fn LogTab(#[props(!optional)] source: Option<Checkout>) -> Element {
+    let tabs = use_context::<TabManagerState>();
+    let commit_list = match command::use_read(&source, &Some(()), |source, root, ()| {
+        source.history(root)
+    }) {
+        Some(Ok(entries)) => entries,
+        Some(Err(error)) => {
+            return rsx! {div { class:"klinx-log-tab__empty", "{error}"
+                button { class:"klinx-branch-bar__btn", onclick:move |_|tabs.refresh_git.call(()),"Refresh status" }
+            }};
         }
-        loaded.set(true);
-    }
-
-    let commit_list = (commits)();
+        None => return rsx! {div { class:"klinx-log-tab__empty", "Loading history…" }},
+    };
 
     rsx! {
         div { class: "klinx-log-tab",

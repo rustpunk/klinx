@@ -1,0 +1,21 @@
+[package]
+name = "klinx-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Portable pipeline views, field lineage, diagnostics and YAML editing"
+
+[features]
+debugger = ["clinker-plan/debugger"]
+
+[dependencies]
+clinker-plan.workspace = true
+cxl.workspace = true
+indexmap.workspace = true
+petgraph.workspace = true
+saphyr-parser-bw.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+clinker-core-types.workspace = true

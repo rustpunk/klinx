@@ -4,14 +4,14 @@
 /// kiln.toml is human-editable and version-controlled;
 /// .kiln-state.json is machine-managed and gitignored.
 use std::collections::HashMap;
+#[cfg(test)]
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::local_backend::{LocalBackend, SettingsRoot};
+use klinx_api::{WorkspaceBackend, WriteCondition, WriteRequest};
 use serde::{Deserialize, Serialize};
 
-/// Maximum ancestor directory levels to walk when searching for kiln.toml.
-const MAX_ANCESTOR_DEPTH: usize = 10;
-const APP_DIR_NAME: &str = "klinx";
 const LAST_WORKSPACE_FILE: &str = "last-workspace.json";
 
 // ── Workspace manifest (kiln.toml) ──────────────────────────────────────
@@ -285,12 +285,7 @@ impl Workspace {
         clinker_schema::SchemaIndex,
         Vec<(PathBuf, clinker_schema::SchemaParseError)>,
     ) {
-        clinker_schema::build_workspace_schema_index(
-            &self.root,
-            &self.schema_dir(),
-            &self.pipeline_include_globs(),
-            &self.pipeline_exclude_globs(),
-        )
+        LocalBackend::desktop_schema_index(self)
     }
 }
 
@@ -301,46 +296,23 @@ impl Workspace {
 /// Stops at the first kiln.toml found, or after 10 levels.
 /// Returns the workspace root (directory containing kiln.toml) if found.
 pub fn detect_workspace(file_path: &Path) -> Option<PathBuf> {
-    let dir = if file_path.is_file() {
-        file_path.parent()?
-    } else {
-        file_path
-    };
-
-    let mut current = dir.to_path_buf();
-    for _ in 0..MAX_ANCESTOR_DEPTH {
-        if current.join("kiln.toml").exists() {
-            return Some(current);
-        }
-        if !current.pop() {
-            break;
-        }
-    }
-
-    None
+    LocalBackend::discover_root(file_path)
 }
 
 /// Load a workspace from its root directory.
 ///
 /// Reads kiln.toml and .kiln-state.json (if present).
 pub fn load_workspace(root: &Path) -> Option<Workspace> {
-    let manifest_path = root.join("kiln.toml");
-    let manifest_content = fs::read_to_string(&manifest_path).ok()?;
-    let manifest: WorkspaceManifest = toml::from_str(&manifest_content).unwrap_or_default();
-
-    let state_path = root.join(".kiln-state.json");
-    let state = if state_path.exists() {
-        let content = fs::read_to_string(&state_path).unwrap_or_default();
-        let parsed: WorkspaceState = serde_json::from_str(&content).unwrap_or_default();
-        // Ignore unknown schema versions
-        if parsed.version > 1 {
-            WorkspaceState::default()
-        } else {
-            parsed
-        }
-    } else {
-        WorkspaceState::default()
+    let backend = LocalBackend::open(root).ok()?;
+    let read = |name: &str| {
+        let id = backend.document_id(Path::new(name)).ok()?;
+        backend.read(&id).ok().map(|document| document.text)
     };
+    let manifest = toml::from_str(&read("kiln.toml")?).unwrap_or_default();
+    let state = read(".kiln-state.json")
+        .and_then(|content| serde_json::from_str::<WorkspaceState>(&content).ok())
+        .filter(|state| state.version <= 1)
+        .unwrap_or_default();
 
     Some(Workspace {
         root: root.to_path_buf(),
@@ -354,58 +326,44 @@ pub fn load_workspace(root: &Path) -> Option<Workspace> {
 /// Silent creation as a side effect of saving.
 /// Returns true if created, false if already exists or on error.
 pub fn auto_create_workspace(dir: &Path) -> bool {
-    let manifest_path = dir.join("kiln.toml");
-    if manifest_path.exists() {
+    let Ok(backend) = LocalBackend::open(dir) else {
         return false;
-    }
+    };
+    let Ok(document) = backend.document_id(Path::new("kiln.toml")) else {
+        return false;
+    };
 
     let content = "# kiln.toml \u{2014} Klinx workspace\n\
                    # Created automatically. Edit freely or delete to disable workspace features.\n";
 
-    if fs::write(&manifest_path, content).is_err() {
+    if backend
+        .write(&WriteRequest {
+            document,
+            text: content.to_owned(),
+            expected: WriteCondition::Create,
+        })
+        .is_err()
+    {
         return false;
     }
 
     // Append .kiln-state.json to .gitignore if it exists
-    append_gitignore(dir);
+    append_gitignore(&backend);
 
     true
-}
-
-/// Save workspace IDE state to .kiln-state.json.
-///
-/// Atomic write, best-effort — write then rename on supported platforms.
-pub fn save_workspace_state(root: &Path, state: &WorkspaceState) {
-    let state_path = root.join(".kiln-state.json");
-    let Ok(json) = serde_json::to_string_pretty(state) else {
-        eprintln!("[klinx] failed to serialize workspace state");
-        return;
-    };
-
-    // Best-effort atomic write: write to temp then rename
-    let temp_path = root.join(".kiln-state.json.tmp");
-    if fs::write(&temp_path, &json).is_ok() {
-        if let Err(e) = fs::rename(&temp_path, &state_path) {
-            eprintln!("[klinx] failed to rename state file: {e}");
-        }
-    } else if let Err(e) = fs::write(&state_path, &json) {
-        eprintln!("[klinx] failed to write state file: {e}");
-    }
 }
 
 /// Append .kiln-state.json to .gitignore if not already covered.
 ///
 /// Only appends if .gitignore already exists.
-fn append_gitignore(dir: &Path) {
-    let gitignore_path = dir.join(".gitignore");
-    if !gitignore_path.exists() {
-        return;
-    }
-
-    let Ok(content) = fs::read_to_string(&gitignore_path) else {
+fn append_gitignore(backend: &LocalBackend) {
+    let Ok(document) = backend.document_id(Path::new(".gitignore")) else {
         return;
     };
-
+    let Ok(snapshot) = backend.read(&document) else {
+        return;
+    };
+    let content = snapshot.text;
     // Check if already covered
     if content.lines().any(|line| {
         let trimmed = line.trim();
@@ -417,36 +375,20 @@ fn append_gitignore(dir: &Path) {
     // Append
     let addition = "\n# Klinx IDE state (user-specific, not version-controlled)\n\
                     .kiln-state.json\n";
-    let _ = fs::write(&gitignore_path, format!("{content}{addition}"));
+    let _ = backend.write(&WriteRequest {
+        document,
+        text: format!("{content}{addition}"),
+        expected: WriteCondition::Match(snapshot.hash),
+    });
 }
 
 // ── Channel discovery ──────────────────────────────────────────────────
 
-use crate::state::{ChannelState, ChannelSummary};
+use crate::state::ChannelState;
 
-/// Discover channels from the workspace's channel root.
-///
-/// The root and shard scheme come from `clinker.toml`'s `[channel]` table, the
-/// same layout `clinker run --channel` resolves against, and the tenant-folder
-/// walk is `clinker_channel::scan_channels`. Returns None when no channels are
-/// found. A missing or invalid `clinker.toml`, or a channel scan error, is
-/// non-fatal for discovery: the engine reports it when the channel is used.
+/// Channel selection belongs to the session. The backend supplies the catalog.
 pub fn discover_channels(ws: &Workspace) -> Option<ChannelState> {
-    let toml = clinker_plan::config::ClinkerToml::load_from_workspace(&ws.root).ok()?;
-    let discovered = clinker_channel::scan_channels(&toml.channel, &ws.root).ok()?;
-    if discovered.is_empty() {
-        return None;
-    }
-
-    let channels = discovered
-        .into_iter()
-        .map(|c| ChannelSummary {
-            files: channel_files(&c.dir),
-            id: c.id,
-            dir: c.dir,
-        })
-        .collect();
-
+    let channels = LocalBackend::open(&ws.root).ok()?.desktop_channels()?;
     Some(ChannelState {
         channels,
         active_channel: None,
@@ -454,102 +396,23 @@ pub fn discover_channels(ws: &Workspace) -> Option<ChannelState> {
     })
 }
 
-/// The channel's manifest and per-target overlay files directly inside its
-/// tenant folder, sorted by path.
-fn channel_files(dir: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut files: Vec<PathBuf> = entries
-        .flatten()
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
-        .map(|e| e.path())
-        .filter(|p| {
-            p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
-                n == clinker_channel::CHANNEL_MANIFEST_FILE || n.ends_with(".channel.yaml")
-            })
-        })
-        .collect();
-    files.sort();
-    files
-}
-
 // ── Last workspace tracking (OS app data dir) ───────────────────────────
 
-/// Path to the last-workspace tracker file.
-fn last_workspace_path() -> Option<PathBuf> {
-    dirs::data_dir().map(|d| d.join(APP_DIR_NAME).join(LAST_WORKSPACE_FILE))
+mod session;
+pub(crate) use session::SessionWriter;
+
+/// The tracker is only a hint. Loading the manifest validates the root.
+fn last_workspace_hint() -> Option<PathBuf> {
+    read_workspace_hint(&SettingsRoot::desktop()?)
 }
 
-/// Remember which workspace was last used (so we can restore on next launch).
-pub fn save_last_workspace(root: &Path) {
-    let Some(path) = last_workspace_path() else {
-        eprintln!("[klinx] cannot determine app data directory for last-workspace tracking");
-        return;
-    };
-    if let Some(parent) = path.parent()
-        && let Err(e) = fs::create_dir_all(parent)
-    {
-        eprintln!("[klinx] failed to create app data dir: {e}");
-        return;
-    }
-    let json = serde_json::json!({ "root": root.display().to_string() });
-    if let Err(e) = fs::write(&path, json.to_string()) {
-        eprintln!("[klinx] failed to write last-workspace.json: {e}");
-    }
-}
-
-/// Save the full session: workspace state (.kiln-state.json) + last workspace tracker.
-///
-/// This is the single entry point for all session persistence. Called from:
-/// - `use_drop` (window close)
-/// - Periodic autosave (every 5s)
-/// - File save (Ctrl+S)
-/// - Workspace/file open
-#[allow(clippy::too_many_arguments)]
-pub fn save_full_session(
-    workspace: &Option<Workspace>,
-    tabs: &[TabEntry],
-    active_tab_id: Option<crate::tab::TabId>,
-    context: NavigationContext,
-    pipeline_layout: PipelineLayoutMode,
-    activity_bar_visible: bool,
-    channel_state: &Option<ChannelState>,
-    theme: KilnTheme,
-    window: Option<WindowGeometry>,
-) {
-    let Some(ws) = workspace else { return };
-
-    let active_file =
-        crate::tab::active_tab_file_path(tabs, active_tab_id).map(|p| p.display().to_string());
-
-    let state = build_state_snapshot(
-        tabs,
-        active_file.as_deref(),
-        context,
-        pipeline_layout,
-        activity_bar_visible,
-        channel_state,
-        theme,
-        window,
-    );
-    save_workspace_state(&ws.root, &state);
-    save_last_workspace(&ws.root);
-}
-
-/// Load the last-used workspace root path.
-pub fn load_last_workspace() -> Option<PathBuf> {
-    let path = last_workspace_path()?;
-    let content = fs::read_to_string(&path).ok()?;
+fn read_workspace_hint(settings: &SettingsRoot) -> Option<PathBuf> {
+    let backend = settings.open().ok()?;
+    let id = backend.document_id(Path::new(LAST_WORKSPACE_FILE)).ok()?;
+    let content = backend.read(&id).ok()?.text;
     let parsed: serde_json::Value = serde_json::from_str(&content).ok()?;
     let root_str = parsed.get("root")?.as_str()?;
-    let root = PathBuf::from(root_str);
-    // Only return if the workspace still exists
-    if root.join("kiln.toml").exists() {
-        Some(root)
-    } else {
-        None
-    }
+    Some(PathBuf::from(root_str))
 }
 
 // ── Session save/restore helpers ────────────────────────────────────────
@@ -648,18 +511,7 @@ pub fn parse_navigation_state(state: &WorkspaceState) -> (NavigationContext, Pip
 
 /// Show a native directory picker and try to open it as a workspace.
 pub fn open_workspace_dialog() -> Option<Workspace> {
-    let dialog = rfd::FileDialog::new().set_title("Open Workspace");
-
-    let dir = dialog.pick_folder()?;
-
-    // Check if it has a kiln.toml
-    if dir.join("kiln.toml").exists() {
-        load_workspace(&dir)
-    } else {
-        // Try to find kiln.toml in the selected directory's children
-        // (user might have picked the parent)
-        None
-    }
+    load_workspace(&LocalBackend::pick_root()?)
 }
 
 // ── Session restore (single entry point for app startup) ────────────────
@@ -716,7 +568,7 @@ pub fn restore_session() -> SessionInit {
 }
 
 fn try_restore_from_last_workspace() -> Option<SessionInit> {
-    let ws_root = load_last_workspace()?;
+    let ws_root = last_workspace_hint()?;
     try_restore_from_workspace_root(&ws_root)
 }
 
@@ -769,4 +621,70 @@ fn try_restore_from_workspace_root(ws_root: &Path) -> Option<SessionInit> {
         pipeline_layout,
         theme,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workspace_creation_preserves_existing_files_and_only_extends_existing_ignore_rules() {
+        let root = std::env::temp_dir().join(format!("klinx-create-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let ignore = root.join(".gitignore");
+        let manifest = root.join("kiln.toml");
+        assert!(auto_create_workspace(&root));
+        assert!(load_workspace(&root).is_some());
+        assert!(!ignore.exists());
+
+        fs::write(&manifest, "# authored").unwrap();
+        fs::write(&ignore, "build/\r\n# keep").unwrap();
+        assert!(!auto_create_workspace(&root));
+        assert_eq!(fs::read_to_string(&manifest).unwrap(), "# authored");
+        assert_eq!(fs::read_to_string(&ignore).unwrap(), "build/\r\n# keep");
+
+        fs::remove_file(&manifest).unwrap();
+        assert!(auto_create_workspace(&root));
+        let updated = fs::read_to_string(&ignore).unwrap();
+        assert!(updated.starts_with("build/\r\n# keep\n"));
+        assert!(updated.ends_with("\n.kiln-state.json\n"));
+        fs::remove_file(&manifest).unwrap();
+        assert!(auto_create_workspace(&root));
+        assert_eq!(fs::read_to_string(&ignore).unwrap(), updated);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn workspace_metadata_requires_a_manifest_and_tolerates_unavailable_state() {
+        let root = std::env::temp_dir().join(format!("klinx-metadata-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let manifest = root.join("kiln.toml");
+        let state = root.join(".kiln-state.json");
+        assert!(load_workspace(&root).is_none());
+        fs::write(&manifest, "[workspace]\nname = 'Orders'").unwrap();
+        let ws = load_workspace(&root).unwrap();
+        assert_eq!(ws.manifest.workspace.name.as_deref(), Some("Orders"));
+        assert_eq!(ws.root, root);
+        assert!(ws.state.theme.is_none());
+        for invalid in ["{", r#"{"version":2,"theme":"arc"}"#] {
+            fs::write(&state, invalid).unwrap();
+            assert!(load_workspace(&root).unwrap().state.theme.is_none());
+        }
+        fs::write(&manifest, "[").unwrap();
+        fs::write(&state, r#"{"version":1,"theme":"arc"}"#).unwrap();
+        let ws = load_workspace(&root).unwrap();
+        assert!(ws.manifest.workspace.name.is_none());
+        assert_eq!(ws.state.theme.as_deref(), Some("arc"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            fs::rename(&state, root.join("other.json")).unwrap();
+            symlink("other.json", &state).unwrap();
+            assert!(load_workspace(&root).unwrap().state.theme.is_none());
+            fs::rename(&manifest, root.join("other.toml")).unwrap();
+            symlink("other.toml", &manifest).unwrap();
+            assert!(load_workspace(&root).is_none());
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
 }

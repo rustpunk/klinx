@@ -12,6 +12,7 @@
 //! route/merge/combine is tracked under Phase 2 (#67); those types stay
 //! conservative and never panic.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use cxl::ast::{BinOp, EmitTarget, Expr, LiteralValue, Program, Statement, UnaryOp};
@@ -20,7 +21,8 @@ use cxl::parser::Parser;
 use cxl::typecheck::Type;
 
 /// How a field on a node's output record came to exist.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum FieldKind {
     /// An input/source column declared by a schema (input port or Source).
     ///
@@ -41,7 +43,7 @@ pub enum FieldKind {
 /// `Default` is derived so test literals can elide the rarely-set fields via
 /// `..Default::default()`; the zero value is a [`FieldKind::Declared`] row with
 /// no type and no correlation-key/failure-grain role.
-#[derive(Clone, Debug, PartialEq, Default)]
+#[derive(Clone, Debug, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct FieldRow {
     pub name: String,
     pub kind: FieldKind,
@@ -74,13 +76,9 @@ pub struct FieldRow {
     /// [`Precision::Exact`] — a clean row with no degraded incident edge — which
     /// keeps test literals eliding the field via `..Default::default()`.
     pub lineage_precision: Precision,
-    /// Plain-language reason for `lineage_precision`, surfaced by the Inspector's
-    /// per-field precision badge. A `&'static str` (every assigned reason is a fixed
-    /// literal, sourced from the row's producing [`FieldEdge::precision_reason`] or
-    /// the parse-fail marker), so the row carries no per-field allocation. Empty
-    /// (`""`) for the un-degraded `Exact` default and whenever a row folds back to
-    /// `Exact`, so `Exact` always means "no degraded reason".
-    pub precision_reason: &'static str,
+    /// Inspector explanation. Borrow literals during derivation and own text
+    /// decoded from the wire without leaking it into a static lifetime.
+    pub precision_reason: Cow<'static, str>,
 }
 
 /// Whether a [`FieldEdge`] carries (or re-derives) a column's VALUE, or merely
@@ -115,7 +113,10 @@ pub enum EdgeNature {
 /// value. [`FieldEdgeKind::nature`] partitions the variants into
 /// [`EdgeNature::Direct`] / [`EdgeNature::Indirect`]; the renderer maps each
 /// variant to a distinct stroke style.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
 pub enum FieldEdgeKind {
     /// Identity carry (`c → c`) whose column is read by no derive — it rides
     /// through the node untouched and unreferenced.
@@ -148,7 +149,7 @@ pub enum FieldEdgeKind {
     /// INDIRECT (#147): an input column read by a `Combine` join predicate
     /// (`where_expr`, e.g. `products.product_code == inventory.product_code`). It
     /// is the real join key on which the inputs are matched — derived from the
-    /// predicate's read columns through the same `predicate_support` path as
+    /// predicate's read columns through the same control-flow support as
     /// `Filter`/`Conditional`, so a key whose two sides differ in name
     /// (`left.k1 == right.k2`) is captured and an unrelated same-named column is
     /// not. A `Merge` is a streamwise row UNION (rows stacked, never aligned), so
@@ -214,7 +215,19 @@ impl FieldEdgeKind {
 /// `Approximate` < `Unknown`), so the derived `Ord` makes `max` select the worst
 /// (least precise) tier — the ordering is a compiler-enforced declaration-order
 /// invariant, not a hand-maintained rank table. See [`Precision::worst`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Default)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Default,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
 pub enum Precision {
     /// The lineage is faithful: an identity passthrough/access carry, or a
     /// clean-CXL `Derive` whose entire support resolved to real producer columns
@@ -279,7 +292,7 @@ impl Precision {
 /// `precision_reason` explaining why; both are derived at construction from the
 /// edge's kind and support resolution. Precision is deliberately NOT part of edge
 /// identity: see the hand-written [`PartialEq`] below.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct FieldEdge {
     pub from_node: usize,
     pub from_field: String,
@@ -290,11 +303,9 @@ pub struct FieldEdge {
     /// [`PartialEq`] / dedup identity so a value carry and its precision annotation
     /// never split one edge into two.
     pub precision: Precision,
-    /// Plain-language reason for the `precision` tier, surfaced by the Inspector
-    /// badge. A `&'static str` because every constructor assigns a fixed literal
-    /// and it is excluded from identity/dedup — so no per-edge `String` allocation
-    /// is paid on the hot lineage path. Defaults to `""` for the `Default` edge.
-    pub precision_reason: &'static str,
+    /// Inspector explanation. Borrow literals during derivation and own text
+    /// decoded from the wire without leaking it into a static lifetime.
+    pub precision_reason: Cow<'static, str>,
 }
 
 /// Identity equality over the 5-tuple `(from_node, from_field, to_node, to_field,
@@ -343,7 +354,7 @@ impl FieldEdge {
             to_field,
             kind,
             precision: Precision::Exact,
-            precision_reason: reason,
+            precision_reason: reason.into(),
         }
     }
 
@@ -374,7 +385,7 @@ impl FieldEdge {
             to_field,
             kind: FieldEdgeKind::Derive,
             precision,
-            precision_reason: reason,
+            precision_reason: reason.into(),
         }
     }
 
@@ -408,7 +419,7 @@ impl FieldEdge {
             to_field,
             kind,
             precision: Precision::Approximate,
-            precision_reason: reason,
+            precision_reason: reason.into(),
         }
     }
 
@@ -430,7 +441,7 @@ impl FieldEdge {
             to_field,
             kind: FieldEdgeKind::Passthrough,
             precision: Precision::Approximate,
-            precision_reason: "conservative CXL-less fan-in carry",
+            precision_reason: "conservative CXL-less fan-in carry".into(),
         }
     }
 
@@ -461,7 +472,7 @@ impl FieldEdge {
             to_field,
             kind: FieldEdgeKind::Boundary,
             precision,
-            precision_reason: reason,
+            precision_reason: reason.into(),
         }
     }
 }
@@ -478,7 +489,7 @@ impl FieldEdge {
 ///
 /// This naming convention is the contract #155 (descent into composition bodies)
 /// relies on to detect "an outer column enters the body at port `port` as column
-/// `col`", so it is a documented `pub(crate)` helper rather than an inline literal.
+/// `col`", so it is a documented helper rather than an inline literal.
 /// [`parse_composition_in_boundary_field`] is its inverse — the SINGLE source of truth
 /// for the grammar lives here, so the builder and parser cannot drift (#155 review).
 ///
@@ -488,7 +499,7 @@ impl FieldEdge {
 /// edge re-tagged [`FieldEdgeKind::Boundary`]. #155 recovers the body node + output
 /// port for `comp.col` from the body's `output_port_rows` (which port declares
 /// `col`) and `output_port_to_node_idx` (that port's terminal body NodeIndex).
-pub(crate) fn composition_in_boundary_field(port: &str, col: &str) -> String {
+pub fn composition_in_boundary_field(port: &str, col: &str) -> String {
     // The grammar splits on the FIRST `:` after the prefix to recover `(port, col)`
     // (see `parse_composition_in_boundary_field`). A port name cannot contain `:` (it
     // is a composition-signature identifier — letters/digits/underscores), so the split
@@ -509,90 +520,25 @@ pub(crate) fn composition_in_boundary_field(port: &str, col: &str) -> String {
 /// defined in one place. Splits on the FIRST `:` after the `\u{2190}in:` prefix: the
 /// port half cannot contain `:`, so this recovers the exact port the builder minted;
 /// `col` keeps any (rare) remaining colons verbatim.
-pub(crate) fn parse_composition_in_boundary_field(field: &str) -> Option<(&str, &str)> {
+pub fn parse_composition_in_boundary_field(field: &str) -> Option<(&str, &str)> {
     field.strip_prefix("\u{2190}in:")?.split_once(':')
 }
 
-/// Resolve the let-expanded input-column support of a single `emit`
-/// expression's already-collected raw support.
-///
-/// CXL `let` bindings introduce intermediate names that are *not* input
-/// columns: `let w = a + 1.0; emit y = w * 2.0` makes `y` depend on the input
-/// column `a`, not on `w`. `support_into` only sees direct references, so it
-/// reports `{w}` for `y`. This helper rewrites every raw member that names a
-/// `let` into that let's transitively-resolved support, leaving genuine column
-/// references untouched. The result is the set of candidate *input columns*
-/// the emit truly reads.
-///
-/// `let_support` maps each `let` name to its own already-resolved support set
-/// (built by [`build_let_support`] in declaration order, so a later `let` can
-/// reference an earlier one). Cycles cannot occur in well-formed
-/// declaration-ordered CXL, but a `visiting` guard makes the walk total even
-/// on adversarial input the live canvas may render before validation.
-pub fn resolve_support(
-    raw: &HashSet<String>,
-    let_support: &HashMap<String, HashSet<String>>,
-) -> HashSet<String> {
-    let mut out = HashSet::new();
-    let mut visiting = HashSet::new();
-    for name in raw {
-        expand_member(name, let_support, &mut visiting, &mut out);
-    }
-    out
-}
-
-/// Expand one raw support member into `out`: if it names a `let`, recurse into
-/// that let's resolved support; otherwise it is a real input column.
-///
-/// `visiting` breaks cycles: a `let` already on the active path is treated as
-/// a leaf so the recursion always terminates.
-fn expand_member(
-    name: &str,
-    let_support: &HashMap<String, HashSet<String>>,
-    visiting: &mut HashSet<String>,
-    out: &mut HashSet<String>,
-) {
-    match let_support.get(name) {
-        Some(_) if visiting.contains(name) => {
-            // Cycle guard: stop expanding a let already on the path. It is not
-            // an input column, so contributing nothing here is correct.
-        }
-        Some(inner) => {
-            visiting.insert(name.to_string());
-            for member in inner {
-                expand_member(member, let_support, visiting, out);
-            }
-            visiting.remove(name);
-        }
-        None => {
-            // Not a let binding → a genuine input-column reference.
-            out.insert(name.to_string());
+/// Each binding stores its final input columns at the point of declaration.
+/// Expanding those columns again would let a later local retroactively shadow
+/// an earlier read. Dotted references stay qualified for producer resolution.
+fn resolve_support(expr: &Expr, bindings: &HashMap<&str, HashSet<String>>) -> HashSet<String> {
+    let mut raw = HashSet::new();
+    expr.support_into(&mut raw);
+    let mut columns = HashSet::new();
+    for member in raw {
+        if let Some(inputs) = bindings.get(member.as_str()) {
+            columns.extend(inputs.iter().cloned());
+        } else {
+            columns.insert(member);
         }
     }
-}
-
-/// Build the per-`let` resolved support map for a parsed program.
-///
-/// Walks top-level `Statement::Let` in declaration order. Each let's raw
-/// support is collected via `Expr::support_into`, then immediately resolved
-/// against the lets declared before it (an earlier `let` referenced by a later
-/// one is expanded to its own input columns). The returned map therefore holds
-/// each let's *input-column* support, ready for [`resolve_support`] to expand
-/// emit expressions.
-pub fn build_let_support(program: &Program) -> HashMap<String, HashSet<String>> {
-    let mut let_support: HashMap<String, HashSet<String>> = HashMap::new();
-    for stmt in &program.statements {
-        if let Statement::Let { name, expr, .. } = stmt {
-            let mut raw = HashSet::new();
-            expr.support_into(&mut raw);
-            // Resolve against lets declared *earlier*; `let_support` does not
-            // yet contain this binding, so a self-reference falls through as a
-            // column (it cannot reference itself in declaration-ordered CXL).
-            let resolved = resolve_support(&raw, &let_support);
-            let_support.insert(name.to_string(), resolved);
-        }
-    }
-    let_support
+    columns
 }
 
 /// Parse a body node's CXL, returning the program only when it parses cleanly.
@@ -653,7 +599,7 @@ fn builtin_registry() -> &'static BuiltinRegistry {
 fn is_known_numeric(ty: &Type) -> bool {
     matches!(
         ty.unwrap_nullable(),
-        Type::Int | Type::Float | Type::Numeric
+        Type::Int | Type::Float | Type::Decimal | Type::Numeric
     )
 }
 
@@ -798,7 +744,7 @@ fn infer_emit_type(
 
 /// The inferred type of every top-level `let` binding, in declaration order.
 ///
-/// The type analogue of [`build_let_support`]: each `let`'s expression is typed
+/// As in [`collect_emit_supports`], each `let`'s expression is typed
 /// against the bindings declared *before* it, so a chain
 /// `let u = a + 1.0; let v = u; emit y = v` resolves `v` (and thus `y`) through
 /// `u`'s inferred type. Declaration-ordered CXL cannot forward-reference, so a
@@ -947,20 +893,40 @@ pub fn aggregate_output_fields(group_by: &[String], program: &Program) -> Vec<Fi
     rows
 }
 
-/// Emit targets that are pure identity copies of an **input column** — i.e.
-/// `emit c = c` or `emit c = src.c` (a qualified reference whose final field is
-/// `c`), where `c` is one of `input_cols`. Such an emit re-emits a column
-/// unchanged, so it is a passthrough rather than a created/altered (computed)
-/// field. Restricting to `input_cols` excludes a same-named `let` binding and a
-/// rename (`emit y = x`, which produces a genuinely new column).
+/// A carry must read a same-named input, even when a local shadows it.
+/// A fanned target also depends on its enclosing source, so its support must
+/// be classified as a derive rather than a set of identity copies.
 pub fn emit_copy_targets(program: &Program, input_cols: &[String]) -> HashSet<String> {
     let inputs: HashSet<&str> = input_cols.iter().map(|s| s.as_str()).collect();
+    let mut locals = HashSet::new();
     let mut copies = HashSet::new();
-    cxl::ast::for_each_field_emit(&program.statements, &mut |name, expr| {
-        if bare_field_ref(expr) == Some(name) && inputs.contains(name) {
-            copies.insert(name.to_string());
+    let mut computed = emit_each_fanned_targets(program);
+    for stmt in &program.statements {
+        match stmt {
+            Statement::Let { name, .. } => {
+                locals.insert(name.as_ref());
+            }
+            Statement::Emit {
+                name,
+                expr,
+                target: EmitTarget::Field,
+                ..
+            } => {
+                let shadowed =
+                    matches!(expr, Expr::FieldRef { .. }) && locals.contains(name.as_ref());
+                if !shadowed && inputs.contains(name.as_ref()) && bare_field_ref(expr) == Some(name)
+                {
+                    copies.insert(name.to_string());
+                } else {
+                    computed.insert(name.to_string());
+                }
+            }
+            _ => {}
         }
-    });
+    }
+    // Edge classification is per output name. Only claim a copy when every
+    // expression writing that name is an identity.
+    copies.retain(|name| !computed.contains(name));
     copies
 }
 
@@ -1026,9 +992,13 @@ fn emitted_field_names(program: &Program) -> Vec<String> {
 /// entirely. Nested fan-out accumulates: an inner body emit depends on every
 /// enclosing source.
 pub fn emit_supports(program: &Program) -> Vec<(String, HashSet<String>)> {
-    let let_support = build_let_support(program);
     let mut out: Vec<(String, HashSet<String>)> = Vec::new();
-    collect_emit_supports(&program.statements, &let_support, &HashSet::new(), &mut out);
+    collect_emit_supports(
+        &program.statements,
+        HashMap::new(),
+        &HashSet::new(),
+        &mut out,
+    );
     out
 }
 
@@ -1085,7 +1055,8 @@ fn collect_fanned_targets(stmts: &[Statement], inside: bool, fanned: &mut HashSe
 /// a `Cull` removal predicate, a `Route` branch condition, or a `Combine`
 /// `where_expr` join predicate reads (#147).
 ///
-/// INDIRECT influence edges originate from predicate expression *strings* (e.g.
+/// Only authored mode approximates predicates from source. Compiled views
+/// consume planner support directly. Raw expressions (e.g.
 /// `count(*) < 2`, `region == 'EU'`, `a.id == b.id`), which are not `emit`
 /// statements and so `parse_clean` cannot parse on their own. This wraps the
 /// predicate as a synthetic `emit __pred = {expr}` statement and reuses the
@@ -1101,7 +1072,7 @@ fn collect_fanned_targets(stmts: &[Statement], inside: bool, fanned: &mut HashSe
 /// recovered. A predicate over only literals/constants parses cleanly and yields
 /// an empty set (no producer columns, hence no edges), which is distinct from
 /// the `None` parse-failure case.
-pub fn predicate_support(expr: &str) -> Option<HashSet<String>> {
+pub fn raw_predicate_support(expr: &str) -> Option<HashSet<String>> {
     let program = parse_clean(&format!("emit __pred = {expr}"))?;
     let mut supports = emit_supports(&program);
     // The wrap is trusted ONLY when it parsed into EXACTLY the single synthetic
@@ -1120,40 +1091,48 @@ pub fn predicate_support(expr: &str) -> Option<HashSet<String>> {
 /// `cxl::ast::for_each_field_emit`'s `EmitTarget::Field` filtering while
 /// threading each enclosing `emit each` source's resolved support down onto the
 /// body emits it fans out (#150).
-fn collect_emit_supports(
-    stmts: &[Statement],
-    let_support: &HashMap<String, HashSet<String>>,
+fn collect_emit_supports<'a>(
+    stmts: &'a [Statement],
+    mut bindings: HashMap<&'a str, HashSet<String>>,
     enclosing_source_support: &HashSet<String>,
     out: &mut Vec<(String, HashSet<String>)>,
 ) {
     for stmt in stmts {
         match stmt {
+            Statement::Let { name, expr, .. } => {
+                let inputs = resolve_support(expr, &bindings);
+                bindings.insert(name, inputs);
+            }
             Statement::Emit {
                 name,
                 expr,
                 target: EmitTarget::Field,
                 ..
             } => {
-                let mut raw = HashSet::new();
-                expr.support_into(&mut raw);
-                let mut resolved = resolve_support(&raw, let_support);
-                // The fanned-out field is derived from the iterated source
-                // column(s) of every enclosing `emit each`, in addition to its
-                // own expression's support.
+                let mut resolved = resolve_support(expr, &bindings);
                 resolved.extend(enclosing_source_support.iter().cloned());
                 out.push((name.to_string(), resolved));
             }
-            Statement::EmitEach { source, body, .. }
-            | Statement::ExplodeOuter { source, body, .. } => {
-                // Resolve this fan-out's source support and union it with any
-                // outer enclosing sources so nested fan-out accumulates. A
-                // literal or empty source resolves to an empty set, adding no
-                // spurious edges.
-                let mut src_raw = HashSet::new();
-                source.support_into(&mut src_raw);
+            Statement::EmitEach {
+                binding,
+                source,
+                body,
+                ..
+            }
+            | Statement::ExplodeOuter {
+                binding,
+                source,
+                body,
+                ..
+            } => {
+                // Evaluate the source before introducing the element name.
+                // Only the body sees this binding and any new locals.
+                let inputs = resolve_support(source, &bindings);
                 let mut nested = enclosing_source_support.clone();
-                nested.extend(resolve_support(&src_raw, let_support));
-                collect_emit_supports(body, let_support, &nested, out);
+                nested.extend(inputs.iter().cloned());
+                let mut child = bindings.clone();
+                child.insert(binding, inputs);
+                collect_emit_supports(body, child, &nested, out);
             }
             _ => {}
         }
@@ -1283,51 +1262,25 @@ pub fn field_lineage_full_capped(
     field: &str,
     hop_cap: Option<usize>,
 ) -> HashSet<usize> {
-    let mut result: HashSet<usize> = HashSet::new();
-
-    // Upstream (provenance): follow edges INTO the current endpoint, back to
-    // origins. Downstream (impact): follow edges OUT to sinks. Each direction is
-    // its own breadth-first walk over the (node, field) endpoint graph, with its
-    // own visited set; both deposit edge indices into the shared `result`.
-    //
-    // The frontier is drained one full DEPTH LAYER at a time (`depth` counts the
-    // layers already crossed), so `hop_cap` can stop expansion at a precise edge
-    // depth — a depth-first pop order would make the cap order-sensitive.
-    for forward in [false, true] {
-        let mut seen: HashSet<(usize, String)> = HashSet::new();
-        let start = (node, field.to_string());
-        seen.insert(start.clone());
-        let mut frontier = vec![start];
-        let mut depth = 0usize;
-        while !frontier.is_empty() {
-            if hop_cap.is_some_and(|cap| depth >= cap) {
-                break;
-            }
-            let mut next_frontier: Vec<(usize, String)> = Vec::new();
-            for (n, f) in frontier.drain(..) {
-                for (i, e) in edges.iter().enumerate() {
-                    // Forward walk steps producer→consumer (match the `from` side
-                    // and hop to `to`); backward walk steps consumer→producer.
-                    let next = if forward && e.from_node == n && e.from_field == f {
-                        Some((e.to_node, e.to_field.clone()))
-                    } else if !forward && e.to_node == n && e.to_field == f {
-                        Some((e.from_node, e.from_field.clone()))
-                    } else {
-                        None
-                    };
-                    if let Some(other) = next {
-                        result.insert(i);
-                        if seen.insert(other.clone()) {
-                            next_frontier.push(other);
-                        }
-                    }
-                }
-            }
-            frontier = next_frontier;
-            depth += 1;
-        }
-    }
-    result
+    let mut ports = HashMap::from([((node, field), 0)]);
+    let mut port = |key| {
+        let index = ports.len();
+        *ports.entry(key).or_insert(index)
+    };
+    let pairs: Vec<_> = edges
+        .iter()
+        .map(|edge| {
+            [
+                port((edge.from_node, edge.from_field.as_str())),
+                port((edge.to_node, edge.to_field.as_str())),
+            ]
+        })
+        .collect();
+    crate::trace::trace_mask(&pairs, ports.len(), 0, hop_cap.unwrap_or(usize::MAX))
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, selected)| (selected != 0).then_some(index))
+        .collect()
 }
 
 /// The Filter-mode keep-set of NODE indices for an active reveal (#123).
@@ -1430,8 +1383,8 @@ mod tests {
     /// reusing the let-resolution machinery (the `count(*)` aggregate adds no
     /// column; `region` and `amount` are the real reads).
     #[test]
-    fn predicate_support_extracts_read_columns() {
-        let support = predicate_support("region == 'EU' and amount > 10.0").unwrap();
+    fn raw_predicate_support_extracts_read_columns() {
+        let support = raw_predicate_support("region == 'EU' and amount > 10.0").unwrap();
         assert_eq!(
             support,
             HashSet::from(["region".to_string(), "amount".to_string()])
@@ -1441,28 +1394,28 @@ mod tests {
     /// A single-column predicate resolves to exactly that column. A predicate is
     /// structurally an expression, so it cannot carry a statement-level `let`;
     /// this locks the simplest read-column extraction (no let resolution to
-    /// exercise — `predicate_support` is the same pipeline as an `emit` body, but
+    /// exercise — `raw_predicate_support` is the same pipeline as an `emit` body, but
     /// the let-chain machinery only fires when a body actually declares one).
     #[test]
-    fn predicate_support_single_column_resolves_to_that_column() {
-        let support = predicate_support("score > 0.0").unwrap();
+    fn raw_predicate_support_single_column_resolves_to_that_column() {
+        let support = raw_predicate_support("score > 0.0").unwrap();
         assert_eq!(support, HashSet::from(["score".to_string()]));
     }
 
     /// A predicate over only literals parses cleanly and yields an EMPTY support
     /// set (no producer columns), which is distinct from a parse failure.
     #[test]
-    fn predicate_support_constant_predicate_is_empty_not_none() {
-        let support = predicate_support("1.0 > 0.0").expect("constant predicate parses");
+    fn raw_predicate_support_constant_predicate_is_empty_not_none() {
+        let support = raw_predicate_support("1.0 > 0.0").expect("constant predicate parses");
         assert!(support.is_empty());
     }
 
     /// An unparseable predicate yields `None` — never inferred edges from garbage
     /// (the module-wide degrade-gracefully rule).
     #[test]
-    fn predicate_support_parse_failure_is_none() {
-        assert_eq!(predicate_support("region == == 'EU'"), None);
-        assert_eq!(predicate_support("("), None);
+    fn raw_predicate_support_parse_failure_is_none() {
+        assert_eq!(raw_predicate_support("region == == 'EU'"), None);
+        assert_eq!(raw_predicate_support("("), None);
     }
 
     /// A `let` introduces an intermediate name; the emit's resolved support is
@@ -1500,6 +1453,104 @@ mod tests {
             .find(|(name, _)| name == target)
             .map(|(_, support)| support)
             .unwrap_or_else(|| panic!("emit `{target}` present"))
+    }
+
+    #[test]
+    fn fan_out_binds_element_and_body_lets_only_inside_their_block() {
+        let prog = program(
+            "let batches = orders.items\n\
+             emit each batch in batches {\n\
+               let nested = batch\n\
+               emit each item in nested outer {\n\
+                 let label = item.to_string()\n\
+                 emit summary = label + products.name.upper()\n\
+               }\n\
+             }\n\
+             emit after = label\n",
+        );
+        let supports = emit_supports(&prog);
+        assert_eq!(
+            support_of(&supports, "summary"),
+            &HashSet::from(["orders.items".into(), "products.name".into()])
+        );
+        assert_eq!(
+            support_of(&supports, "after"),
+            &HashSet::from(["label".into()])
+        );
+    }
+
+    #[test]
+    fn local_names_do_not_claim_same_named_input_columns() {
+        let prog = program(
+            "let saved = amount\n\
+             let amount = cost + 1\n\
+             emit previous = saved\n\
+             emit amount = amount\n\
+             emit each item in items {\n\
+               emit item = item\n\
+             }\n",
+        );
+        let supports = emit_supports(&prog);
+        assert_eq!(
+            support_of(&supports, "previous"),
+            &HashSet::from(["amount".into()])
+        );
+        assert_eq!(
+            support_of(&supports, "amount"),
+            &HashSet::from(["cost".into()])
+        );
+        assert_eq!(
+            support_of(&supports, "item"),
+            &HashSet::from(["items".into()])
+        );
+        assert!(emit_copy_targets(&prog, &cols(&["amount", "item"])).is_empty());
+    }
+
+    #[test]
+    fn fan_out_edges_use_producers_even_when_local_names_match_columns() {
+        let config = clinker_plan::config::parse_config(
+            r#"
+pipeline:
+  name: lexical_fan_out
+nodes:
+  - type: source
+    name: src
+    config:
+      name: src
+      type: csv
+      path: ./in.csv
+      schema:
+        - { name: items, type: array }
+        - { name: item, type: string }
+        - { name: label, type: string }
+        - { name: suffix, type: string }
+  - type: transform
+    name: expand
+    input: src
+    config:
+      cxl: |
+        emit each item in items {
+          let label = item.to_string() + suffix
+          emit label = label
+        }
+"#,
+        )
+        .expect("fan-out pipeline parses");
+        let view = crate::pipeline_view::derive_pipeline_view(&config);
+        let mut incoming: Vec<_> = view
+            .field_edges
+            .iter()
+            .filter(|edge| edge.to_field == "label")
+            .map(|edge| (edge.from_field.as_str(), edge.kind, edge.precision))
+            .collect();
+        incoming.sort_by_key(|edge| edge.0);
+        assert_eq!(
+            incoming,
+            vec![
+                ("items", FieldEdgeKind::Derive, Precision::Approximate),
+                ("suffix", FieldEdgeKind::Derive, Precision::Approximate),
+            ]
+        );
     }
 
     /// A field emitted inside `emit each` depends on the iterated source column,
@@ -2323,18 +2374,21 @@ mod tests {
         assert_eq!(emit_types.get("y"), Some(&Type::String));
     }
 
-    /// A cyclic let-support map must not loop forever; the visiting guard makes
-    /// expansion total. (Declaration-ordered CXL can't produce this, but the
-    /// canvas renders pre-validation input.)
+    /// Rebinding in a cycle of names cannot create recursive support. Exercise
+    /// both members through the parser, including an empty and a real source.
     #[test]
     fn resolve_support_guards_cycles() {
-        let mut let_support: HashMap<String, HashSet<String>> = HashMap::new();
-        let_support.insert("p".to_string(), HashSet::from(["q".to_string()]));
-        let_support.insert("q".to_string(), HashSet::from(["p".to_string()]));
-        let raw = HashSet::from(["p".to_string()]);
-        // Terminates and yields no genuine columns (both members are lets).
-        let resolved = resolve_support(&raw, &let_support);
-        assert!(resolved.is_empty());
+        for (initial, expected) in [
+            ("1", HashSet::new()),
+            ("base", HashSet::from(["base".into()])),
+        ] {
+            let prog = program(&format!(
+                "let q = {initial}\nlet p = q\nlet q = p\nemit a = p\nemit b = q\n"
+            ));
+            let supports = emit_supports(&prog);
+            assert_eq!(support_of(&supports, "a"), &expected);
+            assert_eq!(support_of(&supports, "b"), &expected);
+        }
     }
 
     /// `Precision::worst` keeps the LESS-precise tier (Unknown > Approximate >

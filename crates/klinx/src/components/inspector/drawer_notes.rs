@@ -1,12 +1,12 @@
 use dioxus::prelude::*;
 
-use crate::notes::{StageNotes, parse_notes, serialize_notes};
+use crate::notes::{NoteEntry, parse_notes, stage_note_is_editable, with_note};
 use crate::state::use_app_state;
 use crate::sync::EditSource;
 
 /// Notes drawer — editable stage-level note + field-level annotations.
 ///
-/// Both the stage note and field annotations are always editable (no
+/// Both the stage note and field annotations are edited in place (no
 /// display/edit toggle). Edits write back through the sync engine:
 /// mutate PipelineConfig._notes → EditSource::Inspector → serialize → YAML.
 #[component]
@@ -14,7 +14,7 @@ pub fn DrawerNotes(stage_id: String) -> Element {
     let state = use_app_state();
 
     // Read current notes from the pipeline config
-    let (stage_note_text, annotations) = {
+    let (stage_note_text, annotations, stage_editable) = {
         let pipeline_guard = (state.pipeline).read();
         let Some(config) = pipeline_guard.as_ref() else {
             return rsx! { DrawerNotesEmpty {} };
@@ -32,20 +32,24 @@ pub fn DrawerNotes(stage_id: String) -> Element {
             v.sort_by(|a, b| a.0.cmp(&b.0));
             v
         };
-        (notes.stage_note.clone(), annotations)
+        (
+            notes.stage_note.clone(),
+            annotations,
+            stage_note_is_editable(notes_value),
+        )
     };
     // pipeline_guard dropped here — safe to write in closures below
 
     let stage_id_for_save = stage_id.clone();
 
-    // Write updated notes back to the pipeline config
-    let save_notes = move |updated: StageNotes| {
-        let serialized = serialize_notes(&updated);
+    // Write one edited note back to the pipeline config
+    let save_note = move |entry: NoteEntry, text: String| {
         let mut pipeline_sig = state.pipeline;
         let mut edit_src = state.edit_source;
 
         if let Some(ref mut config) = *pipeline_sig.write() {
-            config.set_stage_notes(&stage_id_for_save, serialized);
+            let updated = with_note(config.stage_notes(&stage_id_for_save), &entry, text);
+            config.set_stage_notes(&stage_id_for_save, updated);
         }
         edit_src.set(EditSource::Inspector);
     };
@@ -54,7 +58,7 @@ pub fn DrawerNotes(stage_id: String) -> Element {
         div {
             class: "klinx-drawer-content klinx-drawer-content--notes",
 
-            // ── Stage note (always editable textarea) ─────────────────────
+            // ── Stage note (read-only when not text) ─────────────────────
             div {
                 class: "klinx-notes-section",
 
@@ -64,21 +68,18 @@ pub fn DrawerNotes(stage_id: String) -> Element {
                 }
 
                 {
-                    let save = save_notes.clone();
-                    let current_annotations = annotations.clone();
+                    let save = save_note.clone();
                     rsx! {
                         textarea {
                             class: "klinx-notes-textarea",
-                            placeholder: "Add a note about this stage...",
-                            value: "{stage_note_text}",
-                            oninput: move |e: FormEvent| {
-                                let updated = StageNotes {
-                                    stage_note: e.value(),
-                                    field_annotations: current_annotations.iter()
-                                        .cloned().collect(),
-                                };
-                                save(updated);
+                            readonly: !stage_editable,
+                            placeholder: if stage_editable {
+                                "Add a note about this stage..."
+                            } else {
+                                "These notes cannot be edited here. Edit them in the YAML."
                             },
+                            value: "{stage_note_text}",
+                            oninput: move |e: FormEvent| save(NoteEntry::Stage, e.value()),
                         }
                     }
                 }
@@ -105,10 +106,8 @@ pub fn DrawerNotes(stage_id: String) -> Element {
 
                 for (key, text) in annotations.iter() {
                     {
-                        let save = save_notes.clone();
+                        let save = save_note.clone();
                         let key = key.clone();
-                        let all_annotations = annotations.clone();
-                        let current_stage_note = stage_note_text.clone();
                         rsx! {
                             div {
                                 key: "annot-{key}",
@@ -125,16 +124,7 @@ pub fn DrawerNotes(stage_id: String) -> Element {
                                     value: "{text}",
                                     oninput: {
                                         let key = key.clone();
-                                        move |e: FormEvent| {
-                                            let mut updated_map: std::collections::HashMap<String, String> =
-                                                all_annotations.iter().cloned().collect();
-                                            updated_map.insert(key.clone(), e.value());
-                                            let updated = StageNotes {
-                                                stage_note: current_stage_note.clone(),
-                                                field_annotations: updated_map,
-                                            };
-                                            save(updated);
-                                        }
+                                        move |e: FormEvent| save(NoteEntry::Field(key.clone()), e.value())
                                     },
                                 }
                             }

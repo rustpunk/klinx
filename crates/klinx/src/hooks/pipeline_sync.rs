@@ -3,7 +3,7 @@
 //! Owns three side effects, behavior-identical to their former inline form in
 //! `AppShell`:
 //! - YAML -> pipeline parse (gated on `EditSource::Yaml`),
-//! - inspector -> YAML serialize (gated on `EditSource::Inspector`),
+//! - inspector -> YAML patch (gated on `EditSource::Inspector`),
 //! - schema validation (runs when the pipeline or schema index changes).
 //!
 //! The `EditSource` guards are load-bearing: they break the YAML<->inspector
@@ -21,6 +21,8 @@ use clinker_exec::partial::PartialPipelineConfig;
 use clinker_plan::config::PipelineConfig;
 use clinker_schema::{SchemaIndex, SchemaWarning};
 
+use crate::components::toast::{ToastState, toast_error};
+use crate::local_backend::LocalBackend;
 use crate::perf::perf_trace;
 use crate::pipeline_view::PipelineView;
 use crate::sync::{
@@ -109,6 +111,8 @@ pub fn use_pipeline_sync(
 
     {
         let mut yaml_text = yaml_text;
+        let mut edit_source = edit_source;
+        let mut toast_message = use_context::<Signal<Option<ToastState>>>();
 
         use_effect(move || {
             let source = (edit_source)();
@@ -119,11 +123,9 @@ pub fn use_pipeline_sync(
             }
 
             if let Some(ref config) = pl_val {
-                // `yaml_text` is the authoritative full document — it carries
-                // the real `nodes:` block (which the engine serializer drops,
-                // issue #29). Patch the edited node's region in place instead
-                // of regenerating from `config`, so every other node's text and
-                // the user's comments survive verbatim.
+                // `yaml_text` is the authoritative full document. Patch only the
+                // edited note: the engine serializer drops `nodes:` (issue #29)
+                // and `config` holds variable values instead of references.
                 //
                 // Read the current text with `peek()` (non-reactive): this
                 // effect must not subscribe to `yaml_text`, or writing it here
@@ -134,9 +136,18 @@ pub fn use_pipeline_sync(
                 // `yaml_text` under `EditSource::Inspector` does not schedule a
                 // parse, so the patched text is not fought by a re-parse.
                 let current = yaml_text.peek().clone();
-                let yaml = patch_yaml_preserving_nodes(&current, config);
-                yaml_text.set(yaml);
-                parse_errors.set(Vec::new());
+                match patch_yaml_preserving_nodes(&current, config) {
+                    Ok(yaml) => {
+                        yaml_text.set(yaml);
+                        parse_errors.set(Vec::new());
+                    }
+                    Err(error) => {
+                        toast_error(&mut toast_message, error.to_string());
+                        // Parse the untouched text again, so the inspector shows
+                        // what the document says and not the refused edit.
+                        edit_source.set(EditSource::Yaml);
+                    }
+                }
             }
         });
     }
@@ -148,7 +159,7 @@ pub fn use_pipeline_sync(
         let ws = (workspace)();
 
         if let (Some(config), Some(ws)) = (pl.as_ref(), ws.as_ref()) {
-            let warnings = clinker_schema::validate_pipeline(config, &idx, &ws.root);
+            let warnings = LocalBackend::desktop_schema_warnings(ws, config, &idx);
             schema_warnings.set(warnings);
         } else {
             schema_warnings.set(Vec::new());

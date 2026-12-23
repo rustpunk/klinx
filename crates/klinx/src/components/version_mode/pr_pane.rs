@@ -4,47 +4,61 @@ use dioxus::prelude::*;
 
 use klinx_git::ProviderKind;
 
-use crate::components::toast::{ToastState, toast_error, toast_success};
+use super::command;
+use crate::components::toast::ToastState;
+use crate::local_backend::branches::{BranchSource, GitActivity};
 use crate::state::TabManagerState;
 
 /// PR creation pane component.
 #[component]
-pub fn PrPane(on_close: EventHandler<()>) -> Element {
+pub fn PrPane(
+    source: (std::path::PathBuf, BranchSource),
+    current: bool,
+    on_close: EventHandler<()>,
+) -> Element {
     let tab_mgr = use_context::<TabManagerState>();
-    let mut title = use_signal(String::new);
+    let toast: Signal<Option<ToastState>> = use_context();
+    let (root, source) = source;
+    let source_branch = source.branch_name().to_owned();
+    let mut title = use_signal(|| humanize_branch(&source_branch));
     let mut body = use_signal(String::new);
     let mut draft = use_signal(|| false);
-    let mut target_branch = use_signal(|| "main".to_string());
-    let mut creating = use_signal(|| false);
+    let mut target = use_signal(|| None::<String>);
     let mut created_url = use_signal(|| None::<String>);
 
-    let git = (tab_mgr.git_state)();
-    let source_branch = git.as_ref().map(|g| g.branch.clone()).unwrap_or_default();
-
-    // Detect provider from remote
-    let ws = (tab_mgr.workspace)();
-    let provider = ws
-        .as_ref()
-        .and_then(|ws| klinx_git::get_remote_url(&ws.root).ok())
-        .map(|url| klinx_git::detect_provider(&url))
-        .unwrap_or(ProviderKind::Unknown);
-
-    // Auto-suggest title from branch name
-    if (title)().is_empty() && !source_branch.is_empty() {
-        let suggested = humanize_branch(&source_branch);
-        title.set(suggested);
-    }
-
-    // Auto-detect target branch
-    if let Some(ref ws) = ws {
-        let default =
-            klinx_git::get_default_branch(&ws.root).unwrap_or_else(|_| "main".to_string());
-        if (target_branch)() == "main" && default != "main" {
-            target_branch.set(default);
+    // Pin the checkout reviewed when the pane opened. Status refreshes
+    // cannot retarget a draft or silently replace its suggested defaults.
+    let discovery = use_resource({
+        let root = root.clone();
+        move || {
+            let root = root.clone();
+            let source = source.clone();
+            async move {
+                tokio::task::spawn_blocking(move || source.pull_request_source(&root))
+                    .await
+                    .unwrap_or_else(|_| Err("Could not inspect the remote.".into()))
+            }
         }
-    }
-
-    let created = (created_url)();
+    });
+    let result = discovery.read();
+    let context = result.as_ref().and_then(|r| r.as_ref().ok()).cloned();
+    let provider = context
+        .as_ref()
+        .map(|info| info.provider)
+        .unwrap_or(ProviderKind::Unknown);
+    let target_branch = target().unwrap_or_else(|| {
+        context
+            .as_ref()
+            .map(|info| info.target.clone())
+            .unwrap_or_default()
+    });
+    let disabled = !current
+        || provider != ProviderKind::GitHub
+        || title().trim().is_empty()
+        || target_branch.trim().is_empty()
+        || target_branch == source_branch
+        || tab_mgr.git_pending.read().is_some();
+    let created = created_url();
 
     // Show success screen if PR was created
     if let Some(ref url) = created {
@@ -55,11 +69,7 @@ pub fn PrPane(on_close: EventHandler<()>) -> Element {
                 div { class: "klinx-pr-success__meta",
                     "{provider.label()} · {source_branch} → {target_branch}"
                 }
-                a {
-                    class: "klinx-pr-success__url",
-                    href: "{url}",
-                    "{url}"
-                }
+                a { class: "klinx-pr-success__url", href: "{url}", "{url}" }
                 button {
                     class: "klinx-pr-success__close",
                     onclick: move |_| on_close.call(()),
@@ -83,7 +93,17 @@ pub fn PrPane(on_close: EventHandler<()>) -> Element {
             // Provider indicator
             div { class: "klinx-pr-pane__provider",
                 span { class: "klinx-pr-pane__provider-label",
-                    "Platform: {provider.label()}"
+                    if let Some(Err(error)) = result.as_ref() {
+                        "{error}"
+                    } else if context.is_none() {
+                        "Checking remote…"
+                    } else if !current && tab_mgr.git_pending.read().is_none() {
+                        "Checkout changed or refreshing. Reopen if it changed."
+                    } else if provider != ProviderKind::GitHub {
+                        "A GitHub origin is required to create a pull request."
+                    } else {
+                        "Platform: {provider.label()}"
+                    }
                 }
             }
 
@@ -99,7 +119,7 @@ pub fn PrPane(on_close: EventHandler<()>) -> Element {
                         class: "klinx-pr-pane__branch-input",
                         r#type: "text",
                         value: "{target_branch}",
-                        oninput: move |e: FormEvent| target_branch.set(e.value()),
+                        oninput: move |e: FormEvent| target.set(Some(e.value())),
                     }
                 }
             }
@@ -128,8 +148,7 @@ pub fn PrPane(on_close: EventHandler<()>) -> Element {
 
             // Options
             div { class: "klinx-pr-pane__options",
-                label {
-                    class: "klinx-pr-pane__checkbox",
+                label { class: "klinx-pr-pane__checkbox",
                     input {
                         r#type: "checkbox",
                         checked: (draft)(),
@@ -143,36 +162,42 @@ pub fn PrPane(on_close: EventHandler<()>) -> Element {
             div { class: "klinx-pr-pane__actions",
                 button {
                     class: "klinx-pr-pane__create-btn",
-                    disabled: (title)().is_empty() || (creating)(),
-                    onclick: {
-                        let ws_root = ws.as_ref().map(|w| w.root.clone());
-                        move |_| {
-                            let Some(ref root) = ws_root else { return };
-                            creating.set(true);
-
-                            let params = klinx_git::PrParams {
-                                source_branch: source_branch.clone(),
-                                target_branch: (target_branch)(),
-                                title: (title)(),
-                                body: (body)(),
-                                draft: (draft)(),
-                            };
-
-                            match klinx_git::create_pr(root, &params, provider) {
-                                Ok(result) => {
-                                    let mut toast: Signal<Option<ToastState>> = use_context();
-                                    toast_success(&mut toast, format!("PR #{} created", result.number));
-                                    created_url.set(Some(result.url));
-                                }
-                                Err(e) => {
-                                    let mut toast: Signal<Option<ToastState>> = use_context();
-                                    toast_error(&mut toast, format!("PR creation failed: {e}"));
-                                }
-                            }
-                            creating.set(false);
+                    disabled,
+                    onclick: move |_| {
+                        if disabled {
+                            return;
                         }
+                        let Some(review) = context.clone() else { return }; // The command belongs to the window. A closed form
+                        let params = klinx_git::PrParams {
+                            source_branch: source_branch.clone(),
+                            target_branch: target_branch.clone(),
+                            title: title(),
+                            body: body(),
+                            draft: draft(),
+                        };
+                        let (send, receive) = tokio::sync::oneshot::channel();
+                        command::run_with_result(
+                            tab_mgr,
+                            toast,
+                            root.clone(),
+                            GitActivity::PullRequest,
+                            move |selected| review.submit(selected, params),
+                            move |pr| {
+                                let _ = send.send(pr.url);
+                                Ok(format!("PR #{} created", pr.number))
+                            },
+                        );
+                        spawn(async move {
+                            if let Ok(url) = receive.await {
+                                created_url.set(Some(url));
+                            }
+                        });
                     },
-                    if (draft)() { "Create Draft PR" } else { "Create Pull Request" }
+                    if (draft)() {
+                        "Create Draft PR"
+                    } else {
+                        "Create Pull Request"
+                    }
                 }
                 button {
                     class: "klinx-pr-pane__cancel-btn",

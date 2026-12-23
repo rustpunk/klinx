@@ -40,24 +40,17 @@ nodes:
     input: validate
     config:
       cxl: |
-        emit full_name = first_name + " " + last_name
+        emit full_name = first_name.concat(" ", last_name)
         emit domain = email.split("@").last()
-
-  - type: transform
-    name: sort_output
-    description: "Sort by last name"
-    input: enrich
-    config:
-      cxl: |
-        sort by last_name asc
 
   - type: sink
     name: result
-    input: sort_output
+    input: enrich
     config:
       name: result
       type: csv
       path: "./output/result.csv"
+      sort_order: [last_name]
       include_header: true
 
 error_handling:

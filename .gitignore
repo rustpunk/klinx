@@ -27,3 +27,6 @@ notes/
 /.agents/
 /.planning/
 /.gsd*
+
+# Local Cloudflare project selection and account cache
+/.wrangler/

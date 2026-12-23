@@ -89,25 +89,17 @@ pub struct SearchHistoryEntry {
 
 // ── Text search engine ──────────────────────────────────────────────────
 
-/// Perform a text search across all YAML files in the workspace.
-///
-/// Returns results grouped by file, each with line-level matches.
-/// Empty query returns no results.
-pub fn text_search(
+/// Distinguish an invalid expression from a valid search with no matches.
+pub(crate) fn checked_text_search(
     workspace_root: &Path,
     query: &str,
     options: &TextSearchOptions,
-) -> Vec<TextSearchFileResult> {
+) -> Option<Vec<TextSearchFileResult>> {
     if query.is_empty() {
-        return Vec::new();
+        return Some(Vec::new());
     }
-
+    let matcher = build_matcher(query, options)?;
     let yaml_files = discover_yaml_files(workspace_root);
-    let matcher = build_matcher(query, options);
-
-    let Some(matcher) = matcher else {
-        return Vec::new(); // Invalid regex
-    };
 
     let mut results = Vec::new();
 
@@ -133,7 +125,7 @@ pub fn text_search(
         }
     }
 
-    results
+    Some(results)
 }
 
 // ── Internal helpers ────────────────────────────────────────────────────
@@ -141,44 +133,28 @@ pub fn text_search(
 /// Compiled matcher — either regex or literal string.
 enum Matcher {
     Regex(Regex),
-    Literal {
-        pattern: String,
-        case_sensitive: bool,
-    },
+    Literal(String),
 }
 
-/// Build a matcher from query + options.
+/// Match the original line directly. Case conversion can change UTF-8 length,
+/// so offsets into lowercased text cannot be used to index authored text.
 fn build_matcher(query: &str, options: &TextSearchOptions) -> Option<Matcher> {
-    if options.regex {
-        let pattern = if options.whole_word {
-            format!(r"\b{query}\b")
-        } else {
-            query.to_string()
-        };
-
-        let re = if options.case_sensitive {
-            Regex::new(&pattern).ok()?
-        } else {
-            Regex::new(&format!("(?i){pattern}")).ok()?
-        };
-
-        Some(Matcher::Regex(re))
-    } else if options.whole_word {
-        // Use regex for whole-word matching even in literal mode
-        let escaped = regex::escape(query);
-        let pattern = format!(r"\b{escaped}\b");
-        let re = if options.case_sensitive {
-            Regex::new(&pattern).ok()?
-        } else {
-            Regex::new(&format!("(?i){pattern}")).ok()?
-        };
-        Some(Matcher::Regex(re))
-    } else {
-        Some(Matcher::Literal {
-            pattern: query.to_string(),
-            case_sensitive: options.case_sensitive,
-        })
+    if !options.regex && options.case_sensitive && !options.whole_word {
+        return Some(Matcher::Literal(query.to_owned()));
     }
+    let mut pattern = if options.regex {
+        query.to_owned()
+    } else {
+        regex::escape(query)
+    };
+    if options.whole_word {
+        pattern = format!(r"\b(?:{pattern})\b");
+    }
+    regex::RegexBuilder::new(&pattern)
+        .case_insensitive(!options.case_sensitive)
+        .build()
+        .ok()
+        .map(Matcher::Regex)
 }
 
 /// Search file content with a compiled matcher, returning line-level matches.
@@ -188,16 +164,10 @@ fn search_content(content: &str, matcher: &Matcher) -> Vec<TextSearchMatch> {
     for (line_idx, line) in content.lines().enumerate() {
         let line_matches: Vec<(usize, usize)> = match matcher {
             Matcher::Regex(re) => re.find_iter(line).map(|m| (m.start(), m.end())).collect(),
-            Matcher::Literal {
-                pattern,
-                case_sensitive,
-            } => {
-                if *case_sensitive {
-                    find_all_literal(line, pattern)
-                } else {
-                    find_all_literal_ci(line, pattern)
-                }
-            }
+            Matcher::Literal(pattern) => line
+                .match_indices(pattern.as_str())
+                .map(|(start, value)| (start, start + value.len()))
+                .collect(),
         };
 
         for (start, end) in line_matches {
@@ -213,32 +183,6 @@ fn search_content(content: &str, matcher: &Matcher) -> Vec<TextSearchMatch> {
     matches
 }
 
-/// Find all occurrences of a literal pattern (case-sensitive).
-fn find_all_literal(haystack: &str, needle: &str) -> Vec<(usize, usize)> {
-    let mut results = Vec::new();
-    let mut start = 0;
-    while let Some(pos) = haystack[start..].find(needle) {
-        let abs_pos = start + pos;
-        results.push((abs_pos, abs_pos + needle.len()));
-        start = abs_pos + needle.len();
-    }
-    results
-}
-
-/// Find all occurrences of a literal pattern (case-insensitive).
-fn find_all_literal_ci(haystack: &str, needle: &str) -> Vec<(usize, usize)> {
-    let lower_haystack = haystack.to_lowercase();
-    let lower_needle = needle.to_lowercase();
-    let mut results = Vec::new();
-    let mut start = 0;
-    while let Some(pos) = lower_haystack[start..].find(&lower_needle) {
-        let abs_pos = start + pos;
-        results.push((abs_pos, abs_pos + needle.len()));
-        start = abs_pos + needle.len();
-    }
-    results
-}
-
 /// Discover all YAML files in the workspace root (non-recursive for now).
 fn discover_yaml_files(root: &Path) -> Vec<PathBuf> {
     let Ok(entries) = fs::read_dir(root) else {
@@ -249,7 +193,7 @@ fn discover_yaml_files(root: &Path) -> Vec<PathBuf> {
         .filter_map(|e| e.ok())
         .filter(|e| {
             let path = e.path();
-            path.is_file()
+            e.file_type().is_ok_and(|kind| kind.is_file())
                 && path
                     .extension()
                     .is_some_and(|ext| ext == "yaml" || ext == "yml")
@@ -260,12 +204,12 @@ fn discover_yaml_files(root: &Path) -> Vec<PathBuf> {
     // Also scan common subdirectories
     for subdir in &["pipelines", "schemas", "templates", "compositions"] {
         let sub = root.join(subdir);
-        if sub.is_dir()
+        if sub.symlink_metadata().is_ok_and(|meta| meta.is_dir())
             && let Ok(entries) = fs::read_dir(&sub)
         {
             for entry in entries.filter_map(|e| e.ok()) {
                 let path = entry.path();
-                if path.is_file()
+                if entry.file_type().is_ok_and(|kind| kind.is_file())
                     && path
                         .extension()
                         .is_some_and(|ext| ext == "yaml" || ext == "yml")
@@ -338,11 +282,14 @@ pub fn structural_search(
             continue;
         };
 
-        let relative = file_path
+        // A lossy name could navigate to a different file containing U+FFFD.
+        let Some(relative) = file_path
             .strip_prefix(workspace_root)
-            .unwrap_or(&file_path)
-            .display()
-            .to_string();
+            .ok()
+            .and_then(Path::to_str)
+        else {
+            continue;
+        };
 
         // Parse as pipeline config for structural matching
         let Ok(config) = clinker_plan::config::parse_config(&content) else {
@@ -355,7 +302,7 @@ pub fn structural_search(
                 let name_lower = config.pipeline.name.to_lowercase();
                 if name_lower.contains(&tag.value.to_lowercase()) {
                     results.push(StructuralSearchMatch {
-                        pipeline_path: relative.clone(),
+                        pipeline_path: relative.to_owned(),
                         stage_name: config.pipeline.name.clone(),
                         stage_type: "pipeline".to_string(),
                         matched_detail: format!("name: {}", config.pipeline.name),
@@ -374,7 +321,7 @@ pub fn structural_search(
                     input.display_target()
                 );
                 results.push(StructuralSearchMatch {
-                    pipeline_path: relative.clone(),
+                    pipeline_path: relative.to_owned(),
                     stage_name: input.name.clone(),
                     stage_type: "input".to_string(),
                     matched_detail: detail,
@@ -397,7 +344,7 @@ pub fn structural_search(
                             .to_string()
                     });
                 results.push(StructuralSearchMatch {
-                    pipeline_path: relative.clone(),
+                    pipeline_path: relative.to_owned(),
                     stage_name: transform.name.to_string(),
                     stage_type: "transform".to_string(),
                     matched_detail: detail,
@@ -419,7 +366,7 @@ pub fn structural_search(
                     output.path
                 );
                 results.push(StructuralSearchMatch {
-                    pipeline_path: relative.clone(),
+                    pipeline_path: relative.to_owned(),
                     stage_name: output.name.clone(),
                     stage_type: "output".to_string(),
                     matched_detail: detail,
@@ -486,6 +433,20 @@ mod tests {
         assert_eq!(matches[0].line, 1);
         assert_eq!(matches[1].line, 2);
         assert_eq!(matches[2].line, 3);
+    }
+
+    #[test]
+    fn literal_search_preserves_original_byte_offsets_after_unicode_case_changes() {
+        let text = "İstanbul 🧪 K. K. İ";
+        for (query, expected) in [("k.", vec!["K.", "K."]), ("İ", vec!["İ", "İ"])] {
+            let matcher = build_matcher(query, &TextSearchOptions::default()).unwrap();
+            let matches = search_content(text, &matcher);
+            let actual: Vec<_> = matches
+                .iter()
+                .map(|m| &text[m.match_start..m.match_end])
+                .collect();
+            assert_eq!(actual, expected);
+        }
     }
 
     #[test]

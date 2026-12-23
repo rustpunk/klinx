@@ -14,6 +14,7 @@
 #     WORKSPACE  --workspace dir to open (default: ./examples/pipelines)
 #
 # Env overrides: KLINX_BIN, KLINX_XVFB_DISPLAY, KLINX_XVFB_SIZE, KLINX_WAIT.
+# KLINX_PARK_POINTER=1 uses xdotool to avoid hover previews on startup.
 # Prereqs: xvfb-run (xvfb), ImageMagick (import), mesa software GL (llvmpipe),
 # and a built binary (cargo build --package klinx).
 set -euo pipefail
@@ -40,6 +41,9 @@ xvfb-run -n "$DISP" -s "-screen 0 $SIZE" bash -c '
   export WAYLAND_DISPLAY= GDK_BACKEND=x11 \
          WEBKIT_DISABLE_COMPOSITING_MODE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1 \
          LIBGL_ALWAYS_SOFTWARE=1 NO_AT_BRIDGE=1
+  if [[ "${KLINX_PARK_POINTER:-0}" == 1 ]]; then
+    xdotool mousemove 0 0 || exit 1
+  fi
   "$BIN" --workspace "$WS" >/dev/null 2>&1 &
   app=$!
   sleep "$WAIT"

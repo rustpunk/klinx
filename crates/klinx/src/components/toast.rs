@@ -36,15 +36,15 @@ pub fn ToastOverlay() -> Element {
     let mut toast: Signal<Option<ToastState>> = use_context();
     let current = (toast)();
 
-    // Auto-dismiss timer: spawn a task whenever a toast appears
-    use_effect(move || {
-        let state = (toast)();
-        if let Some(ref t) = state {
-            let ms = t.dismiss_ms;
-            spawn(async move {
+    // Replacing or dismissing a notification cancels its previous timer.
+    // A completed Fetch must not hide a later Pull result or save conflict.
+    use_resource(move || {
+        let delay = toast.read().as_ref().map(|t| t.dismiss_ms);
+        async move {
+            if let Some(ms) = delay {
                 tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
                 toast.set(None);
-            });
+            }
         }
     });
 

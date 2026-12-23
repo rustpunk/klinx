@@ -2,7 +2,7 @@
 
 ## Purpose
 
-This crate is the Klinx Dioxus desktop IDE binary. It owns the app shell, workspace/session state, tabs, YAML parse/sync, pipeline view models, templates, search, debug models, components, CSS, and desktop launch config.
+This crate is the Klinx Dioxus desktop IDE binary. It owns the app shell, workspace/session state, tabs, YAML parse/sync, pipeline view models, the template gallery (bundled YAML lives in klinx-core), search, debug models, components, CSS, and desktop launch config.
 
 ## Responsibilities
 
@@ -16,7 +16,7 @@ This crate is the Klinx Dioxus desktop IDE binary. It owns the app shell, worksp
 
 - `app::AppShell`
 - `state::{AppState, TabManagerState, NavigationContext, PipelineLayoutMode}`
-- `workspace::{load_workspace, restore_session, save_full_session}`
+- `workspace::{load_workspace, restore_session, SessionWriter}`
 - `sync::{try_parse_yaml, parse_composition}`
 - `pipeline_view::{derive_pipeline_view, derive_composition_view, derive_partial_pipeline_view}`
 - `yaml_patch::patch_yaml_preserving_nodes`
@@ -26,9 +26,13 @@ This crate is the Klinx Dioxus desktop IDE binary. It owns the app shell, worksp
 - `main.rs`: desktop configuration, CLI workspace argument, CSS injection.
 - `app.rs`: root signals, contexts, layout dispatch, parse debounce.
 - `state.rs`, `tab.rs`, `workspace.rs`: state and persistence models.
-- `sync.rs`, `pipeline_view.rs`, `yaml_patch.rs`, `cxl_bridge.rs`, `autodoc.rs`: pipeline semantics.
-- CXL validation: `cxl_bridge.rs` (parser-only `validate_expr`) and `pipeline_view/field_lineage.rs` both call `cxl::parser::Parser::parse`; `components/inspector/model.rs` surfaces syntax errors as node diagnostics + CXL-section error rows.
+- `sync.rs` and `pipeline_view/mod.rs` adapt native recovery to `klinx-core`. See `klinx-core/src/yaml_patch.rs`, `cxl_bridge.rs`, `autodoc.rs`: pipeline semantics.
+- CXL validation: `cxl_bridge.rs` (parser-only `validate_expr`) and `klinx-core/src/pipeline_view/field_lineage.rs` both call `cxl::parser::Parser::parse`; `components/inspector/model.rs` surfaces syntax errors as node diagnostics + CXL-section error rows.
 - `components/**`: Dioxus rendering layer.
+- `local_backend.rs` owns the desktop workspace API. Keep native plan resolution and diagnostics in `local_backend/native_plan.rs`. Route panel searches through `WorkspaceBackend::search`.
+- Keep dialog selection in `LocalBackend` and path-aware Clinker catalog and schema operations in `local_backend/catalogs.rs`. The desktop session owns channel selection.
+- `compare_json.rs` validates local comparison inputs. Keep historical reads behind `WorkspaceBackend::git` and scratch compilation in `local_backend/snapshots.rs`.
+- Use `SettingsRoot` for the trusted desktop tracker directory. Session restoration must never create missing workspace directories.
 - `hooks/**`: side effects for sync, git, schema, channels, and session save.
 
 ## Dependency Rules
@@ -55,9 +59,9 @@ Use root workspace dependencies and current Clinker pins from `Cargo.toml`. Do n
 ## Local Commands
 
 - `cargo test -p klinx <filter>`
-- `cargo test -p klinx pipeline_view`
+- `cargo test -p klinx-core pipeline_view`
 - `cargo test -p klinx sync`
-- `cargo test -p klinx yaml_patch`
+- `cargo test -p klinx-core yaml_patch`
 - `cargo test -p klinx template`
 - `dx serve --package klinx --platform desktop`
 
@@ -71,4 +75,4 @@ Ask before changing Clinker/Dioxus pins, YAML preservation semantics, workspace 
 
 ## Evidence
 
-`main.rs`, `app.rs`, `state.rs`, `workspace.rs`, `sync.rs`, `pipeline_view.rs`, `yaml_patch.rs`, `docs/perf.md`, `.github/workflows/ci.yml`, and `docs/ai`.
+`main.rs`, `app.rs`, `state.rs`, `workspace.rs`, `sync.rs` and `pipeline_view/mod.rs` adapt native recovery to `klinx-core`. See `klinx-core/src/yaml_patch.rs`, `docs/perf.md`, `.github/workflows/ci.yml`, and `docs/ai`.

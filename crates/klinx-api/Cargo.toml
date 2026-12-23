@@ -1,0 +1,12 @@
+[package]
+name = "klinx-api"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Workspace operations and document provenance for Klinx clients"
+
+[dependencies]
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

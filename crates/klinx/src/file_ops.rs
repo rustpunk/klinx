@@ -1,64 +1,69 @@
-/// File I/O operations: open/save dialogs, read/write pipeline YAML.
-///
-/// Uses `rfd` for native file pickers and `blake3` for content hashing
-/// (dirty-state detection). All file operations are synchronous on the
-/// calling thread — Dioxus desktop runs on a single UI thread so async
-/// file dialogs block the event loop, which is acceptable for brief
-/// picker interactions.
-use std::fs;
-use std::path::{Path, PathBuf};
+//! Desktop synchronous workspace reads and saves.
+//! Tabs keep the original content hash for dirty checks and write conflicts.
+
+use std::path::Path;
+
+use klinx_api::{
+    ContentHash, DocumentId, WorkspaceBackend, WorkspaceError, WriteCondition, WriteRequest,
+};
+
+use crate::{local_backend::LocalBackend, workspace};
 
 /// Compute a blake3 hash of YAML content for dirty-state comparison.
 pub fn compute_hash(yaml: &str) -> [u8; 32] {
     *blake3::hash(yaml.as_bytes()).as_bytes()
 }
 
-/// Show a native "Open File" dialog filtered to YAML files.
-///
-/// Returns `None` if the user cancels.
-pub fn open_file_dialog(starting_dir: Option<&Path>) -> Option<PathBuf> {
-    let mut dialog = rfd::FileDialog::new()
-        .add_filter("Pipeline YAML", &["yaml", "yml"])
-        .set_title("Open Pipeline");
-
-    if let Some(dir) = starting_dir {
-        dialog = dialog.set_directory(dir);
-    }
-
-    dialog.pick_file()
+// Standalone files selected through the native dialog use their enclosing
+// directory as a workspace until the user creates a manifest.
+fn open_document(path: &Path) -> Result<(LocalBackend, DocumentId), WorkspaceError> {
+    let path = std::path::absolute(path).map_err(|_| WorkspaceError::InvalidPath)?;
+    let parent = path.parent().ok_or(WorkspaceError::InvalidPath)?;
+    let root = workspace::detect_workspace(parent);
+    let backend = LocalBackend::open(root.as_deref().unwrap_or(parent))?;
+    let document = backend.document_id(&path)?;
+    Ok((backend, document))
 }
 
-/// Show a native "Save As" dialog filtered to YAML files.
-///
-/// Returns `None` if the user cancels.
-pub fn save_file_dialog(suggested_name: &str, starting_dir: Option<&Path>) -> Option<PathBuf> {
-    let mut dialog = rfd::FileDialog::new()
-        .add_filter("Pipeline YAML", &["yaml", "yml"])
-        .set_title("Save Pipeline As")
-        .set_file_name(suggested_name);
-
-    if let Some(dir) = starting_dir {
-        dialog = dialog.set_directory(dir);
-    }
-
-    dialog.save_file()
-}
-
-/// Read a pipeline YAML file from disk.
-///
-/// Returns the file contents as a UTF-8 string, or an error message.
+/// Read an exact UTF-8 snapshot from the desktop workspace.
 pub fn read_pipeline_file(path: &Path) -> Result<String, String> {
-    fs::read_to_string(path).map_err(|e| format!("Failed to read {}: {e}", path.display()))
+    open_document(path)
+        .and_then(|(backend, document)| backend.read(&document))
+        .map(|snapshot| snapshot.text)
+        .map_err(|e| format!("Failed to read {}: {e}", path.display()))
 }
 
-/// Write pipeline YAML to disk.
-///
-/// Performs a simple synchronous write (non-atomic; future versions will add atomic write support).
-pub fn write_pipeline_file(path: &Path, content: &str) -> Result<(), String> {
-    // Ensure parent directory exists
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("Failed to create directory {}: {e}", parent.display()))?;
-    }
-    fs::write(path, content).map_err(|e| format!("Failed to write {}: {e}", path.display()))
+/// Save against the tab's last known contents. A different destination has
+/// already been confirmed in the Save As dialog and needs its own validator.
+pub fn write_pipeline_file(
+    path: &Path,
+    content: &str,
+    saved: Option<[u8; 32]>,
+) -> Result<(), String> {
+    open_document(path)
+        .and_then(|(backend, document)| {
+            let expected = match saved {
+                Some(hash) => WriteCondition::Match(ContentHash(
+                    blake3::Hash::from(hash).to_hex().to_string(),
+                )),
+                None => match backend.read(&document) {
+                    Ok(snapshot) => WriteCondition::Match(snapshot.hash),
+                    Err(WorkspaceError::NotFound) => WriteCondition::Create,
+                    Err(error) => return Err(error),
+                },
+            };
+            backend.write(&WriteRequest {
+                document,
+                text: content.to_owned(),
+                expected,
+            })
+        })
+        .map(|_| ())
+        .map_err(|error| match error {
+            WorkspaceError::Conflict { .. } => format!(
+                "{} changed on disk. Use Save As to keep your edits in another file.",
+                path.display()
+            ),
+            _ => format!("Failed to write {}: {error}", path.display()),
+        })
 }

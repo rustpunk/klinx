@@ -45,8 +45,7 @@ pub(crate) fn YamlLine(tokens: Vec<Token>, selected: bool) -> Element {
 /// The scrollable editor pane: a virtualized syntax-highlight overlay stacked
 /// under the transparent textarea.
 ///
-/// Owns its own scroll/viewport state, so scrolling re-renders only this pane,
-/// not the surrounding gutters. Only the visible line window (plus overscan) is
+/// Shares scroll position with the two gutter wrappers. Only the visible line window (plus overscan) is
 /// rendered; top/bottom spacer divs reproduce the height of the off-screen lines
 /// exactly (`LINE_HEIGHT` each), so the editor's scroll height is unchanged and
 /// the overlay stays pixel-aligned with the full-height textarea above it.
@@ -57,9 +56,10 @@ pub(crate) fn EditorPane(
     /// Inclusive 1-based YAML line range of the selected stage, if any.
     selected_range: Option<(usize, usize)>,
     editable: bool,
+    mut scroll_top: Signal<u32>,
 ) -> Element {
     let state = use_app_state();
-    let mut scroll_top = use_signal(|| 0u32);
+
     // Editor client height, corrected by `onresize`. Generous default so the
     // first paint (before the resize observer fires) still covers a tall pane.
     let mut viewport_h = use_signal(|| 1200u32);

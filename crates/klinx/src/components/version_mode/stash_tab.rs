@@ -1,150 +1,109 @@
-//! Stash tab — saved stash entries with apply/pop/drop actions.
+//! Saved stashes for the selected checkout.
 
-use dioxus::prelude::*;
-
-use klinx_git::GitOps;
-
-use crate::components::toast::{ToastState, toast_error, toast_success};
+use super::{branch_bar::Checkout, command};
+use crate::components::toast::ToastState;
+use crate::local_backend::branches::GitActivity;
 use crate::state::TabManagerState;
+use dioxus::prelude::*;
+use klinx_api::{Stash, StashAction};
 
-/// A parsed stash entry.
-#[derive(Clone, Debug, PartialEq)]
-struct StashEntry {
-    index: usize,
-    message: String,
-}
-
-/// Stash tab component.
+/// List the current stashes and confirm destructive removal.
 #[component]
-pub fn StashTab() -> Element {
-    let mut tab_mgr = use_context::<TabManagerState>();
-    let mut stashes = use_signal(Vec::<StashEntry>::new);
-    let mut loaded = use_signal(|| false);
-
-    // Load stashes on first render
-    if !(loaded)() {
-        let ws = (tab_mgr.workspace)();
-        if let Some(ws) = ws
-            && let Ok(entries) = load_stashes(&ws.root)
-        {
-            stashes.set(entries);
+pub fn StashTab(#[props(!optional)] source: Option<Checkout>) -> Element {
+    let tabs = use_context::<TabManagerState>();
+    let toast: Signal<Option<ToastState>> = use_context();
+    let mut confirming = use_signal(|| None::<(Checkout, Stash)>);
+    let result = command::use_read(&source, &Some(()), |source, root, ()| source.stashes(root));
+    let checkout = source.clone();
+    let run = use_callback(move |(entry, action): (Stash, StashAction)| {
+        let Some(Ok((root, source))) = checkout.clone() else {
+            return;
+        };
+        confirming.set(None);
+        command::run(
+            tabs,
+            toast,
+            root,
+            GitActivity::Stash(action),
+            move |selected| source.stash(selected, entry, action),
+        );
+    });
+    let confirmation = confirming();
+    let entries = match result {
+        None => {
+            return rsx! {
+                div { class: "klinx-stash-tab__empty", "Loading stashes…" }
+            };
         }
-        loaded.set(true);
-    }
-
-    let stash_list = (stashes)();
-
+        Some(Err(error)) => {
+            return rsx! {
+                div { class: "klinx-stash-tab__empty",
+                    "{error}"
+                    button {
+                        class: "klinx-branch-bar__btn",
+                        onclick: move |_| tabs.refresh_git.call(()),
+                        "Refresh status"
+                    }
+                }
+            };
+        }
+        Some(Ok(entries)) => entries,
+    };
     rsx! {
         div { class: "klinx-stash-tab",
-            if stash_list.is_empty() {
-                div { class: "klinx-stash-tab__empty",
-                    "No stashes saved."
-                    br {}
-                    "Use Ctrl+Shift+P → git: stash to save working changes."
-                }
+            if entries.is_empty() {
+                div { class: "klinx-stash-tab__empty", "No stashes saved." }
             }
-
-            for entry in stash_list {
+            for entry in entries {
                 {
                     let idx = entry.index;
                     let msg = entry.message.clone();
-
+                    let short = entry.id.chars().take(8).collect::<String>();
+                    let apply = entry.clone();
+                    let pop = entry.clone();
+                    let drop_entry = entry.clone();
+                    let selection = source.clone().map(|s| (s, entry));
+                    let confirm = selection.is_some() && confirmation == selection;
                     rsx! {
                         div { class: "klinx-stash-card",
                             div { class: "klinx-stash-card__header",
-                                span { class: "klinx-stash-card__title", "stash@{{{idx}}}" }
+                                span { class: "klinx-stash-card__title", "stash@{{{idx}}} · {short}" }
                                 span { class: "klinx-stash-card__msg", "{msg}" }
                             }
-
                             div { class: "klinx-stash-card__actions",
-                                button {
-                                    class: "klinx-stash-card__btn klinx-stash-card__btn--apply",
-                                    onclick: move |_| {
-                                        run_stash_action(&mut tab_mgr, &mut stashes, idx, "apply");
-                                    },
-                                    "Apply"
-                                }
-                                button {
-                                    class: "klinx-stash-card__btn klinx-stash-card__btn--pop",
-                                    onclick: move |_| {
-                                        run_stash_action(&mut tab_mgr, &mut stashes, idx, "pop");
-                                    },
-                                    "Pop"
-                                }
-                                button {
-                                    class: "klinx-stash-card__btn klinx-stash-card__btn--drop",
-                                    onclick: move |_| {
-                                        run_stash_action(&mut tab_mgr, &mut stashes, idx, "drop");
-                                    },
-                                    "Drop"
+                                if confirm {
+                                    button {
+                                        class: "klinx-stash-card__btn klinx-stash-card__btn--drop",
+                                        onclick: move |_| run.call((drop_entry.clone(), StashAction::Drop)),
+                                        "Confirm drop"
+                                    }
+                                    button {
+                                        class: "klinx-stash-card__btn",
+                                        onclick: move |_| confirming.set(None),
+                                        "Cancel"
+                                    }
+                                } else {
+                                    button {
+                                        class: "klinx-stash-card__btn klinx-stash-card__btn--apply",
+                                        onclick: move |_| run.call((apply.clone(), StashAction::Apply)),
+                                        "Apply"
+                                    }
+                                    button {
+                                        class: "klinx-stash-card__btn klinx-stash-card__btn--pop",
+                                        onclick: move |_| run.call((pop.clone(), StashAction::Pop)),
+                                        "Pop"
+                                    }
+                                    button {
+                                        class: "klinx-stash-card__btn klinx-stash-card__btn--drop",
+                                        onclick: move |_| confirming.set(selection.clone()),
+                                        "Drop"
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
-        }
-    }
-}
-
-/// Load stash entries via git CLI.
-fn load_stashes(repo_path: &std::path::Path) -> Result<Vec<StashEntry>, klinx_git::GitError> {
-    let output = std::process::Command::new("git")
-        .args(["stash", "list"])
-        .current_dir(repo_path)
-        .output()
-        .map_err(|e| klinx_git::GitError::Cli(e.to_string()))?;
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let entries = stdout
-        .lines()
-        .enumerate()
-        .map(|(i, line)| {
-            let message = line.split(": ").skip(1).collect::<Vec<_>>().join(": ");
-            StashEntry { index: i, message }
-        })
-        .collect();
-
-    Ok(entries)
-}
-
-/// Run a stash action and refresh.
-fn run_stash_action(
-    tab_mgr: &mut TabManagerState,
-    stashes: &mut Signal<Vec<StashEntry>>,
-    index: usize,
-    action: &str,
-) {
-    let ws = (tab_mgr.workspace)();
-    let Some(ws) = ws else { return };
-
-    let stash_ref = format!("stash@{{{index}}}");
-    let result = std::process::Command::new("git")
-        .args(["stash", action, &stash_ref])
-        .current_dir(&ws.root)
-        .output();
-
-    let mut toast: Signal<Option<ToastState>> = use_context();
-    match result {
-        Ok(output) if output.status.success() => {
-            toast_success(&mut toast, format!("Stash {action} succeeded"));
-            // Refresh stash list
-            if let Ok(entries) = load_stashes(&ws.root) {
-                stashes.set(entries);
-            }
-            // Refresh git state
-            if let Ok(ops) = klinx_git::GitCliOps::discover(&ws.root)
-                && let Ok(status) = ops.status()
-            {
-                tab_mgr.git_state.set(Some(status));
-            }
-        }
-        Ok(output) => {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            toast_error(&mut toast, format!("stash {action} failed: {stderr}"));
-        }
-        Err(e) => {
-            toast_error(&mut toast, format!("stash {action} failed: {e}"));
         }
     }
 }

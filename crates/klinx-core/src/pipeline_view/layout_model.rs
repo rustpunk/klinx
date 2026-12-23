@@ -1853,6 +1853,7 @@ mod tests {
             field_edge_paths: Vec::new(),
             role_edges: Vec::new(),
             role_edge_paths: Vec::new(),
+            ..Default::default()
         };
         let graph = LayoutGraph::from_pipeline_view(&view);
 
@@ -1897,6 +1898,7 @@ mod tests {
             field_edge_paths: Vec::new(),
             role_edges: Vec::new(),
             role_edge_paths: Vec::new(),
+            ..Default::default()
         };
         let graph = LayoutGraph::from_pipeline_view(&view);
         let x = |id: &str| {
@@ -1931,6 +1933,7 @@ mod tests {
             field_edge_paths: Vec::new(),
             role_edges: Vec::new(),
             role_edge_paths: Vec::new(),
+            ..Default::default()
         };
         let graph = LayoutGraph::from_pipeline_view(&view);
 
@@ -1988,6 +1991,7 @@ mod tests {
             field_edge_paths: Vec::new(),
             role_edges: Vec::new(),
             role_edge_paths: Vec::new(),
+            ..Default::default()
         };
 
         let graph = LayoutGraph::from_pipeline_view(&view);
@@ -2005,6 +2009,7 @@ mod tests {
             field_edge_paths: Vec::new(),
             role_edges: Vec::new(),
             role_edge_paths: Vec::new(),
+            ..Default::default()
         };
         let graph = LayoutGraph::from_pipeline_view(&view);
 
@@ -2116,6 +2121,7 @@ nodes:
             field_edge_paths: Vec::new(),
             role_edges: Vec::new(),
             role_edge_paths: Vec::new(),
+            ..Default::default()
         };
         let graph = LayoutGraph::from_pipeline_view(&view);
 
@@ -2161,6 +2167,7 @@ nodes:
             field_edge_paths: Vec::new(),
             role_edges: Vec::new(),
             role_edge_paths: Vec::new(),
+            ..Default::default()
         };
         let graph = LayoutGraph::from_pipeline_view(&view);
 
@@ -2247,6 +2254,7 @@ nodes:
             field_edge_paths: Vec::new(),
             role_edges: Vec::new(),
             role_edge_paths: Vec::new(),
+            ..Default::default()
         };
 
         let graph = LayoutGraph::from_pipeline_view(&view);
@@ -2314,6 +2322,7 @@ nodes:
             field_edge_paths: Vec::new(),
             role_edges: Vec::new(),
             role_edge_paths: Vec::new(),
+            ..Default::default()
         };
 
         let graph = LayoutGraph::from_pipeline_view(&view);
@@ -2402,6 +2411,7 @@ nodes:
             field_edge_paths: Vec::new(),
             role_edges: Vec::new(),
             role_edge_paths: Vec::new(),
+            ..Default::default()
         };
 
         let graph = LayoutGraph::from_pipeline_view(&view);
@@ -2450,6 +2460,7 @@ nodes:
             field_edge_paths: Vec::new(),
             role_edges: Vec::new(),
             role_edge_paths: Vec::new(),
+            ..Default::default()
         };
 
         let graph = LayoutGraph::from_pipeline_view(&view);
@@ -2478,6 +2489,7 @@ nodes:
             field_edge_paths: Vec::new(),
             role_edges: Vec::new(),
             role_edge_paths: Vec::new(),
+            ..Default::default()
         };
 
         let result = apply_canvas_layout(view.clone(), CanvasLayoutEngine::CurrentBarycenter);
@@ -2498,6 +2510,7 @@ nodes:
             field_edge_paths: Vec::new(),
             role_edges: Vec::new(),
             role_edge_paths: Vec::new(),
+            ..Default::default()
         };
         let current_positions = view
             .stages
@@ -2602,6 +2615,7 @@ nodes:
             field_edge_paths: Vec::new(),
             role_edges: Vec::new(),
             role_edge_paths: Vec::new(),
+            ..Default::default()
         };
 
         let result = apply_canvas_layout(view, CanvasLayoutEngine::PortAwareSugiyama);
@@ -2657,6 +2671,7 @@ nodes:
             field_edge_paths: Vec::new(),
             role_edges: Vec::new(),
             role_edge_paths: Vec::new(),
+            ..Default::default()
         };
 
         let result = apply_canvas_layout(view, CanvasLayoutEngine::PortAwareSugiyama);
@@ -2711,6 +2726,7 @@ nodes:
                 kind: FieldEdgeKind::Derive,
             }],
             role_edge_paths: Vec::new(),
+            ..Default::default()
         };
 
         let graph = LayoutGraph::from_pipeline_view(&view);
@@ -2792,6 +2808,7 @@ nodes:
             field_edge_paths: Vec::new(),
             role_edges: Vec::new(),
             role_edge_paths: Vec::new(),
+            ..Default::default()
         };
 
         let result = apply_canvas_layout(view.clone(), CanvasLayoutEngine::PortAwareSugiyama);
@@ -2827,6 +2844,7 @@ nodes:
             field_edge_paths: Vec::new(),
             role_edges: Vec::new(),
             role_edge_paths: Vec::new(),
+            ..Default::default()
         };
 
         let result = apply_canvas_layout(view.clone(), CanvasLayoutEngine::PortAwareSugiyama);

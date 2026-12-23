@@ -1,67 +1,86 @@
-//! Git repository state: discover the repo + compute status on workspace
-//! change, and run a filesystem watcher that flags git-relevant changes.
-//!
-//! Owns two side effects, behavior-identical to their former inline form in
-//! `AppShell`:
-//! - a `use_effect` that re-discovers the git repo and refreshes `git_state`
-//!   whenever the workspace changes, and
-//! - a `use_effect` that starts a debounced filesystem watcher on the
-//!   workspace root and spawns a background thread to observe its events.
+//! Keep one desktop repository status subscription per selected workspace.
 
+use std::time::Duration;
+
+use crate::{local_backend::LocalBackend, workspace::Workspace};
 use dioxus::prelude::*;
-use klinx_git::GitOps;
+use klinx_api::{EventRequest, FileChange, WorkspaceBackend};
 
-use crate::workspace::Workspace;
+fn affects_status(change: &FileChange) -> bool {
+    match change {
+        FileChange::Rescan => true,
+        FileChange::Changed { path } | FileChange::Removed { path } => {
+            let relative = path.as_str();
+            let temporary = relative
+                .strip_prefix(".klinx-")
+                .and_then(|name| name.strip_suffix(".tmp"))
+                .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok());
+            relative != ".kiln-state.json" && !temporary
+        }
+    }
+}
 
-/// Wire up git-status discovery and the filesystem watcher for `AppShell`.
-///
-/// Reads `workspace` reactively; writes the discovered repo status into
-/// `git_state` (consumed by the render body and status bar). Both signals are
-/// passed by value (`Signal<T>` is `Copy`).
+/// Only the UI task publishes results. The resource cancels the old task on
+/// workspace changes, including while its blocking worker is reading Git.
 pub fn use_git_state(
     workspace: Signal<Option<Workspace>>,
     mut git_state: Signal<Option<klinx_git::RepoStatus>>,
-) {
-    // ── Git: detect repo and compute status on workspace change ──────────
+    git_pending: Signal<Option<crate::local_backend::branches::GitActivity>>,
+) -> Callback<()> {
     use_effect(move || {
-        let ws = (workspace)();
-        if let Some(ref ws) = ws {
-            match klinx_git::GitCliOps::discover(&ws.root) {
-                Ok(ops) => {
-                    if let Ok(status) = ops.status() {
-                        git_state.set(Some(status));
-                    }
-                }
-                Err(_) => git_state.set(None),
+        let _ = workspace.read();
+        git_state.set(None);
+    });
+    let mut monitor = use_resource(move || {
+        // Restart from a fresh snapshot after a checkout, even if it produced
+        // no filesystem notifications or the command failed.
+        let pending = git_pending();
+        let selected = workspace.read().as_ref().map(|ws| ws.root.clone());
+        async move {
+            if pending.is_some() {
+                return;
             }
-        } else {
-            git_state.set(None);
+            let Some(root) = selected else { return };
+            let current = || workspace.peek().as_ref().is_some_and(|ws| ws.root == root);
+            let path = root.clone();
+            let Ok(Ok(mut backend)) =
+                tokio::task::spawn_blocking(move || LocalBackend::open_monitor(&path)).await
+            else {
+                return;
+            };
+            let mut after = None;
+            loop {
+                let Ok((next, cursor, update)) = tokio::task::spawn_blocking(move || {
+                    let initial = after.is_none();
+                    let batch = backend.events(&EventRequest {
+                        workspace: backend.workspace_id().clone(),
+                        after,
+                    });
+                    // Discovery still works on volumes without filesystem notifications.
+                    let refresh = initial
+                        || batch
+                            .as_ref()
+                            .is_ok_and(|b| b.changes.iter().any(affects_status));
+                    let status = refresh.then(|| backend.desktop_status());
+                    (backend, batch.ok().map(|b| b.cursor), status)
+                })
+                .await
+                else {
+                    return;
+                };
+                if git_pending.peek().is_some() || !current() {
+                    return;
+                }
+                if let Some(status) = update {
+                    git_state.set(status);
+                }
+                let Some(cursor) = cursor else { return };
+                backend = next;
+                after = Some(cursor);
+                backend.notified().await;
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
         }
     });
-
-    // ── Filesystem watcher: auto-refresh git status + schema index ─────
-    // Spawns a background watcher on the workspace root. Debounced 500ms.
-    use_effect(move || {
-        let ws = (workspace)();
-        let Some(ref ws) = ws else { return };
-
-        let root = ws.root.clone();
-        let Some((_watcher, rx)) = crate::fs_watcher::start_watcher(&root) else {
-            return;
-        };
-
-        // Spawn a polling loop that checks for debounced changes
-        // and refreshes git/schema state.
-        std::thread::spawn(move || {
-            while let Ok(paths) = rx.recv() {
-                if crate::fs_watcher::has_git_relevant_changes(&paths) {
-                    // Refresh git status — we can't write to signals from a
-                    // non-Dioxus thread directly. The git state is read-refreshed
-                    // on next render cycle via the workspace effect above.
-                    // For now, this ensures the watcher is running — the actual
-                    // refresh is triggered by re-reading workspace signal.
-                }
-            }
-        });
-    });
+    use_callback(move |_| monitor.restart())
 }

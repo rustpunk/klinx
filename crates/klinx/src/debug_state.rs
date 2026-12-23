@@ -346,7 +346,7 @@ mod tests {
 
     #[test]
     fn test_cell_value_from_record_value_date_to_str() {
-        let date = chrono::NaiveDate::from_ymd_opt(2026, 3, 31).unwrap();
+        let date = "2026-03-31".parse().unwrap();
         let cv = CellValue::from(Value::Date(date));
         assert!(matches!(cv, CellValue::Str(_)));
         assert_eq!(cv.to_string(), "2026-03-31");
