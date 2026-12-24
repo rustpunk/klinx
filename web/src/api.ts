@@ -66,19 +66,27 @@ export type Counted = {
   traced: boolean;
   /** Everything this stage does could be counted. */
   seen: boolean;
+  /** False when the conditions asked for cannot be answered at this stage. */
+  followed?: boolean;
 };
 
-export type Totals = { stages: Counted[]; failure: string | null };
+export type Totals = {
+  stages: Counted[];
+  failure: string | null;
+  /** The pipeline names a file for the records it rejects. */
+  errors_file: boolean;
+};
+export type Stop = { stage: string; origin: string; row: number; reason: string; field: string; value: string };
 export type Used = { stage: string; kind: "yours" | "assigned"; name?: string };
 export type Trial = Totals & { trial: string; inputs: Used[] };
 export type Refused = {
-  refused: "external" | "limit" | "too_large" | { invalid: string } | { missing_input: string };
+  refused: "external" | "limit" | "too_large" | { invalid: string } | { missing_input: string } | { together: { first: Stop; rejected: number } };
 };
 
 export type Test =
   | { outcome: string }
   | { record: number }
-  | { field: { name: string; op: "is" | "contains" | "above" | "below" | "empty"; value: string } };
+  | { field: { name: string; op: "is" | "same" | "contains" | "above" | "below" | "empty"; value: string } };
 export type Clause = { stage: string } & Test;
 
 export type Row = { id: number; outcome: string; cells: Cell[]; value?: [string, string] };

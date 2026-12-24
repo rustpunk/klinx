@@ -127,7 +127,7 @@ export function Steps({
         const on = s.name === selected;
         const c = counted.get(s.name);
         const mark = marks.get(s.name);
-        const reached = !c || c.outcomes.some((o) => o.shown > 0);
+        const reached = !c || c.outcomes.some((o) => o.shown > 0) || c.followed === false;
         const empty = failed && c && !c.outcomes.some((o) => o.total);
         return (
           <li key={s.name} data-on={on || undefined}>
@@ -147,15 +147,18 @@ export function Steps({
                   {!compact && <small>{does(s)}</small>}
                 </button>
                 {!compact &&
-                  (c && !empty ? (
+                  (c && filtered && c.followed === false ? (
+                    <div className="outcomes quiet">Records cannot be followed here from these conditions.</div>
+                  ) : c && !empty ? (
                     <Outcomes stage={c} most={most} filtered={filtered} onPick={(k, alone) => onOutcome(s, k, alone)} />
                   ) : (
                     <div className="outcomes quiet">{empty ? "The run failed before this was finished." : ""}</div>
                   ))}
                 <span className={`out ${compact && c?.outcomes.some((o) => isProblem(o) && o.shown) ? "bad" : ""}`}>
-                  {!c || empty ? "" : `${count(c.out)} out`}
+                  {!c || empty || (filtered && c.followed === false) ? "" : `${count(c.out)} out`}
                 </span>
               </div>
+              {c && !c.seen && !empty && !compact && <p className="hint">Some records could not be counted here.</p>}
               {mark?.problem && <p className="stage-problem">{mark.problem}</p>}
               {on && !compact && children}
             </div>

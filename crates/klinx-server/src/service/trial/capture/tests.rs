@@ -350,3 +350,287 @@ fn numbers_keep_every_digit() {
         json!({"n": "9007199254740993"})
     );
 }
+
+fn field(stage: &str, name: &str, op: &str, value: &str) -> [Clause; 1] {
+    [clause(
+        json!({"stage": stage, "field": {"name": name, "op": op, "value": value}}),
+    )]
+}
+
+fn shown(capture: &Capture, stage: &str, only: &[Clause]) -> u64 {
+    capture.rows(stage, only, None, 0, 1).unwrap()["total"]
+        .as_u64()
+        .unwrap()
+}
+
+fn listed(text: &str) -> String {
+    text.replace(
+        "{ strategy: continue }",
+        "{ strategy: continue, dlq: { path: ./errors.csv } }",
+    )
+}
+
+/// Records with a field each fill as many columns as there are records. The
+/// limit is small here because other tests measure this process's memory.
+#[test]
+fn records_that_share_no_fields_cannot_use_up_memory() {
+    let attempt = |field: &dyn Fn(usize) -> String| {
+        let rows: String = (0..3000)
+            .map(|i| format!("{{\"{}\":1,\"{ROW}\":{i},\"{ORIGIN}\":\"a\"}}\n", field(i)))
+            .collect();
+        let report = Report {
+            stages: vec![],
+            tables: vec![rows.len() as u64],
+            stops: vec![],
+            errors_file: false,
+            failure: None,
+        };
+        Capture::within(4 << 20, report, rows.as_bytes()).err()
+    };
+    assert_eq!(attempt(&|i| format!("k{i}")), Some(Problem::TooLarge));
+    assert_eq!(attempt(&|_| "same".into()), None);
+}
+
+#[test]
+fn a_kept_run_never_exceeds_the_limit_for_one() {
+    let capture = readings(80);
+    assert!(capture.size() <= MOST);
+    const { assert!(MOST < super::super::TOTAL_BYTES) };
+}
+
+/// Shipments where one failure rejects every record of the same parcel.
+#[test]
+fn records_rejected_together_are_reported_and_not_miscounted() {
+    let text = listed(&pipeline(&format!(
+        "{}{}{}",
+        source("scans", &[("parcel", "string"), ("at", "string")]).replace(
+            "      schema:",
+            "      correlation_key: parcel\n      schema:"
+        ),
+        "  - type: transform\n    name: dated\n    input: scans\n    config:\n      cxl: |\n        emit day = at.to_date(\"%Y-%m-%d\")\n",
+        sink("out", "dated"),
+    )));
+    let bad = attempt(
+        &text,
+        &[("scans", "parcel,at\nA,2026-01-01\nA,later\nB,2026-01-02\n")],
+    );
+    let Err(Refusal::Together { first, rejected }) = bad else {
+        panic!("the records of parcel A are withheld from every output");
+    };
+    assert_eq!((first.stage.as_str(), first.row), ("dated", 2));
+    assert_eq!((first.value.as_str(), rejected), ("later", 2));
+
+    let good = "parcel,at\nA,2026-01-01\nA,2026-01-03\nB,2026-01-02\n";
+    let all = run(&text, &[("scans", good)]).summary(&[]).unwrap();
+    is(&all, "scans", &[("read", 3)]);
+    is(&all, "dated", &[("passed", 3)]);
+
+    // Attached outputs also count towards this limit. They must not cause it.
+    let tight = text.replace(
+        "strategy: continue,",
+        "strategy: continue, max_group_buffer: 2,",
+    );
+    let all = run(&tight, &[("scans", good)]).summary(&[]).unwrap();
+    is(&all, "out", &[("written", 3)]);
+}
+
+#[test]
+fn an_error_limit_is_judged_on_the_draft_as_written() {
+    let draft = |rate: &str| {
+        pipeline(&format!(
+            "{}{}{}{}",
+            source("loans", &[("isbn", "string"), ("card", "string")]),
+            source("members", &[("card", "string"), ("since", "string")]),
+            "  - type: combine\n    name: joined\n    input: { loans: loans, members: members }\n    config:\n      where: 'loans.card == members.card'\n      match: first\n      on_miss: null_fields\n      cxl: |\n        emit isbn = loans.isbn\n        emit since = members.since.to_date(\"%Y-%m-%d\")\n      propagate_ck: driver\n",
+            sink("report", "joined"),
+        ))
+        .replace(
+            "{ strategy: continue }",
+            &format!("{{ strategy: continue, dlq: {{ path: ./e.csv, max_rate: {rate}, min_records: 1 }} }}"),
+        )
+    };
+    let data = [
+        ("loans", "isbn,card\n1,7\n2,7\n3,7\n4,8\n"),
+        ("members", "card,since\n7,2020-01-01\n8,long ago\n"),
+    ];
+    // One loan fails, and the engine rejects both records it was made from:
+    // two of six. Its hidden double must not make that four.
+    let kept = attempt(&draft("0.4"), &data).unwrap();
+    assert_eq!(kept.failure, None);
+    let joined = counts(&kept.summary(&[]).unwrap(), "joined");
+    assert_eq!(joined[0], ("matched".into(), 3));
+    assert!(joined[1].0.starts_with("stopped"), "{joined:?}");
+    assert_eq!(joined[1].1, 1);
+    let failed = attempt(&draft("0.1"), &data).unwrap();
+    assert!(failed.failure.is_some_and(|f| f.contains("0.1")));
+}
+
+#[test]
+fn a_record_its_source_cannot_read_is_shown() {
+    let text = pipeline(
+        &[
+            source("a", &[("id", "string"), ("n", "int")]),
+            sink("b", "a"),
+        ]
+        .concat(),
+    );
+    let data = [("a", "id,n\nx,1\ny,bad\nz,3\n")];
+    let capture = run(&listed(&text), &data);
+    let all = capture.summary(&[]).unwrap();
+    let read = counts(&all, "a");
+    assert_eq!(read[0], ("read".into(), 2));
+    assert_eq!(read[1].1, 1);
+    assert_eq!(all["stages"][0]["received"], 3);
+    assert_eq!(all["errors_file"], true);
+    is(&all, "b", &[("written", 2)]);
+    let rows = capture.rows("a", &[], None, 0, 9).unwrap();
+    assert_eq!(rows["rows"][1]["cells"], json!(["y", "bad"]));
+    assert_eq!(rows["rows"][1]["value"], "bad");
+
+    // Without an errors file the engine stops at such a record.
+    let unlisted = attempt(&text, &data).unwrap();
+    assert!(unlisted.failure.is_some_and(|f| f.contains("dlq")));
+}
+
+#[test]
+fn a_record_a_total_cannot_use_is_not_one_of_its_group() {
+    let text = listed(&pipeline(&format!(
+        "{}{}{}",
+        source("sales", &[("shop", "string"), ("amount", "string")]),
+        "  - type: aggregate\n    name: totals\n    input: sales\n    config:\n      group_by: [shop]\n      cxl: |\n        emit total = sum(amount.to_int())\n",
+        sink("out", "totals"),
+    )));
+    let capture = run(&text, &[("sales", "shop,amount\nn,1\nn,x\nn,2\ns,4\n")]);
+    let all = capture.summary(&[]).unwrap();
+    let totals = counts(&all, "totals");
+    assert_eq!(totals[0], ("groups".into(), 2));
+    assert_eq!((totals.len(), totals[1].1), (2, 1), "{totals:?}");
+    assert_eq!(capture.record("totals", 0).unwrap()["members"], 2);
+    let only = [clause(json!({"stage": "totals", "outcome": totals[1].0}))];
+    is(&capture.summary(&only).unwrap(), "sales", &[("read", 1)]);
+    is(&capture.summary(&only).unwrap(), "out", &[("written", 0)]);
+}
+
+#[test]
+fn an_error_in_one_of_several_splits_is_named_there() {
+    let split = |name: &str, input: &str, rule: &str| {
+        format!(
+            "  - type: route\n    name: {name}\n    input: {input}\n    config:\n      mode: exclusive\n      conditions: {{ yes: '{rule}' }}\n      default: no\n"
+        )
+        .replace("default: no", "default: other")
+    };
+    let text = listed(&pipeline(&format!(
+        "{}{}{}{}{}{}{}",
+        source("a", &[("n", "string")]),
+        split("first", "a", "n != \"zzz\""),
+        split("second", "first.yes", "n.to_int() > 1"),
+        sink("w", "first.other"),
+        sink("x", "second.yes"),
+        sink("y", "second.other"),
+        ""
+    )));
+    let all = run(&text, &[("a", "n\n1\n2\nq\n")]).summary(&[]).unwrap();
+    is(&all, "first", &[("to:yes", 3), ("to:other", 0)]);
+    let second = counts(&all, "second");
+    assert!(second[2].0.starts_with("stopped"), "{second:?}");
+    assert_eq!(second[2].1, 1);
+}
+
+#[test]
+fn exact_numbers_compare_by_value() {
+    let text = pipeline(
+        &[
+            source(
+                "a",
+                &[("big", "int"), ("price", "decimal"), ("code", "string")],
+            ),
+            sink("b", "a"),
+        ]
+        .concat(),
+    );
+    let data = "big,price,code\n9007199254740993,100.25,007\n9007199254740992,9.50,7\n-3,20.00, NY \n1,1.00,ny\n";
+    let capture = run(&text, &[("a", data)]);
+    let count =
+        |name: &str, op: &str, value: &str| shown(&capture, "a", &field("a", name, op, value));
+    assert_eq!(count("big", "is", "9007199254740993"), 1);
+    assert_eq!(count("big", "above", "9007199254740992"), 1);
+    assert_eq!(count("big", "below", "0"), 1);
+    assert_eq!(count("price", "above", "9.5"), 2);
+    assert_eq!(count("price", "is", "9.5"), 1);
+    assert_eq!(count("code", "is", "7"), 1);
+    assert_eq!(count("code", "same", "ny"), 1);
+    let order = |field: &str| -> Vec<u64> {
+        let sort = Sort {
+            field: field.into(),
+            descending: false,
+        };
+        capture.rows("a", &[], Some(&sort), 0, 9).unwrap()["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["id"].as_u64().unwrap())
+            .collect()
+    };
+    assert_eq!(order("price"), [3, 1, 2, 0]);
+    assert_eq!(order("big"), [2, 3, 1, 0]);
+    // Every listed value leads to exactly as many records as it was given.
+    for name in ["big", "price", "code"] {
+        let groups = capture.groups("a", Some(name), &[]).unwrap();
+        for group in groups["top"].as_array().unwrap() {
+            let value = &group["value"];
+            let text = value["n"].as_str().or(value.as_str()).unwrap();
+            assert_eq!(group["count"], count(name, "same", text), "{name} {text}");
+        }
+    }
+}
+
+#[test]
+fn numbers_compare_by_their_digits() {
+    use Ordering::*;
+    for (a, b, expected) in [
+        ("1", "1.0", Some(Equal)),
+        ("-2", "1", Some(Less)),
+        ("-2", "-10", Some(Greater)),
+        ("0.5", "0.45", Some(Greater)),
+        ("-0", "0", Some(Equal)),
+        ("1e3", "999", Some(Greater)),
+        ("10", "9", Some(Greater)),
+        ("0x1", "1", None),
+        ("", "1", None),
+        ("inf", "1", None),
+        ("nan", "nan", None),
+        (".", "1", None),
+    ] {
+        assert_eq!(compare(a, b), expected, "{a} {b}");
+    }
+}
+
+#[test]
+fn a_condition_on_looked_up_records_is_not_answered_with_zero() {
+    let text = pipeline(&format!(
+        "{}{}{}{}",
+        source("loans", &[("isbn", "string"), ("card", "string")]),
+        source("members", &[("card", "string"), ("branch", "string")]),
+        "  - type: combine\n    name: joined\n    input: { loans: loans, members: members }\n    config:\n      where: 'loans.card == members.card'\n      match: first\n      on_miss: null_fields\n      cxl: |\n        emit isbn = loans.isbn\n        emit branch = members.branch\n      propagate_ck: driver\n",
+        sink("report", "joined"),
+    ));
+    let capture = run(
+        &text,
+        &[
+            ("loans", "isbn,card\n1,7\n"),
+            ("members", "card,branch\n7,North\n"),
+        ],
+    );
+    let followed = |stage: &str| -> Vec<bool> {
+        let only = [clause(json!({"stage": stage, "record": 0}))];
+        capture.summary(&only).unwrap()["stages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["followed"].as_bool().unwrap())
+            .collect()
+    };
+    assert_eq!(followed("members"), [true, true, false, false]);
+    assert_eq!(followed("loans"), [true; 4]);
+    assert_eq!(followed("report"), [true, false, true, true]);
+}

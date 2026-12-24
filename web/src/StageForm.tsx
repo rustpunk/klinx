@@ -6,10 +6,10 @@ import { AddStep } from "./AddStep";
 import { note, option, removable, remove, setting } from "./edits";
 import type { Edit } from "./edits";
 import { Entry, Line, Pick } from "./parts";
-import { following, matches, setStatement, statements } from "./pipeline";
+import { following, matches, rename, setStatement, statements } from "./pipeline";
 import type { Pipeline, Setting, Stage, Statement } from "./pipeline";
 import type { Data } from "./host";
-import { at, insertItem, removeItem, setKey, setList, setLiteral, setScalar, string, strings } from "./yaml";
+import { addValue, at, dropValue, insertItem, removeItem, setKey, setLiteral, setScalar, string, strings } from "./yaml";
 import type { Scalar, Sequence, Yaml } from "./yaml";
 import { count, driver, list } from "./words";
 
@@ -18,6 +18,8 @@ export type FormProps = {
   pipeline: Pipeline;
   stage: Stage;
   counted?: Counted;
+  /** The counts are from before the latest change. */
+  stale: boolean;
   fieldsOf: (stage: string) => Field[];
   assigned: { [stage: string]: string };
   mine: { [stage: string]: { name: string; data: Data } };
@@ -55,6 +57,7 @@ function useCxl({ text, stage, onEdit }: FormProps) {
     block,
     all,
     put: (s: Statement, next: string | null) => block && write(setStatement(block.value, s, next)),
+    name: (s: Statement, next: string) => block && write(rename(block.value, s, next)),
     add: (line: string) => block && write(block.value ? `${block.value}\n${line}` : line),
   };
 }
@@ -63,7 +66,7 @@ function useCxl({ text, stage, onEdit }: FormProps) {
 const copies = (s: Statement) => !!s.name && new RegExp(`^(\\w+\\.)?${s.name.replace(/\W/g, "\\$&")}$`).test(s.body);
 
 function Fields_({ props, group = false }: { props: FormProps; group?: boolean }) {
-  const { all, put, add, block } = useCxl(props);
+  const { all, put, name: setNameOf, add, block } = useCxl(props);
   const [adding, setAdding] = useState(false);
   const [name, setName] = useState("");
   const [body, setBody] = useState("");
@@ -75,7 +78,15 @@ function Fields_({ props, group = false }: { props: FormProps; group?: boolean }
   const taken = all.flatMap((s) => s.name ?? []);
   const problem = name ? nameCheck(taken)(name) : undefined;
   const source = group ? (how === "count" ? "count(*)" : of ? `${how}(${of})` : "") : body.trim();
-  if (!block) return null;
+  if (!block)
+    return at(props.stage.config, "cxl") ? (
+      <p className="hint">
+        The expression of this step is written in a way that the form cannot change.{" "}
+        <button className="link" onClick={props.onYaml}>
+          Edit it in the YAML
+        </button>
+      </p>
+    ) : null;
   return (
     <div className="stack">
       <h3>{group ? "Fields of each group" : "Fields it sets"}</h3>
@@ -90,7 +101,7 @@ function Fields_({ props, group = false }: { props: FormProps; group?: boolean }
               value={s.name!}
               code
               check={nameCheck(taken.filter((t) => t !== s.name))}
-              onApply={(next) => put(s, `emit ${next} = ${s.body}`)}
+              onApply={(next) => setNameOf(s, next)}
             />
             <span aria-hidden="true">=</span>
             {total && (total[1] !== "count" || total[2] === "*") ? (
@@ -209,25 +220,24 @@ function FieldList({ props, name, label, fields }: { props: FormProps; name: str
   const node = at(stage.config, name);
   if (node?.kind !== "seq") return null;
   const chosen = strings(node);
-  const put = (values: string[]) => onEdit(setList(text, node, values));
   const free = fields.map((f) => f.name).filter((f) => !chosen.includes(f));
   return (
     <Line label={label}>
       <div className="row">
         {chosen.map((f) => (
-          <button key={f} className="chip code" disabled={chosen.length < 2} onClick={() => put(chosen.filter((c) => c !== f))} aria-label={chosen.length < 2 ? `${f}. At least one is needed` : `Remove ${f}`}>
+          <button key={f} className="chip code" disabled={chosen.length < 2} onClick={() => onEdit(dropValue(text, node, f))} aria-label={chosen.length < 2 ? `${f}. At least one is needed` : `Remove ${f}`}>
             {f}
             {chosen.length > 1 && <span aria-hidden="true"> ×</span>}
           </button>
         ))}
-        {free.length > 0 && <Pick label={`Add to ${label.toLowerCase()}`} value="" options={free} onChange={(f) => f && put([...chosen, f])} code />}
+        {free.length > 0 && <Pick label={`Add to ${label.toLowerCase()}`} value="" options={free} onChange={(f) => f && onEdit(addValue(text, node, f))} code />}
       </div>
     </Line>
   );
 }
 
 function Source(props: FormProps) {
-  const { stage, text, onEdit, onData, mine, assigned, counted } = props;
+  const { stage, text, onEdit, onData, mine, assigned, counted, stale } = props;
   const [problem, setProblem] = useState("");
   const schema = at(stage.config, "schema");
   const own = mine[stage.name];
@@ -252,7 +262,7 @@ function Source(props: FormProps) {
         <div className="row">
           <span>
             {own ? <span className="code">{own.name}</span> : assigned[stage.name] ? <span className="code">{assigned[stage.name]}</span> : "No file chosen"}
-            {counted && `, ${count(counted.out)} ${counted.out === 1 ? "record" : "records"}`}
+            {counted && !stale && `, ${count(counted.received)} ${counted.received === 1 ? "record" : "records"}`}
           </span>
           <label className="button">
             {own || assigned[stage.name] ? "Use another file" : "Choose a file"}

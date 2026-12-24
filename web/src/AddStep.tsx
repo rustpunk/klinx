@@ -6,6 +6,7 @@ import { Pick, Tabs } from "./parts";
 import { expression, following, isNumber, typed } from "./pipeline";
 import type { Test } from "./pipeline";
 import { noValue } from "./words";
+import { scalar } from "./yaml";
 
 const KINDS = [
   ["filter", "Keep some records"],
@@ -76,8 +77,9 @@ export function AddStep(props: FormProps) {
     else body = `cxl: |\n  emit ${out} = ${value.trim()}`;
   } else if (kind === "total") {
     const key = by || fields[0].name;
-    const numbers = fields.filter((f) => isNumber(f.type) && f.name !== key);
-    body = `group_by: [${key}]\ncxl: |\n  emit record_count = count(*)${numbers.map((f) => `\n  emit total_${f.name} = sum(${f.name})`).join("")}`;
+    // Expressions can only name fields that are written as one word.
+    const numbers = fields.filter((f) => isNumber(f.type) && f.name !== key && fits.test(f.name));
+    body = `group_by: [${scalar(key)}]\ncxl: |\n  emit record_count = count(*)${numbers.map((f) => `\n  emit total_${f.name} = sum(${f.name})`).join("")}`;
   } else if (kind === "look_up") {
     if (!its) missing = `Nothing is known about the fields of ${lookFrom} yet.`;
     else {
@@ -87,8 +89,8 @@ export function AddStep(props: FormProps) {
         "match: first",
         "on_miss: null_fields",
         "cxl: |",
-        ...fields.map((f) => `  emit ${f.name} = records.${f.name}`),
-        ...extra.map((f) => `  emit ${f.name} = found.${f.name}`),
+        ...fields.filter((f) => fits.test(f.name)).map((f) => `  emit ${f.name} = records.${f.name}`),
+        ...extra.filter((f) => fits.test(f.name)).map((f) => `  emit ${f.name} = found.${f.name}`),
         "propagate_ck: driver",
       ].join("\n");
     }

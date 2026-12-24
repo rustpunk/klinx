@@ -23,8 +23,9 @@ export type Yaml = Scalar | Mapping | Sequence | Other;
 export type Path = readonly (string | number)[];
 
 function unquote(raw: string): string | undefined {
-  if (raw.startsWith("'")) return raw.slice(1, -1).replaceAll("''", "'");
+  // Line breaks inside quotes are folded by rules of their own.
   if (/[\r\n]/.test(raw)) return;
+  if (raw.startsWith("'")) return raw.slice(1, -1).replaceAll("''", "'");
   try {
     return JSON.parse(raw);
   } catch {
@@ -248,13 +249,12 @@ export function setKey(
 
 /** Add a "key: value" entry, which may span lines, at the end of a mapping. */
 export function insertPair(text: string, map: Mapping, entry: string) {
-  if (map.flow) {
-    const close = text.lastIndexOf("}", map.to);
-    const body = text.slice(0, close).trimEnd();
-    const glue = map.pairs.length ? ", " : " ";
-    return body + glue + entry + " " + text.slice(close);
-  }
   const last = map.pairs.at(-1);
+  if (map.flow) {
+    // Directly after the last value, before any comma or comment of its own.
+    const end = last?.to ?? map.from + 1;
+    return text.slice(0, end) + (last ? ", " : " ") + entry + (last ? "" : " ") + text.slice(end);
+  }
   if (!last) return;
   const eol = newline(text);
   const pad = indentAt(text, last.from);
@@ -274,13 +274,15 @@ export function removePair(text: string, map: Mapping, key: string) {
     : removeLines(text, map.pairs[index]);
 }
 
-export function setList(text: string, list: Sequence, values: string[]) {
-  if (list.flow)
-    return replace(text, list, `[${values.map((v) => scalar(v)).join(", ")}]`);
-  if (!values.length) return;
-  const pad = indentAt(text, list.items[0].from);
-  const body = values.map((v) => `- ${scalar(v)}`).join(newline(text) + pad);
-  return replace(text, { from: list.from, to: contentEnd(text, list) }, body);
+/** Add a value to the end of a list, or take it out. Other items stay as
+ * they are written, with their comments. */
+export function addValue(text: string, list: Sequence, value: string) {
+  return insertItem(text, list, list.items.length - 1, `${list.flow ? "" : "- "}${scalar(value)}`);
+}
+
+export function dropValue(text: string, list: Sequence, value: string) {
+  const index = list.items.findIndex((i) => i.value?.kind === "scalar" && i.value.value === value);
+  return index < 0 ? undefined : removeItem(text, list, index);
 }
 
 export function insertItem(text: string, list: Sequence, after: number, entry: string) {
@@ -320,7 +322,7 @@ function removeFlow(text: string, all: Span[], index: number) {
   return replace(text, { from: before?.to ?? all[index].from, to: all[index].to }, "");
 }
 
-function removeLines(text: string, node: Span) {
+function removeLines(text: string, node: Pair | Item) {
   let end = lineEnd(text, contentEnd(text, node));
   const start = lineStart(text, node.from);
   // Take one separating blank line along, but never a comment.
@@ -329,12 +331,32 @@ function removeLines(text: string, node: Span) {
   return text.slice(0, start) + text.slice(end);
 }
 
+/** Where the block of text that ends a node stops, if one does. A line that
+ * looks like a comment belongs to such a block. */
+function literalEnd(node?: Yaml | Pair | Item | null): number {
+  if (!node) return 0;
+  if ("kind" in node) {
+    if (node.kind === "map") return literalEnd(node.pairs.at(-1));
+    if (node.kind === "seq") return literalEnd(node.items.at(-1));
+    return node.kind === "scalar" && node.style === "literal" ? node.to : 0;
+  }
+  return literalEnd(node.value);
+}
+
 /** Where a node's own text ends, without the blank lines and comments that
- * the parser counts as part of it. */
-export function contentEnd(text: string, node: Span) {
+ * the parser counts as part of it. A comment on its last line is its own. */
+export function contentEnd(text: string, node: Yaml | Pair | Item) {
+  const literal = literalEnd(node);
   const lines = text.slice(node.from, node.to).split("\n");
-  while (lines.length > 1 && /^\s*(#.*)?$/.test(lines.at(-1)!)) lines.pop();
-  return node.from + lines.join("\n").trimEnd().length;
+  while (
+    lines.length > 1 &&
+    node.from + lines.join("\n").length > literal &&
+    /^\s*(#.*)?$/.test(lines.at(-1)!)
+  )
+    lines.pop();
+  const end = node.from + lines.join("\n").trimEnd().length;
+  const note = /^[ \t]+#[^\r\n]*/.exec(text.slice(end));
+  return end + (note?.[0].trimEnd().length ?? 0);
 }
 
 export function lineOf(text: string, at: number) {

@@ -1,4 +1,4 @@
-import { condition, expression, isNumber, typed } from "./pipeline";
+import { DATE, condition, expression, isDate, isNumber, typed } from "./pipeline";
 import type { Condition, Setting, Test } from "./pipeline";
 import { Entry, Pick } from "./parts";
 import { OPS, noValue } from "./words";
@@ -46,7 +46,9 @@ export function TestRow({
           check={(v) =>
             ORDERED.has(test.op) && isNumber(type) && !/^-?\d+(\.\d+)?$/.test(v.trim())
               ? `${test.field} is a number. Enter a number.`
-              : undefined
+              : isDate(type) && !noValue(test.op) && !DATE.test(v.trim())
+                ? `${test.field} is a date. Enter it as year-month-day, such as 2026-01-31.`
+                : undefined
           }
         />
       )}
@@ -111,7 +113,7 @@ export function Conditions({
             onClick={() =>
               put({
                 ...rule,
-                tests: [...rule.tests, typed({ field: first.name, op: "==", value: isNumber(first.type) ? "0" : "", text: true }, first.type)],
+                tests: [...rule.tests, typed({ field: first.name, op: "==", value: isNumber(first.type) ? "0" : isDate(first.type) ? new Date().toISOString().slice(0, 10) : "", text: true }, first.type)],
               })
             }
           >

@@ -117,8 +117,9 @@ export function YamlPane({
         extensions: [
           // Keep the file's own line endings when its text is read back.
           EditorState.lineSeparator.of(now().text.includes("\r\n") ? "\r\n" : "\n"),
+          EditorView.clipboardInputFilter.of((pasted, state) => pasted.replace(/\r\n?|\n/g, state.lineBreak)),
           EditorState.readOnly.of(readOnly),
-          EditorView.contentAttributes.of({ tabindex: "0", "aria-label": "Pipeline YAML" }),
+          EditorView.contentAttributes.of({ tabindex: "0", "aria-label": "Pipeline YAML", "aria-describedby": "yaml-keys" }),
           lineNumbers(),
           drawSelection(),
           highlightActiveLine(),
@@ -185,5 +186,12 @@ export function YamlPane({
     editor.dispatch({ effects: EditorView.scrollIntoView(editor.state.doc.line(stage.firstLine).from, { y: "start", yMargin: 48 }) });
   }, [jump]);
 
-  return <div ref={place} className="yaml" />;
+  return (
+    <>
+      <div ref={place} className="yaml" />
+      <p id="yaml-keys" className="yaml-keys">
+        Tab indents. To leave the editor with the keyboard, press Escape and then Tab.
+      </p>
+    </>
+  );
 }

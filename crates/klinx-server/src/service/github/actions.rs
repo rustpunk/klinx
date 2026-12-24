@@ -728,6 +728,7 @@ async fn run(
                 "unstaged": review.unstaged,
             })),
             "ahead": current.ahead,
+            "feature_branch": feature(&current),
             "can_commit": feature(&current) && current.can_commit,
             "can_publish": feature(&current) && current.can_publish,
             "push_access": access.push,

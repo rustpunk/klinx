@@ -5,6 +5,10 @@
 //! JSON output to each of them and lets the real engine execute the result.
 //! An attached output is an extra reader of a stage. It cannot change what the
 //! stage or its other readers receive. Authored outputs are discarded.
+//!
+//! A few settings judge the run as a whole, by counting outputs or errors.
+//! Extra outputs would change that judgement, so it is left out here and taken
+//! from a second run of the draft as written.
 use super::*;
 use clinker_exec::{
     dlq::{DlqArtifact, DlqBucketTarget, DlqRowWriter, DlqSink},
@@ -12,7 +16,7 @@ use clinker_exec::{
 };
 use clinker_plan::{
     config::{
-        ErrorStrategy, NodeInput,
+        DlqGranularity, ErrorStrategy, NodeInput,
         pipeline_node::{MatchMode, OnMiss},
     },
     error::PipelineError,
@@ -31,6 +35,8 @@ pub(crate) const ORIGIN: &str = "klinx_tap_origin";
 /// The most record text one run may return, over all stages.
 pub(crate) const MAX_RECORDS: u64 = 256 * MIB;
 pub(crate) const MAX_INPUT: u64 = 32 * MIB;
+/// The most a run may write to its private directory when memory is short.
+const MAX_SPILL: u64 = 1024 * MIB;
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Request {
@@ -100,6 +106,9 @@ pub(crate) struct Stop {
     pub reason: String,
     pub field: String,
     pub value: String,
+    /// What was read, for a record that never got past its source.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub record: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -108,6 +117,8 @@ pub(crate) struct Report {
     /// Byte length of each table, in the order they follow this header.
     pub tables: Vec<u64>,
     pub stops: Vec<Stop>,
+    /// The draft names a file for the records it rejects.
+    pub errors_file: bool,
     pub failure: Option<String>,
 }
 
@@ -118,6 +129,13 @@ pub(crate) enum Refusal {
     /// The pipeline reads shared steps, remote data or other files.
     External,
     MissingInput(String),
+    /// A record failed in a pipeline that then rejects every record of its
+    /// group or file. The engine withholds them from all outputs, including
+    /// the attached ones, so nothing true can be said about earlier stages.
+    Together {
+        first: Box<Stop>,
+        rejected: usize,
+    },
 }
 
 /// Run in the single-use worker. The header is one JSON line and the tables
@@ -185,73 +203,140 @@ fn run(request: &Request, root: &Path) -> Outcome {
         .compile(&context)
         .map_err(|all| Refusal::Invalid(messages(&all)))?;
 
-    let mut readers: clinker_exec::executor::SourceReaders = HashMap::new();
-    for node in &config.nodes {
-        if let PipelineNode::Source { header, config } = &node.value {
-            let text = request
-                .inputs
-                .get(&header.name)
-                .ok_or_else(|| Refusal::MissingInput(header.name.clone()))?;
-            readers.insert(
-                config.source.name.clone(),
-                clinker_exec::executor::single_file_reader(
-                    PathBuf::from(&header.name),
-                    Box::new(Cursor::new(text.clone().into_bytes())),
-                ),
-            );
+    let data = Data {
+        nodes: &config,
+        inputs: &request.inputs,
+        root,
+    };
+    let tables: Vec<Shared> = taps.iter().map(|_| Shared::default()).collect();
+    let (mut failure, found) = data.run(&plan, &tapped, &tables)?;
+    let mut stops = stops(&found, &stages);
+    let handling = &config.error_handling;
+    let together = config.nodes.iter().any(|n| match &n.value {
+        PipelineNode::Source { config, .. } => {
+            config.correlation_key.is_some()
+                || config.source.dlq_granularity == DlqGranularity::Document
+        }
+        _ => false,
+    });
+    let limited = handling.type_error_threshold.is_some()
+        || handling.dlq.as_ref().is_some_and(|d| {
+            d.max_rate.is_some() || d.per_source.values().any(|s| s.max_rate.is_some())
+        });
+    let sources: HashSet<_> = stages
+        .iter()
+        .filter(|s| s.kind == Kind::Source)
+        .map(|s| s.name.as_str())
+        .collect();
+    let unlisted =
+        handling.dlq.is_none() && stops.iter().any(|s| sources.contains(s.stage.as_str()));
+    if together || limited || unlisted || failure.as_ref().is_some_and(|f| f.contains(TAP)) {
+        let plan = config
+            .compile(&context)
+            .map_err(|all| Refusal::Invalid(messages(&all)))?;
+        let (real, found) = data.run(&plan, &config, &[])?;
+        failure = real;
+        if together {
+            stops = self::stops(&found, &stages);
+            if let Some(first) = stops
+                .iter()
+                .find(|s| s.reason != "correlated" && s.reason != "document_rejected")
+                .or(stops.first())
+            {
+                return Err(Refusal::Together {
+                    first: Box::new(first.clone()),
+                    rejected: stops.len(),
+                });
+            }
         }
     }
-    let tables: Vec<Shared> = taps.iter().map(|_| Shared::default()).collect();
-    let budget = Arc::new(Mutex::new(MAX_RECORDS));
-    let mut single: HashMap<String, Box<dyn Write + Send>> = HashMap::new();
-    for output in tapped.sink_configs() {
-        single.insert(
-            output.name.clone(),
-            match output
-                .name
-                .strip_prefix(TAP)
-                .and_then(|n| n.strip_suffix("_out"))
-                .and_then(|n| n.parse::<usize>().ok())
-            {
-                Some(index) => Box::new(BufWriter::new(Table {
-                    rows: tables[index].clone(),
-                    left: budget.clone(),
-                })),
-                None => Box::new(io::sink()),
-            },
-        );
-    }
-    let rejected = Shared::default();
-    let result = PipelineExecutor::run_plan_with_readers_writers(
-        &plan,
-        readers,
-        WriterRegistry {
-            single,
-            dlq_sink: Some(Arc::new(Rejected(rejected.clone()))),
-            ..Default::default()
-        },
-        &PipelineRunParams {
-            execution_id: "test-run".into(),
-            batch_id: "test-run".into(),
-            memory_test: MemoryTestOverrides::process(),
-            ..Default::default()
-        },
-    );
-    let failure = result.err().map(|e| describe(&e));
     let tables: Vec<Vec<u8>> = tables.iter().map(take).collect();
     Ok((
         Report {
-            stops: stops(&take(&rejected), &stages),
+            stops,
             stages,
             tables: tables.iter().map(|t| t.len() as u64).collect(),
+            errors_file: handling.dlq.as_ref().is_some_and(|d| {
+                d.path.is_some() || d.per_source.values().any(|s| s.path.is_some())
+            }),
             failure,
         },
         tables,
     ))
 }
 
-fn describe(error: &PipelineError) -> String {
-    error.to_string()
+struct Data<'a> {
+    nodes: &'a PipelineConfig,
+    inputs: &'a BTreeMap<String, String>,
+    root: &'a Path,
+}
+
+impl Data<'_> {
+    /// Run a plan. Returns why it failed, if it did, and its rejected records.
+    fn run(
+        &self,
+        plan: &clinker_plan::plan::CompiledPlan,
+        config: &PipelineConfig,
+        tables: &[Shared],
+    ) -> Result<(Option<String>, Vec<u8>), Refusal> {
+        let mut readers: clinker_exec::executor::SourceReaders = HashMap::new();
+        for node in &self.nodes.nodes {
+            if let PipelineNode::Source { header, config } = &node.value {
+                let text = self
+                    .inputs
+                    .get(&header.name)
+                    .ok_or_else(|| Refusal::MissingInput(header.name.clone()))?;
+                readers.insert(
+                    config.source.name.clone(),
+                    clinker_exec::executor::single_file_reader(
+                        PathBuf::from(&header.name),
+                        Box::new(Cursor::new(text.clone().into_bytes())),
+                    ),
+                );
+            }
+        }
+        let budget = Arc::new(Mutex::new(MAX_RECORDS));
+        let mut single: HashMap<String, Box<dyn Write + Send>> = HashMap::new();
+        for output in config.sink_configs() {
+            single.insert(
+                output.name.clone(),
+                match output
+                    .name
+                    .strip_prefix(TAP)
+                    .and_then(|n| n.strip_suffix("_out"))
+                    .and_then(|n| n.parse::<usize>().ok())
+                    .and_then(|index| tables.get(index))
+                {
+                    Some(rows) => Box::new(BufWriter::new(Table {
+                        rows: rows.clone(),
+                        left: budget.clone(),
+                    })),
+                    None => Box::new(io::sink()),
+                },
+            );
+        }
+        let rejected = Shared::default();
+        let result = PipelineExecutor::run_plan_with_readers_writers(
+            plan,
+            readers,
+            WriterRegistry {
+                single,
+                dlq_sink: Some(Arc::new(Rejected(rejected.clone()))),
+                ..Default::default()
+            },
+            &PipelineRunParams {
+                execution_id: "test-run".into(),
+                batch_id: "test-run".into(),
+                memory_test: MemoryTestOverrides::process(),
+                // The service removes this directory even if it has to stop
+                // the worker, which could not then clean up after itself.
+                spill_root_dir: Some(self.root.to_owned()),
+                spill_disk_cap_bytes: Some(MAX_SPILL),
+                ..Default::default()
+            },
+        );
+        Ok((result.err().map(|e| e.to_string()), take(&rejected)))
+    }
 }
 
 fn messages(all: &[clinker_core_types::Diagnostic]) -> String {
@@ -438,6 +523,16 @@ fn attach(text: &str, original: &PipelineConfig, taps: &[Tap]) -> Option<Pipelin
     {
         config.error_handling.dlq = extra.error_handling.dlq;
     }
+    // Each of these counts outputs or errors, of which this has more.
+    let handling = &mut config.error_handling;
+    handling.type_error_threshold = None;
+    handling.max_group_buffer = Some(u64::from(u32::MAX));
+    if let Some(dlq) = &mut handling.dlq {
+        dlq.max_rate = None;
+        for source in dlq.per_source.values_mut() {
+            source.max_rate = None;
+        }
+    }
     Some(config)
 }
 
@@ -507,7 +602,6 @@ fn stops(bytes: &[u8], stages: &[Stage]) -> Vec<Stop> {
     let text = String::from_utf8_lossy(bytes);
     let mut header: Vec<String> = vec![];
     let mut result = vec![];
-    let routes: Vec<_> = stages.iter().filter(|s| s.kind == Kind::Route).collect();
     for cells in records(&text) {
         if cells.first().is_some_and(|c| c == "_cxl_dlq_id") {
             header = cells;
@@ -523,20 +617,46 @@ fn stops(bytes: &[u8], stages: &[Stage]) -> Vec<Stop> {
         };
         let origin = get("_cxl_dlq_source_name");
         let stage = get("_cxl_dlq_stage");
+        let at_source = stage == "source";
         let stage = match stage.split_once(':') {
-            Some((_, name)) => name.to_owned(),
-            None if stage == "source" => origin.clone(),
-            None if stage == "route_eval" && routes.len() == 1 => routes[0].name.clone(),
+            // Some labels add the rule after the stage name.
+            Some((_, name)) => match name.split_once(':') {
+                Some((short, _)) if !stages.iter().any(|s| s.name == name) => short.to_owned(),
+                _ => name.to_owned(),
+            },
+            None if at_source => origin.clone(),
             None => stage,
         };
-        result.push(Stop {
+        let stop = Stop {
             stage,
             origin,
             row: get("_cxl_dlq_source_row").parse().unwrap_or(0),
             reason: get("_cxl_dlq_error_category"),
             field: get("_cxl_dlq_triggering_field"),
             value: get("_cxl_dlq_triggering_value"),
-        });
+            record: header
+                .iter()
+                .zip(&cells)
+                .filter(|(name, _)| at_source && !name.starts_with("_cxl_dlq_"))
+                .map(|(name, cell)| (name.clone(), cell.clone()))
+                .collect(),
+        };
+        if stop.stage == "route_eval" {
+            // The engine does not name the route. A record that reaches one
+            // always leaves it unless it failed there, so offering this to
+            // every route explains only the one where it happened.
+            result.extend(
+                stages
+                    .iter()
+                    .filter(|s| s.kind == Kind::Route)
+                    .map(|route| Stop {
+                        stage: route.name.clone(),
+                        ..stop.clone()
+                    }),
+            );
+        } else {
+            result.push(stop);
+        }
     }
     result
 }

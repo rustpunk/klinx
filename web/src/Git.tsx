@@ -17,6 +17,8 @@ type Status = Ref & {
   staged: boolean;
   index_edit?: string | null;
   ahead: number;
+  /** False on a branch that changes are not committed to directly. */
+  feature_branch: boolean;
   can_commit: boolean;
   can_publish: boolean;
   push_access: boolean;
@@ -99,10 +101,11 @@ export function Git({
 
   const change = async (action: string, extra: object, done: (s: Status) => string) => {
     const next = await send(action, extra);
-    if (!next) return;
+    if (!next) return false;
     setStatus(next);
     setSaid(done(next));
     if (next.branch !== gitRef.branch || next.head !== gitRef.head) onRef({ branch: next.branch, head: next.head });
+    return true;
   };
   // Pulling and switching answer with the reopened file instead of a status.
   const replace = async (action: string, extra: object) => {
@@ -145,15 +148,26 @@ export function Git({
               <button disabled={wait || !status.index_edit} onClick={() => void change("unstage", { index: status.index_edit }, () => "Unstaged. The file itself did not change.")}>
                 Unstage it
               </button>
+              {!status.index_edit && (
+                <span className="hint">
+                  {status.feature_branch ? "It cannot be unstaged here." : `Changes are not made directly on ${status.branch}.`} Unstage it in a Git client, then check again.
+                </span>
+              )}
             </div>
           )}
-          {!dirty && shielded && <p>Changes are not committed straight to {status.branch}. Create a branch for them.</p>}
-          {!dirty && !status.staged && (!!shielded || !status.diff) && (
+          {!dirty && shielded && (
+            <p>
+              {status.feature_branch
+                ? "This file cannot be committed here. The branch may have commits to other files that are not pushed, or Git may rewrite this file as it is committed. Use a Git client for this commit."
+                : `Changes are not committed straight to ${status.branch}. Create a branch for them.`}
+            </p>
+          )}
+          {!dirty && !status.staged && ((!!shielded && !status.feature_branch) || !status.diff) && (
             <form
               className="row"
               onSubmit={(e) => {
                 e.preventDefault();
-                void change("branch", { name: name.trim() }, (s) => `Created ${s.branch}.`).then(() => setName(""));
+                void change("branch", { name: name.trim() }, (s) => `Created ${s.branch}.`).then((ok) => ok && setName(""));
               }}
             >
               <input className="code" aria-label="New branch name" placeholder="new-branch" value={name} onChange={(e) => setName(e.target.value)} />
@@ -165,7 +179,7 @@ export function Git({
               className="row"
               onSubmit={(e) => {
                 e.preventDefault();
-                void change("commit", { message: message.trim() }, () => "Committed. It is not pushed yet.").then(() => setMessage(""));
+                void change("commit", { message: message.trim() }, () => "Committed. It is not pushed yet.").then((ok) => ok && setMessage(""));
               }}
             >
               <input className="message" aria-label="Commit message" placeholder="What changed and why" value={message} onChange={(e) => setMessage(e.target.value)} />
@@ -182,6 +196,7 @@ export function Git({
                 >
                   Push {commits(status.ahead)}
                 </button>
+                {status.push_access && !status.can_publish && <span className="hint">These commits cannot be pushed from here, for example because they change other files too. Push them with a Git client.</span>}
                 {!status.push_access && <span className="hint">You can read this repository but not push to it.</span>}
               </div>
             </>

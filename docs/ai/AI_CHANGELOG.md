@@ -8,6 +8,9 @@ This file is lightweight architecture/change memory for future agents. It should
 
 - **`web/` is a new client, not a port of the desktop.** The pipeline is a list of stages with a rail for branches and joins. Each stage shows how many records it read, passed, matched, left out or stopped. The same list opens into forms or gives way to the YAML.
 - **A test run executes the real engine once.** `compile/trial.rs` attaches a private JSON output to every stage of the parsed draft and rebuilds each record's path from them. Look-ups get shadow matches, so unmatched records can be named. `service/trial/capture.rs` stores values once per column and answers filters by walking those paths.
+- **Added outputs must not change a verdict.** Error rates, the type error threshold and `max_group_buffer` count outputs or errors, so the tapped run drops them and a second run of the draft as written decides them. Where a failure withholds a whole correlation group or file, the run is refused with the first failure, because every attached output would miss those records too.
+- **Test runs have their own slots.** They can take a minute. Sharing the compile slots made every compile fail meanwhile.
+- **Exact decimals arrive as text.** The engine's JSON output writes them so. Filters and sorting in `capture.rs` compare numbers by their digits, which also keeps long integers apart.
 - **The browser edits YAML text by position.** `yaml.ts` replaces only the characters of the changed value. An edit that would need guessing is refused and sent to the YAML view. LF and CRLF files keep their endings.
 - **Runs are compared as sets.** The engine does not promise the order of groups, so a difference means different values and not a different order.
 - **`git/version` returns the text of a listed version.** `git/compare` returns only compiled graphs.

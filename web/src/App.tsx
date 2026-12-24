@@ -126,6 +126,8 @@ function SignIn({ onDone }: { onDone: () => void }) {
   );
 }
 
+const UNKNOWN = new Error("the outcome of a save is not known");
+
 function Workspace() {
   const [opened, setOpened] = useState<Opened>();
   const [files, setFiles] = useState<string[]>([]);
@@ -146,13 +148,11 @@ function Workspace() {
       setOpened(next);
       setVisit((n) => n + 1);
       setSaving(undefined);
-      if (next.browse) {
-        const { paths } = await post<{ paths: string[] }>("pipelines", {
-          workspace: next.document.id.workspace,
-          git_ref: next.git_ref ?? undefined,
-        });
-        setFiles(paths);
-      }
+      if (next.browse)
+        // The opened pipeline is usable without this list. Never close it.
+        post<{ paths: string[] }>("pipelines", { workspace: next.document.id.workspace, git_ref: next.git_ref ?? undefined })
+          .then(({ paths }) => setFiles(paths))
+          .catch((e) => setProblem(`The other pipelines could not be listed. ${explain(e)}`));
     } catch (e) {
       if (e instanceof Failed && e.status === 401) setSignIn(true);
       else setProblem(explain(e));
@@ -160,7 +160,7 @@ function Workspace() {
   }, []);
   useEffect(() => void open(), [open]);
   if (signIn) return <SignIn onDone={() => void open()} />;
-  if (problem)
+  if (problem && !opened)
     return (
       <Shell title="Klinx">
         <p>{problem}</p>
@@ -170,7 +170,7 @@ function Workspace() {
   if (!opened) return <Shell title="Opening…" />;
   const id: Id = opened.document.id;
   const ref = opened.git_ref;
-  const providers = [...(opened.github ? (["github"] as const) : []), ...(opened.tangled_clone ? (["tangled"] as const) : [])];
+  const providers = [...(opened.github && opened.clone ? (["github"] as const) : []), ...(opened.tangled_clone ? (["tangled"] as const) : [])];
   return (
     <Workbench
       key={visit}
@@ -188,6 +188,14 @@ function Workspace() {
               .catch((e) => setProblem(explain(e)))
           }
         />
+      }
+      notice={
+        problem && (
+          <>
+            <span className="grow">{problem}</span>
+            <button onClick={() => setProblem("")}>Dismiss</button>
+          </>
+        )
       }
       git={
         ref && opened.role === "editor"
@@ -252,10 +260,28 @@ function Workspace() {
             text,
             git_ref: opened.git_ref ?? undefined,
           })
-            .then(({ hash }) => setOpened({ ...opened, document: { id, text, hash } }))
+            // A reply can be lost, or report a problem, after the file was
+            // written. The file itself says whether that happened.
+            .catch(async (e) => {
+              if (e instanceof Failed && e.status !== 409 && e.status !== 503) throw e;
+              const now = await post<Opened>("open").catch(() => undefined);
+              if (now?.document.hash && now.document.id.path === id.path) {
+                if (now.document.text === text) return { hash: now.document.hash };
+                if (now.document.hash !== opened.document.hash) throw new Failed(409, undefined);
+                throw e;
+              }
+              if (e instanceof Failed && e.status === 409) throw e;
+              throw UNKNOWN;
+            })
+            .then(({ hash }) =>
+              // Another pipeline may have been opened while this was saving.
+              setOpened((now) => (now?.document.id.path === id.path ? { ...now, document: { id, text, hash } } : now)),
+            )
             .catch((e) =>
               setSaving(
-                e instanceof Failed && e.status === 409
+                e === UNKNOWN
+                  ? "The server did not answer, so the file may or may not have been saved. Your draft is still here. Save again when the connection is back."
+                  : e instanceof Failed && e.status === 409
                   ? (
                     <>
                       Someone else changed this file after you opened it. Nothing was saved.{" "}

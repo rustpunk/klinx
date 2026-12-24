@@ -326,7 +326,7 @@ test("a linked repository commits and pushes in separate steps", async ({ page }
     const first = "a".repeat(40);
     const second = "b".repeat(40);
     const sent: [string, Record<string, unknown>][] = [];
-    let state = { branch: "main", head: first, ahead: 0, diff: "-old\n+new\n", pending_diff: "", can_commit: false, can_publish: false };
+    let state = { branch: "main", head: first, ahead: 0, diff: "-old\n+new\n", pending_diff: "", feature_branch: false, can_commit: false, can_publish: false };
     // The server's own tests cover the provider. This stands in for it.
     await page.route("**/api/v1/open", async (route) => {
       const response = await route.fetch();
@@ -341,7 +341,7 @@ test("a linked repository commits and pushes in separate steps", async ({ page }
         expect(body.hash).toMatch(/^[0-9a-f]{64}$/);
       }
       sent.push([action, body]);
-      if (action === "branch") state = { ...state, branch: body.name, can_commit: true };
+      if (action === "branch") state = { ...state, branch: body.name, feature_branch: true, can_commit: true };
       if (action === "commit") state = { ...state, head: second, ahead: 1, diff: "", pending_diff: "-old\n+new\n", can_commit: false, can_publish: true };
       if (action === "push") state = { ...state, ahead: 0, pending_diff: "", can_publish: false };
       await route.fulfill({
@@ -383,7 +383,7 @@ test("a repository is opened after its account is approved", async ({ page }) =>
     let request: unknown;
     await page.route("**/api/v1/open", async (route) => {
       const response = await route.fetch();
-      await (response.ok() ? route.fulfill({ json: { ...(await response.json()), github: true } }) : route.fulfill({ response }));
+      await (response.ok() ? route.fulfill({ json: { ...(await response.json()), github: true, clone: true } }) : route.fulfill({ response }));
     });
     await page.route("**/api/v1/github/*", (route) => {
       const action = route.request().url().split("/").at(-1)!;
@@ -480,3 +480,196 @@ for (const [pipeline, stage, says] of [
     await expect(row(page, stage)).toContainText(says);
     expect(problems).toEqual([]);
   });
+
+const typeInYaml = async (page: Page, find: string, add: string) => {
+  await button(page, "YAML").click();
+  await page.locator(".cm-line", { hasText: find }).first().click();
+  await page.keyboard.press("End");
+  await page.keyboard.type(add);
+};
+
+test("a search the server refuses is explained and not repeated", async ({ page, demo }) => {
+  await open(page, demo);
+  let runs = 0;
+  page.on("request", (r) => void (r.url().endsWith("trial/start") && runs++));
+  await page.getByLabel("Comparison").selectOption("above");
+  for (const value of ["0x1", "Infinity", "1_0"]) {
+    await page.getByLabel("Value to find").fill(value);
+    await button(page, "Find").click();
+    await expect(page.getByRole("alert")).toHaveText("Enter a number to compare with.");
+  }
+  await page.route("**/demo/trial/ask", (r) => (r.request().postDataJSON().only.length ? r.fulfill({ status: 400, json: {} }) : r.continue()));
+  await page.getByLabel("Value to find").fill("1");
+  await button(page, "Find").click();
+  await expect(page.getByRole("alert")).toContainText("That could not be shown.");
+  await expect(button(page, /^Stop showing only/)).toHaveCount(0);
+  await page.waitForTimeout(800);
+  expect(runs).toBe(0);
+});
+
+test("a record its source cannot read is shown with its value", async ({ page, demo }) => {
+  await open(page, demo);
+  await button(page, "Form").click();
+  await row(page, "orders").locator(".stage-name").click();
+  const rows = ["order_id,order_date,quantity,unit_price,product_code,priority_level", "1,2024-01-01,1,2.5,PROD-A,low", "2,2024-01-01,many,2.5,PROD-A,low"];
+  const file = (name: string, text: string) => ({ name, mimeType: "text/csv", buffer: Buffer.from(text) });
+  await row(page, "orders").locator("input[type=file]").setInputFiles(file("mine.csv", rows.join("\n")));
+  await expect(page.locator(".run")).toContainText("2 from orders");
+  await expect(row(page, "orders")).toContainText("1 stopped: quantity could not be converted");
+  await expect(details(page)).toContainText("many");
+  // A file that could not be tested is never given the last file's counts.
+  await page.route("**/demo/trial/start", (r) => r.fulfill({ json: { refused: "limit" } }));
+  await row(page, "orders").locator("input[type=file]").setInputFiles(file("big.csv", rows[0]));
+  await expect(page.locator(".run")).toContainText("more time or memory");
+  await expect(row(page, "orders")).toContainText("big.csv");
+  await expect(row(page, "orders")).not.toContainText("big.csv, 2");
+});
+
+test("conditions on looked-up records do not claim that nothing matched", async ({ page, demo }) => {
+  await open(page, demo);
+  await row(page, "products").locator(".stage-name").click();
+  await button(page, "Follow record 1").click();
+  await expect(row(page, "products")).toContainText("1 of 2 read");
+  await expect(row(page, "product_lookup")).toContainText("Records cannot be followed here from these conditions.");
+});
+
+test("a save whose reply is lost is checked against the file", async ({ page }) => {
+  await workspace(async (at) => {
+    await signIn(page, at);
+    await typeInYaml(page, "name: order_fulfillment", " # mine");
+    let lose = true;
+    await page.route("**/api/v1/save", async (r) => {
+      if (lose) await r.fetch();
+      await r.abort();
+    });
+    await button(page, /^Review/).click();
+    await button(page, "Save to the file").click();
+    await expect(page.locator("header")).toContainText("Saved");
+    expect(readFileSync(at.file, "utf8")).toContain("# mine");
+    // This one never reached the server.
+    lose = false;
+    await typeInYaml(page, "name: order_fulfillment", " again");
+    await button(page, /^Review/).click();
+    await button(page, "Save to the file").click();
+    await expect(page.getByRole("alert")).toContainText("Nothing was saved.");
+    await page.route("**/api/v1/open", (r) => r.abort());
+    await button(page, "Save to the file").click();
+    await expect(page.getByRole("alert")).toContainText("may or may not have been saved");
+    await expect(page.locator("header")).toContainText("Unsaved draft");
+  });
+});
+
+test("a failed list of pipelines does not close the open one", async ({ page }) => {
+  await workspace(async (at) => {
+    let answer = () => {};
+    const waiting = new Promise<void>((done) => (answer = done));
+    await page.route("**/api/v1/pipelines", async (r) => {
+      await waiting;
+      await r.fulfill({ status: 503, json: {} });
+    });
+    await page.route("**/api/v1/open", async (r) => {
+      const response = await r.fetch();
+      if (!response.ok()) return r.fulfill({ response });
+      await r.fulfill({ json: { ...(await response.json()), browse: true } });
+    });
+    await signIn(page, at);
+    await typeInYaml(page, "name: order_fulfillment", " # mine");
+    answer();
+    await expect(page.getByRole("alert")).toContainText("The other pipelines could not be listed.");
+    await expect(page.locator(".yaml")).toContainText("# mine");
+  });
+});
+
+test("pasted lines take the line endings of the file", async ({ page }) => {
+  const text = readFileSync(join(examples, "order_fulfillment.yaml"), "utf8").replaceAll("\n", "\r\n");
+  await workspace(async (at) => {
+    await signIn(page, at);
+    await typeInYaml(page, "name: order_fulfillment", "");
+    await page.locator(".cm-content").evaluate((el) => {
+      const data = new DataTransfer();
+      data.setData("text/plain", "\n  # one\n  # two");
+      el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+    });
+    await expect(page.locator(".cm-line", { hasText: "# two" })).toHaveText("  # two");
+    await button(page, /^Review/).click();
+    await button(page, "Save to the file").click();
+    await expect(page.locator("header")).toContainText("Saved");
+    const written = readFileSync(at.file, "utf8");
+    expect(written).toContain("\r\n  # one\r\n  # two\r\n");
+    expect(written.replace("  # one\r\n  # two\r\n", "")).toBe(text);
+  }, text);
+});
+
+test("a commit that fails keeps its message, and refusals give the reason", async ({ page }) => {
+  await workspace(async (at) => {
+    let state: Record<string, unknown> = { feature_branch: true, can_commit: true, can_publish: false, staged: false, ahead: 0, diff: "-a\n+b\n" };
+    await page.route("**/api/v1/open", async (route) => {
+      const response = await route.fetch();
+      if (!response.ok()) return route.fulfill({ response });
+      await route.fulfill({ json: { ...(await response.json()), tests: undefined, repository: "team/pipelines", git_ref: { branch: "fix", head: "a".repeat(40) } } });
+    });
+    await page.route("**/api/v1/git/*", (route) =>
+      route.request().url().endsWith("/commit")
+        ? route.fulfill({ status: 503, json: {} })
+        : route.fulfill({ json: { branch: "fix", head: "a".repeat(40), repository: "team/pipelines", hash: "", pending_diff: "", push_access: true, ...state } }),
+    );
+    await signIn(page, at);
+    await expect(page.locator(".run")).toContainText("Test runs are not available for this pipeline here.");
+    await button(page, "Changes").click();
+    const git = page.getByRole("region", { name: "Git" });
+    await git.getByLabel("Commit message").fill("Lower the threshold");
+    await button(page, "Commit").click();
+    await expect(git.getByRole("alert")).toContainText("The server is busy.");
+    await expect(git.getByLabel("Commit message")).toHaveValue("Lower the threshold");
+    const again = git.getByRole("button", { name: "Check again" });
+    state = { ...state, can_commit: false };
+    await again.click();
+    await expect(git).toContainText("This file cannot be committed here.");
+    await expect(git).not.toContainText("straight to fix");
+    state = { ...state, staged: true, index_edit: null, ahead: 2 };
+    await page.getByRole("button", { name: "Check for new commits" }).click();
+    await expect(git).toContainText("Unstage it in a Git client");
+    await expect(git).toContainText("These commits cannot be pushed from here");
+  });
+});
+
+/** Parcels, where one bad scan rejects every scan of its parcel. */
+const parcels = `pipeline:
+  name: parcels
+error_handling: { strategy: continue, dlq: { path: ./errors.csv } }
+nodes:
+  - type: source
+    name: scans
+    config:
+      name: scans
+      type: csv
+      path: ./scans.csv
+      options: { has_header: true }
+      correlation_key: parcel
+      schema:
+        - { name: parcel, type: string }
+        - { name: at, type: string }
+  - type: transform
+    name: dated
+    input: scans
+    config:
+      cxl: |
+        emit day = at.to_date("%Y-%m-%d")
+  - type: sink
+    name: out
+    input: dated
+    config: { name: out, type: csv, path: ./out.csv }
+`;
+test("records rejected together are explained instead of miscounted", async ({ page }) => {
+  await workspace(async (at) => {
+    await signIn(page, at);
+    await button(page, "Choose a file").first().click();
+    const send = (text: string) => row(page, "scans").locator("input[type=file]").setInputFiles({ name: "scans.csv", mimeType: "text/csv", buffer: Buffer.from(text) });
+    await send("parcel,at\nA,2026-01-01\nA,later\nB,2026-01-02\n");
+    await expect(page.locator(".run")).toContainText("Stage counts cannot be shown for this data.");
+    await expect(page.locator(".run")).toContainText("record 2 of scans at dated: day could not be converted (later). 2 records would be rejected.");
+    await send("parcel,at\nA,2026-01-01\nB,2026-01-02\n");
+    await tested(page);
+    await expect(row(page, "out")).toContainText("2 would be written");
+  }, parcels);
+});

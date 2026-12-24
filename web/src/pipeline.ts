@@ -160,12 +160,14 @@ const WORDS = /^(emit|filter|distinct|let|trace|use|log|explode)\b/;
 
 export function statements(cxl: string): Statement[] {
   const found: Statement[] = [];
-  for (const [line, raw] of cxl.split("\n").entries()) {
+  const lines = cxl.split("\n");
+  for (const [line, raw] of lines.entries()) {
     const word = raw.match(WORDS)?.[1];
     if (word) found.push({ word, body: raw.slice(word.length).trim(), from: line, to: line + 1 });
     else if (raw.trim() && !raw.trimStart().startsWith("#") && found.length) {
+      // Comments between its lines are part of a statement. Later ones are not.
       const last = found.at(-1)!;
-      last.body += "\n" + raw.trim();
+      last.body += "\n" + lines.slice(last.to, line + 1).join("\n").trimEnd();
       last.to = line + 1;
     }
   }
@@ -185,15 +187,26 @@ export function setStatement(cxl: string, s: Statement, next: string | null) {
   return lines.join("\n");
 }
 
-export type Test = { field: string; op: string; value: string; text: boolean };
+/** Give a statement another name and leave the rest as it is written. */
+export function rename(cxl: string, s: Statement, name: string) {
+  const lines = cxl.split("\n");
+  lines[s.from] = lines[s.from].replace(s.name!, () => name);
+  return lines.join("\n");
+}
+
+export type Test = { field: string; op: string; value: string; text: boolean; date?: boolean };
 export type Condition = { tests: Test[]; join: "and" | "or" };
 
 const TEXT = String.raw`"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'`;
 const TEST = new RegExp(
-  String.raw`^\s*([A-Za-z_][\w.]*?)(?:\s*(==|!=|>=|<=|>|<)\s*(${TEXT}|-?\d+(?:\.\d+)?|true|false|\$vars\.\w+)|\.(contains|starts_with)\((${TEXT})\)|\.(is_null|is_empty)\(\))\s*(and\b|or\b|$)`,
+  String.raw`^\s*([A-Za-z_][\w.]*?)(?:\s*(==|!=|>=|<=|>|<)\s*(${TEXT}|-?\d+(?:\.\d+)?|#\d{4}-\d{2}-\d{2}#|true|false|\$vars\.\w+)|\.(contains|starts_with)\((${TEXT})\)|\.(is_null|is_empty)\(\))\s*(and\b|or\b|$)`,
 );
 
-const bare = (raw: string) => raw.slice(1, -1).replace(/\\(.)/g, "$1");
+// The engine knows these escapes and keeps the backslash of any other.
+const ESCAPES: { [c: string]: string } = { n: "\n", t: "\t", r: "\r", "\\": "\\", '"': '"', "'": "'" };
+const bare = (raw: string) => raw.slice(1, -1).replace(/\\(.)/g, (all, c) => ESCAPES[c] ?? all);
+const quoted = (value: string) =>
+  `"${value.replace(/[\\"\n\t\r]/g, (c) => ({ "\n": "\\n", "\t": "\\t", "\r": "\\r" })[c] ?? `\\${c}`)}"`;
 
 /** A condition made only of comparisons, or undefined for anything else. */
 export function condition(source: string): Condition | undefined {
@@ -205,11 +218,13 @@ export function condition(source: string): Condition | undefined {
     if (!m) return;
     const raw = m[3] ?? m[5] ?? "";
     const text = /^["']/.test(raw);
+    const date = raw.startsWith("#");
     tests.push({
       field: m[1],
       op: m[2] ?? m[4] ?? m[6],
-      value: text ? bare(raw) : raw,
+      value: text ? bare(raw) : date ? raw.slice(1, -1) : raw,
       text,
+      ...(date && { date }),
     });
     rest = rest.slice(m[0].length);
     if (m[7]) joins.add(m[7]);
@@ -222,9 +237,9 @@ export function condition(source: string): Condition | undefined {
 
 export function expression({ tests, join }: Condition) {
   return tests
-    .map(({ field, op, value, text }) => {
+    .map(({ field, op, value, text, date }) => {
       if (op === "is_null" || op === "is_empty") return `${field}.${op}()`;
-      const written = text ? JSON.stringify(value) : value;
+      const written = text ? quoted(value) : date ? `#${value}#` : value;
       return op === "contains" || op === "starts_with"
         ? `${field}.${op}(${written})`
         : `${field} ${op} ${written}`;
@@ -235,12 +250,16 @@ export function expression({ tests, join }: Condition) {
 const NUMERIC = /^(int|integer|float|number|numeric|decimal)$/i;
 export const isNumber = (type?: string) => !!type && NUMERIC.test(type.replace(/\?$/, ""));
 
-/** Quote a typed value unless the field holds numbers or true and false. */
-export function typed(test: Test, type?: string): Test {
+export const isDate = (type?: string) => /^date\??$/i.test(type ?? "");
+export const DATE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
+
+/** Write a value the way its field's type needs it. */
+export function typed({ date: was, ...test }: Test, type?: string): Test {
   const value = test.value.trim();
   const number = /^-?\d+(\.\d+)?$/.test(value);
   if (test.op === "contains" || test.op === "starts_with") return { ...test, text: true };
   if (value.startsWith("$vars.")) return { ...test, value, text: false };
+  if (DATE.test(value) && (isDate(type) || (!type && was))) return { ...test, value, text: false, date: true };
   if (isNumber(type) && number) return { ...test, value, text: false };
   if (/^bool/i.test(type ?? "") && /^(true|false)$/.test(value))
     return { ...test, value, text: false };

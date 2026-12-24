@@ -28,6 +28,8 @@ function headline(counted: Counted, rows: Rows | undefined, filtered: boolean): 
   const { name, kind } = counted;
   const total = rows?.total ?? 0;
   if (!rows) return [name, ""];
+  if (!total && filtered && counted.followed === false)
+    return [`Records cannot be followed to ${name} from these conditions`, ""];
   if (!total)
     return filtered
       ? [`None of these reached ${name}`, "They ended or went elsewhere at an earlier stage."]
@@ -44,10 +46,11 @@ function headline(counted: Counted, rows: Rows | undefined, filtered: boolean): 
 
 const says = (o: Outcome, kind: string) => (o.kind === "unmatched" ? "found no match" : outcome(o, kind));
 
-function consequence(o: Outcome, stage: Stage, one = false) {
+function consequence(o: Outcome, stage: Stage, listed: boolean, one = false) {
   const they = one ? "It" : "They";
   const them = one ? "it" : "them";
   if (o.kind === "unmatched") return `${they} ${one ? "continues" : "continue"} with the looked-up fields empty.`;
+  if (o.kind === "stopped" && !listed) return `A real run would carry on without ${them}. This pipeline names no file for errors, so nothing would list ${them}.`;
   if (o.kind === "stopped") return `A real run would list ${them} in its errors file and carry on without ${them}.`;
   if (o.reason === "no_match") return `${they} ${one ? "is" : "are"} not written to any output or listed as ${one ? "an error" : "errors"}.`;
   if (o.reason === "filter") return `${they} did not fit the rule in ${stage.name}, so ${one ? "it is" : "they are"} not written anywhere.`;
@@ -71,7 +74,7 @@ export function Records(props: Shared & { wide: boolean; onFix: () => void }) {
   const [head] = headline(counted, data, filters.length > 0);
   const shownOutcomes = counted.outcomes.filter((o) => o.shown > 0);
   const focus = shownOutcomes.find(isProblem) ?? (filters.length && shownOutcomes.length === 1 ? shownOutcomes[0] : undefined);
-  const effect = focus && consequence(focus, stage);
+  const effect = focus && consequence(focus, stage, trial.errors_file);
   const pages = Math.max(1, Math.ceil((data?.total ?? 0) / size));
 
   if (single) return <One {...props} row={single} />;
@@ -144,7 +147,7 @@ function Breakdown({ groups, stage, onFilter }: { groups: Groups; stage: string;
               onFilter({
                 id: `${stage} ${groups.field} ${quiet ? "empty" : value}`,
                 label: `${groups.field} is ${value}`,
-                clause: { stage, field: { name: groups.field!, op: quiet ? "empty" : "is", value: quiet ? "" : value } },
+                clause: { stage, field: { name: groups.field!, op: quiet ? "empty" : "same", value: quiet ? "" : value } },
               })
             }
           >
@@ -267,7 +270,7 @@ function One({ host, opened, trial, stage, counted, gone, row, onFix }: Shared &
   const { value } = useAnswer<Record_>(host, opened, trial.trial, { record: { stage: stage.name, id: row.id } }, [], gone);
   const [all, setAll] = useState(false);
   const o = counted.outcomes.find((x) => x.key === row.outcome);
-  const effect = o && consequence(o, stage, true);
+  const effect = o && consequence(o, stage, trial.errors_file, true);
   if (!value || value.after.id !== row.id) return <h2>{stage.name}</h2>;
   const before = new Map(value.before_fields?.map((f, i) => [f, value.before!.cells[i]]) ?? []);
   const lines = value.fields.map((name, i) => {

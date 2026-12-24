@@ -90,6 +90,7 @@ export function does(stage: Stage): string {
     return rule ? `Keeps records where ${sayCondition(rule)}` : "Keeps some of the records";
   }
   if (cxl.some((s) => s.word === "distinct")) return "Leaves out repeats";
+  if (!cxl.length && at(stage.config, "cxl") && string(stage.config, "cxl") === undefined) return "Runs an expression";
   const made = cxl.filter((s) => s.word === "emit" && s.name && s.name !== s.body);
   if (!made.length) return cxl.length ? `Passes on ${cxl.length} fields` : "Passes records on";
   return `Sets ${made.length > 2 ? `${made.length} fields` : list(made.map((s) => s.name!))}`;
@@ -115,6 +116,12 @@ const CATEGORIES: { [key: string]: string } = {
   late_record: "arrived too late",
 };
 
+/** Why the engine rejected a record, naming the field when it did. */
+export function rejection(category?: string, field?: string) {
+  const why = CATEGORIES[category ?? ""] ?? category?.replaceAll("_", " ") ?? "error";
+  return field ? `${field} ${why}` : why;
+}
+
 export function outcome(o: Outcome, kind: string): string {
   switch (o.kind) {
     case "read":
@@ -137,10 +144,8 @@ export function outcome(o: Outcome, kind: string): string {
           : o.reason === "no_match"
             ? "left out, no match"
             : "left out";
-    case "stopped": {
-      const why = CATEGORIES[o.category ?? ""] ?? o.category?.replaceAll("_", " ") ?? "error";
-      return o.field ? `stopped: ${o.field} ${why}` : `stopped: ${why}`;
-    }
+    case "stopped":
+      return `stopped: ${rejection(o.category, o.field)}`;
   }
   return kind === "cull" ? "kept" : "passed";
 }

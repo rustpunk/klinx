@@ -1,9 +1,9 @@
 import { expect, test } from "@playwright/test";
 import { readdirSync, readFileSync } from "node:fs";
 import { insert, insertBefore, note, option, remove, setting } from "../src/edits";
-import { condition, expression, read, setStatement, statements, typed } from "../src/pipeline";
-import { at, setList, setLiteral, setScalar, string } from "../src/yaml";
-import type { Scalar, Sequence } from "../src/yaml";
+import { condition, expression, read, rename, setStatement, statements, typed } from "../src/pipeline";
+import { addValue, at, dropValue, parse, setKey, setLiteral, setScalar, string } from "../src/yaml";
+import type { Mapping, Scalar, Sequence } from "../src/yaml";
 import { lanes } from "../src/lanes";
 
 const folder = new URL("../../examples/pipelines/", import.meta.url);
@@ -130,8 +130,7 @@ test("written values read back as the same text", () => {
   const flow = "a: [1, 'x y']\nb: 'it''s'\n";
   const root = read(`nodes:\n  - { name: a, type: source }\n${flow}`)!.root;
   const text = `nodes:\n  - { name: a, type: source }\n${flow}`;
-  const next = setList(text, at(root, "a") as Sequence, ["p", "q: r"]);
-  expect(next).toContain('a: [p, "q: r"]');
+  expect(addValue(text, at(root, "a") as Sequence, "q: r")).toContain("a: [1, 'x y', \"q: r\"]");
   expect(setScalar(text, at(root, "b") as Scalar, "z")).toContain("b: 'z'");
 });
 
@@ -166,4 +165,81 @@ test("broken YAML is not guessed at", () => {
   expect(read("nodes: [")).toBeUndefined();
   expect(read("a: 1\n---\nb: 2\n")).toBeUndefined();
   expect(read(orders.replace("name: products", "name: orders"))).toBeUndefined();
+});
+
+/** A pipeline with one step whose settings are given as they are written. */
+const step = (config: string, eol = "\n") =>
+  `nodes:\n  - type: aggregate\n    name: a\n    input: b\n    config:\n${config}\n  - type: sink\n    name: z\n    input: a\n`.replaceAll("\n", eol);
+const settings = (text: string) => read(text)!.stages[0].config!;
+const seq = (text: string, key: string) => at(settings(text), key) as Sequence;
+
+test("a list keeps the comments, quotes and references of its other values", () => {
+  const text = step('      group_by:\n        - "region" # billing region\n        # then day\n        - day # local\n        - *more\n      cxl: x');
+  const added = addValue(text, seq(text, "group_by"), "shop")!;
+  expect(added).toBe(text.replace("*more\n", "*more\n        - shop\n"));
+  expect(dropValue(added, seq(added, "group_by"), "shop")).toBe(text);
+  expect(dropValue(text, seq(text, "group_by"), "day")).toBe(text.replace("        - day # local\n", ""));
+  const short = step("      group_by: [\"region\", 'day'] # why");
+  expect(addValue(short, seq(short, "group_by"), "shop")).toBe(short.replace("'day'", "'day', shop"));
+  const last = step("      group_by:\n        - day # local\n      cxl: x");
+  expect(addValue(last, seq(last, "group_by"), "shop")).toBe(last.replace("# local\n", "# local\n        - shop\n"));
+});
+
+test("an option added to settings in braces stays outside comments and commas", () => {
+  for (const [before, after] of [
+    ["{ type: csv, }", "{ type: csv, path: x.csv, }"],
+    ["{ type: csv }", "{ type: csv, path: x.csv }"],
+    ["{}", "{ path: x.csv }"],
+    ["{\n      type: csv,\n      sort: x # why\n    }", "{\n      type: csv,\n      sort: x, path: x.csv # why\n    }"],
+  ]) {
+    const text = `a: ${before}\n`;
+    const map = at(parse(text), "a") as Mapping;
+    const next = setKey(text, map, "path", "x.csv")!;
+    expect(next).toBe(`a: ${after}\n`);
+    expect(string(parse(next), "a", "path")).toBe("x.csv");
+  }
+});
+
+test("settings that are empty or shared are not written a second time", () => {
+  for (const config of ["", " *shared", " # later"]) {
+    const text = `nodes:\n  - type: sink\n    name: a\n    input: b\n    config:${config}\n`;
+    expect(option(text, read(text)!.stages[0], "path", "x"), config).toBeUndefined();
+  }
+});
+
+test("a comment inside a block of text stays inside it", () => {
+  const text = step("      group_by: [day]\n      cxl: |\n        emit n = count(*)\n        # last word");
+  const next = option(text, read(text)!.stages[0], "strategy", "hash")!;
+  expect(next).toBe(text.replace("# last word\n", "# last word\n      strategy: hash\n"));
+});
+
+test("quoted text over several lines is left alone", () => {
+  expect(string(parse("a: 'one\n  two'\n"), "a")).toBeUndefined();
+});
+
+test("renaming a field keeps the comments and layout of its value", () => {
+  const cxl = "emit size = if n > 3\n    # big ones\n    then 'big'\n  else 'small'\n# after\nemit b = 1";
+  const [first] = statements(cxl);
+  expect(first.body).toBe("if n > 3\n    # big ones\n    then 'big'\n  else 'small'");
+  expect(rename(cxl, first, "scale")).toBe(cxl.replace("size", "scale"));
+  expect(setStatement(cxl, first, `emit size = ${first.body}`)).toBe(cxl);
+});
+
+test("text in a condition means the same after an edit", () => {
+  for (const source of [String.raw`a == "x\ny" and b == 1`, String.raw`a == "C:\\data\\new"`, String.raw`a == "say \"hi\"\t"`]) {
+    const rule = condition(source)!;
+    expect(expression(rule)).toBe(source);
+  }
+  // The engine keeps the backslash of an escape it does not know.
+  expect(condition(String.raw`a == "C:\data"`)!.tests[0].value).toBe(String.raw`C:\data`);
+  expect(expression(condition(String.raw`a == "C:\data"`)!)).toBe(String.raw`a == "C:\\data"`);
+});
+
+test("a date is compared as a date", () => {
+  const rule = condition("day >= #2024-02-01#")!;
+  expect(rule.tests[0].value).toBe("2024-02-01");
+  expect(expression(rule)).toBe("day >= #2024-02-01#");
+  const write = (value: string, type: string) => expression({ join: "and", tests: [typed({ field: "day", op: ">=", value, text: true }, type)] });
+  expect(write("2024-03-09", "date")).toBe("day >= #2024-03-09#");
+  expect(write("2024-03-09", "string")).toBe('day >= "2024-03-09"');
 });

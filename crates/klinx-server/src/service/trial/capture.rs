@@ -3,18 +3,22 @@
 //! Every distinct value is stored once and each column is a list of value
 //! numbers. A field that passes unchanged through ten stages therefore costs
 //! ten small lists and one copy of its text.
-use crate::compile::trial::{Input, Kind, Leaves, ORIGIN, ROW, Report, Stage};
+use crate::compile::trial::{Input, Kind, Leaves, ORIGIN, ROW, Report, Stage, Stop};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
 
 const NONE: u32 = u32::MAX;
 const PAGE: usize = 200;
+/// The most one run may hold. Records that share few fields would otherwise
+/// need far more room here than in the text the engine produced.
+const MOST: usize = 512 * 1024 * 1024;
 
 enum Cell {
     Null,
     Text(Box<str>),
-    Number(Box<str>, f64),
+    Number(Box<str>),
     Bool(bool),
     /// A list or map, as JSON.
     Nested(Box<str>),
@@ -26,7 +30,7 @@ impl Cell {
             Self::Null => Value::Null,
             Self::Text(text) => json!(text),
             // Digits survive as text. A JavaScript number would round some.
-            Self::Number(text, _) => json!({ "n": text }),
+            Self::Number(text) => json!({ "n": text }),
             Self::Bool(value) => json!({ "b": value }),
             Self::Nested(text) => json!({ "j": text }),
         }
@@ -34,18 +38,70 @@ impl Cell {
     fn text(&self) -> &str {
         match self {
             Self::Null => "",
-            Self::Text(t) | Self::Number(t, _) | Self::Nested(t) => t,
+            Self::Text(t) | Self::Number(t) | Self::Nested(t) => t,
             Self::Bool(true) => "true",
             Self::Bool(false) => "false",
         }
     }
-    fn order(&self) -> (u8, f64, &str) {
-        match self {
-            Self::Number(_, n) => (0, *n, ""),
-            Self::Null => (2, 0., ""),
-            other => (1, 0., other.text()),
-        }
+    /// Numbers, then text, then nothing. `numeric` reads text as numbers.
+    fn compare(&self, other: &Self, numeric: bool) -> Ordering {
+        let kind = |cell: &Self| match cell {
+            Self::Number(_) => 0,
+            _ if cell.text().is_empty() => 2,
+            _ if numeric => 0,
+            _ => 1,
+        };
+        let (a, b) = (self.text(), other.text());
+        kind(self)
+            .cmp(&kind(other))
+            .then_with(|| match kind(self) {
+                0 => compare(a, b).unwrap_or(Ordering::Equal),
+                _ => Ordering::Equal,
+            })
+            .then_with(|| a.cmp(b))
     }
+}
+
+/// Sign, whole digits and decimals of a plain number, without padding.
+fn plain(text: &str) -> Option<(bool, &str, &str)> {
+    let (negative, rest) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text),
+    };
+    let (whole, part) = rest.split_once('.').unwrap_or((rest, ""));
+    if whole.is_empty() || !(whole.bytes().chain(part.bytes())).all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let (whole, part) = (whole.trim_start_matches('0'), part.trim_end_matches('0'));
+    Some((negative && (whole, part) != ("", ""), whole, part))
+}
+
+fn float(text: &str) -> Option<f64> {
+    let plain = |b: u8| b.is_ascii_digit() || b"+-.eE".contains(&b);
+    text.parse()
+        .ok()
+        .filter(|n: &f64| n.is_finite() && text.bytes().all(plain))
+}
+
+/// Compare two numbers by their digits, so long ones are not rounded first.
+fn compare(a: &str, b: &str) -> Option<Ordering> {
+    let (Some(x), Some(y)) = (plain(a), plain(b)) else {
+        return Some(float(a)?.total_cmp(&float(b)?));
+    };
+    if x.0 != y.0 {
+        return Some(y.0.cmp(&x.0));
+    }
+    let size =
+        x.1.len()
+            .cmp(&y.1.len())
+            .then_with(|| (x.1, x.2).cmp(&(y.1, y.2)));
+    Some(if x.0 { size.reverse() } else { size })
+}
+
+/// Text that is a number written the usual way, unlike a code such as `007`.
+fn counts(text: &str) -> bool {
+    let digits = text.trim_start_matches('-');
+    float(text).is_some() && (!digits.starts_with('0') || digits == "0" || digits.starts_with("0."))
 }
 
 struct Column {
@@ -58,6 +114,8 @@ struct Table {
     row: Vec<u32>,
     origin: Vec<u32>,
     len: usize,
+    /// Records a source could not read. They follow the ones it could.
+    rejected: Vec<Stop>,
 }
 
 /// A record at a stage: one it passed on, or one that ended there.
@@ -119,7 +177,15 @@ pub(super) struct Capture {
     cells: Vec<Cell>,
     tables: Vec<Table>,
     levels: Vec<Level>,
-    pub failure: Option<String>,
+    errors_file: bool,
+    failure: Option<String>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(super) enum Problem {
+    /// The worker did not send what its header describes.
+    Unreadable,
+    TooLarge,
 }
 
 #[derive(Clone, Deserialize)]
@@ -146,7 +212,10 @@ enum Test {
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Op {
+    /// Equal as a person would say it, whatever the case or padding.
     Is,
+    /// This value exactly, as listed in a breakdown.
+    Same,
     Contains,
     Above,
     Below,
@@ -163,87 +232,85 @@ pub(super) struct Sort {
 
 type Marks = Vec<Vec<bool>>;
 
-fn read(
-    line: &str,
-    cells: &mut Vec<Cell>,
-    seen: &mut HashMap<String, u32>,
-    table: &mut Table,
-    index: &mut HashMap<String, usize>,
-) -> Option<()> {
-    let object: serde_json::Map<String, Value> = serde_json::from_str(line).ok()?;
-    let row = table.len;
-    for (name, value) in object {
-        let key = serde_json::to_string(&value).ok()?;
-        let next = cells.len() as u32;
-        let id = *seen.entry(key.clone()).or_insert_with(|| {
-            cells.push(match value {
-                Value::Null => Cell::Null,
-                Value::Bool(b) => Cell::Bool(b),
-                Value::Number(n) => {
-                    let text = n.to_string();
-                    let number = text.parse().unwrap_or(f64::NAN);
-                    Cell::Number(text.into(), number)
-                }
-                Value::String(s) => Cell::Text(s.into()),
-                _ => Cell::Nested(key.into()),
-            });
-            next
-        });
-        let column = match name.as_str() {
-            ROW => &mut table.row,
-            ORIGIN => &mut table.origin,
-            _ => {
-                let at = *index.entry(name.clone()).or_insert_with(|| {
-                    table.columns.push(Column {
-                        name,
-                        values: vec![],
-                    });
-                    table.columns.len() - 1
-                });
-                &mut table.columns[at].values
-            }
-        };
-        column.resize(row, NONE);
-        column.push(id);
+/// Builds tables while watching how much room they take.
+struct Builder {
+    cells: Vec<Cell>,
+    seen: HashMap<String, u32>,
+    left: usize,
+}
+
+impl Builder {
+    fn spend(&mut self, bytes: usize) -> Result<(), Problem> {
+        self.left = self.left.checked_sub(bytes).ok_or(Problem::TooLarge)?;
+        Ok(())
     }
-    table.len += 1;
-    Some(())
+
+    fn intern(&mut self, value: Value) -> Result<u32, Problem> {
+        let key = serde_json::to_string(&value).map_err(|_| Problem::Unreadable)?;
+        if let Some(id) = self.seen.get(&key) {
+            return Ok(*id);
+        }
+        // The text is held twice while building, plus the map's own entry.
+        self.spend(2 * key.len() + 3 * size_of::<Cell>())?;
+        let id = self.cells.len() as u32;
+        self.cells.push(match value {
+            Value::Null => Cell::Null,
+            Value::Bool(b) => Cell::Bool(b),
+            Value::Number(n) => Cell::Number(n.to_string().into()),
+            Value::String(s) => Cell::Text(s.into()),
+            _ => Cell::Nested(key.as_str().into()),
+        });
+        self.seen.insert(key, id);
+        Ok(id)
+    }
+
+    fn add(
+        &mut self,
+        table: &mut Table,
+        index: &mut HashMap<String, usize>,
+        record: impl IntoIterator<Item = (String, Value)>,
+    ) -> Result<(), Problem> {
+        let row = table.len;
+        for (name, value) in record {
+            let id = self.intern(value)?;
+            let column = match name.as_str() {
+                ROW => &mut table.row,
+                ORIGIN => &mut table.origin,
+                _ => {
+                    let at = match index.get(&name) {
+                        Some(at) => *at,
+                        None => {
+                            // Earlier records are filled in for a new field.
+                            self.spend((row + 1) * size_of::<u32>())?;
+                            table.columns.push(Column {
+                                name: name.clone(),
+                                values: vec![],
+                            });
+                            index.insert(name, table.columns.len() - 1);
+                            table.columns.len() - 1
+                        }
+                    };
+                    &mut table.columns[at].values
+                }
+            };
+            column.resize(row, NONE);
+            column.push(id);
+        }
+        table.len += 1;
+        self.spend((table.columns.len() + 2) * size_of::<u32>())
+    }
 }
 
 impl Capture {
-    pub(super) fn new(report: Report, mut bytes: &[u8]) -> Option<Self> {
-        let mut cells = vec![Cell::Null];
-        let mut seen = HashMap::from([("null".to_owned(), 0)]);
-        let mut tables = vec![];
-        for length in &report.tables {
-            let (table, rest) = bytes.split_at_checked(*length as usize)?;
-            bytes = rest;
-            let mut result = Table {
-                columns: vec![],
-                row: vec![],
-                origin: vec![],
-                len: 0,
-            };
-            let mut index = HashMap::new();
-            // A run that failed can leave its last line unfinished.
-            for line in std::str::from_utf8(table).ok()?.lines() {
-                if read(line, &mut cells, &mut seen, &mut result, &mut index).is_none() {
-                    break;
-                }
-            }
-            for column in &mut result.columns {
-                column.values.resize(result.len, NONE);
-            }
-            result.row.resize(result.len, NONE);
-            result.origin.resize(result.len, NONE);
-            tables.push(result);
-        }
-        drop(seen);
-        let mut capture = Self {
-            cells,
-            tables,
-            levels: vec![],
-            failure: report.failure,
+    pub(super) fn new(report: Report, bytes: &[u8]) -> Result<Self, Problem> {
+        Self::within(MOST, report, bytes)
+    }
+
+    fn within(limit: usize, report: Report, mut bytes: &[u8]) -> Result<Self, Problem> {
+        let mut builder = Builder {
+            cells: vec![Cell::Null],
+            seen: HashMap::from([("null".to_owned(), 0)]),
+            left: limit,
         };
         let mut stops: HashMap<&str, HashMap<u64, Vec<_>>> = HashMap::new();
         for stop in &report.stops {
@@ -254,6 +321,61 @@ impl Capture {
                 .or_default()
                 .push(stop);
         }
+        let mut tables = vec![];
+        for (at, length) in report.tables.iter().enumerate() {
+            let (table, rest) = bytes
+                .split_at_checked(*length as usize)
+                .ok_or(Problem::Unreadable)?;
+            bytes = rest;
+            let mut result = Table {
+                columns: vec![],
+                row: vec![],
+                origin: vec![],
+                len: 0,
+                rejected: vec![],
+            };
+            let mut index = HashMap::new();
+            let table = std::str::from_utf8(table).map_err(|_| Problem::Unreadable)?;
+            for line in table.lines() {
+                // A run that failed can leave its last line unfinished.
+                let Ok(record) = serde_json::from_str::<serde_json::Map<_, _>>(line) else {
+                    break;
+                };
+                builder.add(&mut result, &mut index, record)?;
+            }
+            let source = report
+                .stages
+                .iter()
+                .find(|s| s.kind == Kind::Source && s.outputs.iter().any(|o| o.table == Some(at)));
+            let rejected = report
+                .stops
+                .iter()
+                .filter(|stop| source.is_some_and(|s| s.name == stop.stage));
+            for stop in rejected {
+                let mut record: serde_json::Map<_, _> = stop
+                    .record
+                    .iter()
+                    .map(|(name, text)| (name.clone(), json!(text)))
+                    .collect();
+                record.insert(ROW.into(), json!(stop.row));
+                record.insert(ORIGIN.into(), json!(stop.origin));
+                builder.add(&mut result, &mut index, record)?;
+                result.rejected.push(stop.clone());
+            }
+            for column in &mut result.columns {
+                column.values.resize(result.len, NONE);
+            }
+            result.row.resize(result.len, NONE);
+            result.origin.resize(result.len, NONE);
+            tables.push(result);
+        }
+        let mut capture = Self {
+            cells: builder.cells,
+            tables,
+            levels: vec![],
+            errors_file: report.errors_file,
+            failure: report.failure,
+        };
         // Authors may declare stages in any order. Build each one after the
         // stages it reads, and keep the authored order for display.
         let names: HashMap<_, _> = report
@@ -277,13 +399,16 @@ impl Capture {
                 built[at] = Some(level);
             }
         }
-        capture.levels = built.into_iter().collect::<Option<_>>()?;
-        Some(capture)
+        capture.levels = built
+            .into_iter()
+            .collect::<Option<_>>()
+            .ok_or(Problem::Unreadable)?;
+        Ok(capture)
     }
 
     fn number(&self, cell: u32) -> Option<u64> {
         match self.cells.get(cell as usize)? {
-            Cell::Number(text, _) => text.parse().ok(),
+            Cell::Number(text) => text.parse().ok(),
             _ => None,
         }
     }
@@ -301,7 +426,7 @@ impl Capture {
         stage: &Stage,
         built: &[Option<Level>],
         names: &HashMap<String, usize>,
-        stops: Option<&HashMap<u64, Vec<&crate::compile::trial::Stop>>>,
+        stops: Option<&HashMap<u64, Vec<&Stop>>>,
     ) -> Level {
         // Everything that arrived, except rows only used to look things up.
         let mut arrived: Vec<Parent> = vec![];
@@ -397,12 +522,14 @@ impl Capture {
                 continue;
             };
             let table = &self.tables[at];
+            let good = table.len - table.rejected.len();
             let first = level.outcomes.len() as u32;
             level.outcomes.extend(match (&output.port, stage.kind) {
                 (Some(port), _) => vec![Outcome {
                     port: Some(port.clone()),
                     ..plain(&format!("to:{port}"), "to")
                 }],
+                (None, Kind::Source) if good == 0 && table.len > 0 => vec![],
                 (None, Kind::Source) => vec![plain("read", "read")],
                 (None, Kind::Aggregate) => vec![plain("groups", "groups")],
                 (None, Kind::Combine) if matched.is_some() => {
@@ -410,7 +537,7 @@ impl Capture {
                 }
                 _ => vec![plain("passed", "passed")],
             });
-            for i in 0..table.len {
+            for i in 0..good {
                 let parent = if stage.kind == Kind::Source || grouping {
                     UNKNOWN
                 } else {
@@ -433,6 +560,9 @@ impl Capture {
                 });
             }
         }
+        if stage.kind == Kind::Source {
+            self.unread(&mut level);
+        }
         if grouping {
             // Groups finish in no fixed order. Show them in key order, so two
             // tests of one draft look the same.
@@ -441,16 +571,12 @@ impl Capture {
                     .group_by
                     .iter()
                     .map(|field| {
-                        let part = |e| self.cell(e, field).unwrap_or(&Cell::Null).order();
-                        let (x, y) = (part(a), part(b));
-                        x.0.cmp(&y.0)
-                            .then_with(|| x.1.total_cmp(&y.1))
-                            .then_with(|| x.2.cmp(y.2))
+                        let part = |e| self.cell(e, field).unwrap_or(&Cell::Null);
+                        part(a).compare(part(b), false)
                     })
                     .find(|o| o.is_ne())
-                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .unwrap_or(Ordering::Equal)
             });
-            level.traced = self.join(&mut level, &arrived, built);
         }
         // Without links an unmatched record cannot be told from a matched one.
         if matched.is_some() && !level.traced {
@@ -460,6 +586,23 @@ impl Capture {
             level.outcomes = vec![plain("passed", "passed")];
         }
         level.fields = self.fields(&level.events);
+        if grouping {
+            // A total that could not be worked out leaves no group behind, and
+            // the engine does not say which.
+            level.seen &= !stops
+                .into_iter()
+                .flat_map(HashMap::values)
+                .flatten()
+                .any(|s| s.reason == "aggregate_finalize");
+            let groups = level.events.len();
+            self.endings(&mut level, &arrived, built, stops, &by_row, false);
+            let ended: std::collections::HashSet<_> = level.events[groups..]
+                .iter()
+                .map(|e| (e.parent.stage, e.parent.event))
+                .collect();
+            arrived.retain(|p| !ended.contains(&(p.stage, p.event)));
+            level.traced = self.join(&mut level, groups, &arrived, built);
+        }
         // After a failure, a record that did not leave may only be unfinished.
         if stage.kind != Kind::Source
             && !grouping
@@ -467,7 +610,7 @@ impl Capture {
             && level.seen
             && self.failure.is_none()
         {
-            self.endings(&mut level, &arrived, built, stops, &by_row);
+            self.endings(&mut level, &arrived, built, stops, &by_row, true);
         } else if stage.kind == Kind::Source {
             level.received = level.events.len() as u64;
         }
@@ -513,22 +656,59 @@ impl Capture {
         level
     }
 
+    /// Records a source rejected, placed among the others as they were read.
+    fn unread(&self, level: &mut Level) {
+        let Some(at) = level.stage.outputs.first().and_then(|o| o.table) else {
+            return;
+        };
+        let table = &self.tables[at];
+        if table.rejected.is_empty() {
+            return;
+        }
+        let good = table.len - table.rejected.len();
+        let mut reasons = BTreeMap::new();
+        for (i, stop) in table.rejected.iter().enumerate() {
+            let outcome = level.stopped(&mut reasons, stop);
+            level.events.push(Event {
+                table: at as u32,
+                row: (good + i) as u32,
+                outcome,
+                parent: UNKNOWN,
+            });
+        }
+        level
+            .events
+            .sort_by_key(|e| self.number(table.row[e.row as usize]));
+        for (index, event) in level.events.iter().enumerate() {
+            if let Some(stop) = (event.row as usize)
+                .checked_sub(good)
+                .and_then(|i| table.rejected.get(i))
+            {
+                level
+                    .stops
+                    .insert(index as u32, (stop.field.clone(), stop.value.clone()));
+            }
+        }
+    }
+
     /// Records that arrived and did not leave, with the engine's reason.
+    /// Unless `silent`, only those for which the engine gave one.
     fn endings(
         &self,
         level: &mut Level,
         arrived: &[Parent],
         built: &[Option<Level>],
-        stops: Option<&HashMap<u64, Vec<&crate::compile::trial::Stop>>>,
+        stops: Option<&HashMap<u64, Vec<&Stop>>>,
         by_row: &HashMap<u64, Vec<(Parent, Option<&str>)>>,
+        silent: bool,
     ) {
         let left: std::collections::HashSet<_> = level
             .events
             .iter()
             .map(|e| (e.parent.stage, e.parent.event))
             .collect();
-        let mut reasons: BTreeMap<(String, String), u32> = BTreeMap::new();
-        let mut silent = None;
+        let mut reasons = BTreeMap::new();
+        let mut unexplained = None;
         for parent in arrived {
             if left.contains(&(parent.stage, parent.event)) {
                 continue;
@@ -555,22 +735,10 @@ impl Capture {
                     level
                         .stops
                         .insert(event, (stop.field.clone(), stop.value.clone()));
-                    *reasons
-                        .entry((stop.reason.clone(), stop.field.clone()))
-                        .or_insert_with(|| {
-                            level.outcomes.push(Outcome {
-                                key: format!("stopped:{}:{}", stop.reason, stop.field),
-                                kind: "stopped",
-                                port: None,
-                                reason: None,
-                                category: Some(stop.reason.clone()),
-                                field: Some(stop.field.clone()).filter(|f| !f.is_empty()),
-                                ends: true,
-                            });
-                            level.outcomes.len() as u32 - 1
-                        })
+                    level.stopped(&mut reasons, stop)
                 }
-                None => *silent.get_or_insert_with(|| {
+                None if !silent => continue,
+                None => *unexplained.get_or_insert_with(|| {
                     level.outcomes.push(Outcome {
                         key: "left_out".into(),
                         kind: "left_out",
@@ -598,12 +766,19 @@ impl Capture {
 
     /// Give every arriving record its group. The engine can split one key
     /// into several groups, which makes the group of a record uncertain.
-    fn join(&self, level: &mut Level, arrived: &[Parent], built: &[Option<Level>]) -> bool {
+    /// The first `count` events are groups, and records that failed follow.
+    fn join(
+        &self,
+        level: &mut Level,
+        count: usize,
+        arrived: &[Parent],
+        built: &[Option<Level>],
+    ) -> bool {
         if level.stage.group_by.is_empty() {
-            if level.events.len() == 1 {
+            if count == 1 {
                 level.joined = arrived.iter().map(|p| ((p.stage, p.event), 0)).collect();
             }
-            return level.events.len() == 1;
+            return count == 1;
         }
         let key = |table: &Table, row: usize| -> Option<Vec<u32>> {
             level
@@ -622,7 +797,7 @@ impl Capture {
                 .collect()
         };
         let mut groups = HashMap::new();
-        for (index, event) in level.events.iter().enumerate() {
+        for (index, event) in level.events[..count].iter().enumerate() {
             let Some(key) = key(&self.tables[event.table as usize], event.row as usize) else {
                 return false;
             };
@@ -693,22 +868,31 @@ impl Capture {
                     }
                 }
                 Test::Field { name, op, value } => {
-                    let number: Option<f64> = value.trim().parse().ok();
-                    if matches!(op, Op::Above | Op::Below) && number.is_none() {
+                    let said = value.trim();
+                    if matches!(op, Op::Above | Op::Below) && compare(said, said).is_none() {
                         return None;
                     }
-                    let wanted = value.trim().to_lowercase();
+                    let wanted = said.to_lowercase();
+                    let numeric = counts(said);
                     for (mark, event) in marks[at].iter_mut().zip(&level.events) {
                         let cell = self.cell(event, name).unwrap_or(&Cell::Null);
-                        *mark = match (op, cell) {
-                            (Op::Empty, c) => c.text().is_empty(),
-                            (_, Cell::Null) => false,
-                            (Op::Is, Cell::Number(_, n)) if number.is_some() => Some(*n) == number,
-                            (Op::Is, c) => c.text().to_lowercase() == wanted,
-                            (Op::Contains, c) => c.text().to_lowercase().contains(&wanted),
-                            (Op::Above, Cell::Number(_, n)) => number.is_some_and(|v| *n > v),
-                            (Op::Below, Cell::Number(_, n)) => number.is_some_and(|v| *n < v),
-                            _ => false,
+                        let text = cell.text();
+                        *mark = match op {
+                            Op::Empty => text.is_empty(),
+                            Op::Same => text == value && !matches!(cell, Cell::Null),
+                            Op::Is => {
+                                !matches!(cell, Cell::Null)
+                                    && (text.trim().to_lowercase() == wanted
+                                        || numeric
+                                            && counts(text)
+                                            && compare(text, said) == Some(Ordering::Equal))
+                            }
+                            Op::Contains => {
+                                !matches!(cell, Cell::Null) && text.to_lowercase().contains(&wanted)
+                            }
+                            // Exact decimals arrive as text, so text counts too.
+                            Op::Above => compare(text, said) == Some(Ordering::Greater),
+                            Op::Below => compare(text, said) == Some(Ordering::Less),
                         };
                     }
                 }
@@ -734,17 +918,14 @@ impl Capture {
         let place = order.iter().position(|i| *i == at).unwrap_or(0);
         for i in order[..=place].iter().rev() {
             let level = &self.levels[*i];
-            if level.stage.kind == Kind::Aggregate {
-                for ((stage, event), group) in &level.joined {
-                    if marks[*i][*group as usize] {
-                        marks[*stage as usize][*event as usize] = true;
-                    }
+            for ((stage, event), group) in &level.joined {
+                if marks[*i][*group as usize] {
+                    marks[*stage as usize][*event as usize] = true;
                 }
-            } else {
-                for (index, event) in level.events.iter().enumerate() {
-                    if marks[*i][index] && event.parent != UNKNOWN {
-                        marks[event.parent.stage as usize][event.parent.event as usize] = true;
-                    }
+            }
+            for (index, event) in level.events.iter().enumerate() {
+                if marks[*i][index] && event.parent != UNKNOWN {
+                    marks[event.parent.stage as usize][event.parent.event as usize] = true;
                 }
             }
         }
@@ -769,6 +950,53 @@ impl Capture {
                 }
             }
         }
+    }
+
+    /// The stages where a condition on this one cannot be answered. Records
+    /// are not followed through rows that were only looked up, or past a
+    /// stage that does not say which records it made its own from.
+    fn unanswered(&self, at: usize) -> Vec<bool> {
+        #[derive(Clone, Copy, PartialEq, PartialOrd)]
+        enum Reach {
+            Apart,
+            Followed,
+            Lost,
+        }
+        let order = self.order();
+        let place = order.iter().position(|i| *i == at).unwrap_or(0);
+        let mut reach = vec![Reach::Apart; self.levels.len()];
+        reach[at] = Reach::Followed;
+        let step = |level: &Level, input: &Input, from: Reach| match from {
+            Reach::Followed if input.lookup || !level.traced => Reach::Lost,
+            other => other,
+        };
+        let raise = |to: &mut Reach, by: Reach| {
+            if by > *to {
+                *to = by;
+            }
+        };
+        for i in order[..=place].iter().rev() {
+            for input in &self.levels[*i].stage.inputs {
+                if let Some(from) = self.find(&input.stage) {
+                    let by = step(&self.levels[*i], input, reach[*i]);
+                    raise(&mut reach[from], by);
+                }
+            }
+        }
+        // Stages before this one were settled above. Start again from here.
+        let before = reach.clone();
+        for i in &order[place + 1..] {
+            for input in &self.levels[*i].stage.inputs {
+                let from = self
+                    .find(&input.stage)
+                    .filter(|f| *f == at || before[*f] == Reach::Apart);
+                if let Some(from) = from {
+                    let by = step(&self.levels[*i], input, reach[from]);
+                    raise(&mut reach[*i], by);
+                }
+            }
+        }
+        reach.into_iter().map(|r| r == Reach::Lost).collect()
     }
 
     /// Every stage after the stages it reads.
@@ -796,6 +1024,15 @@ impl Capture {
 
     pub(super) fn summary(&self, clauses: &[Clause]) -> Option<Value> {
         let marks = self.marks(clauses)?;
+        let mut lost = vec![false; self.levels.len()];
+        for clause in clauses {
+            for (lost, more) in lost
+                .iter_mut()
+                .zip(self.unanswered(self.find(&clause.stage)?))
+            {
+                *lost |= more;
+            }
+        }
         let stages: Vec<_> = self
             .levels
             .iter()
@@ -845,10 +1082,11 @@ impl Capture {
                     "inputs": level.stage.inputs, "group_by": level.stage.group_by,
                     "received": level.received, "out": out, "outcomes": outcomes,
                     "fields": fields, "traced": level.traced, "seen": level.seen,
+                    "followed": !lost[at],
                 })
             })
             .collect();
-        Some(json!({"stages": stages, "failure": self.failure}))
+        Some(json!({"stages": stages, "failure": self.failure, "errors_file": self.errors_file}))
     }
 
     fn chosen(&self, stage: &str, clauses: &[Clause]) -> Option<(usize, Vec<u32>)> {
@@ -890,22 +1128,21 @@ impl Capture {
         let (at, mut rows) = self.chosen(stage, clauses)?;
         let level = &self.levels[at];
         if let Some(sort) = sort {
-            let order = |id: &u32| {
+            let cell = |id: &u32| {
                 self.cell(&level.events[*id as usize], &sort.field)
                     .unwrap_or(&Cell::Null)
-                    .order()
             };
+            // Exact decimals arrive as text. Sort by value if all of it is.
+            let numeric = rows.iter().map(cell).all(|c| {
+                let text = c.text();
+                text.is_empty() || compare(text, text).is_some()
+            });
             rows.sort_by(|a, b| {
-                let (x, y) = (order(a), order(b));
-                let values = x.1.total_cmp(&y.1).then_with(|| x.2.cmp(y.2));
+                let (x, y) = (cell(a), cell(b));
+                let values = x.compare(y, numeric);
                 // Empty values stay last in both directions.
-                x.0.cmp(&y.0)
-                    .then(if sort.descending {
-                        values.reverse()
-                    } else {
-                        values
-                    })
-                    .then(a.cmp(b))
+                let turn = sort.descending && !x.text().is_empty() && !y.text().is_empty();
+                (if turn { values.reverse() } else { values }).then(a.cmp(b))
             });
         }
         let page: Vec<_> = rows
@@ -984,20 +1221,19 @@ impl Capture {
         if !level.fields.iter().any(|f| f == field) {
             return None;
         }
-        let mut counts: HashMap<(u8, &str), (u64, Value)> = HashMap::new();
+        let mut counts: HashMap<&str, (u64, Value)> = HashMap::new();
         for id in &rows {
             let cell = self
                 .cell(&level.events[*id as usize], field)
                 .unwrap_or(&Cell::Null);
-            let kind = matches!(cell, Cell::Null) as u8;
             counts
-                .entry((kind, cell.text()))
+                .entry(cell.text())
                 .or_insert_with(|| (0, cell.wire()))
                 .0 += 1;
         }
         let distinct = counts.len();
         let mut top: Vec<_> = counts.into_iter().collect();
-        top.sort_by(|a, b| b.1.0.cmp(&a.1.0).then_with(|| a.0.cmp(&b.0)));
+        top.sort_by(|a, b| b.1.0.cmp(&a.1.0).then_with(|| a.0.cmp(b.0)));
         top.truncate(20);
         let top: Vec<_> = top
             .into_iter()
@@ -1015,15 +1251,13 @@ impl Capture {
             "fields": level.fields,
             "after": self.wire(level, id, &level.fields),
         });
-        if level.stage.kind == Kind::Aggregate {
-            if level.traced {
-                value["members"] = json!(level.joined.values().filter(|g| **g == id).count());
-            }
-        } else if event.parent != UNKNOWN {
+        if event.parent != UNKNOWN {
             let from = &self.levels[event.parent.stage as usize];
             value["from"] = json!(from.stage.name);
             value["before_fields"] = json!(from.fields);
             value["before"] = self.wire(from, event.parent.event, &from.fields);
+        } else if level.stage.kind == Kind::Aggregate && level.traced {
+            value["members"] = json!(level.joined.values().filter(|g| **g == id).count());
         }
         Some(value)
     }
@@ -1115,6 +1349,24 @@ impl Capture {
 }
 
 impl Level {
+    /// The outcome for this reason, listed the first time it is needed.
+    fn stopped(&mut self, reasons: &mut BTreeMap<(String, String), u32>, stop: &Stop) -> u32 {
+        *reasons
+            .entry((stop.reason.clone(), stop.field.clone()))
+            .or_insert_with(|| {
+                self.outcomes.push(Outcome {
+                    key: format!("stopped:{}:{}", stop.reason, stop.field),
+                    kind: "stopped",
+                    port: None,
+                    reason: None,
+                    category: Some(stop.reason.clone()),
+                    field: Some(stop.field.clone()).filter(|f| !f.is_empty()),
+                    ends: true,
+                });
+                self.outcomes.len() as u32 - 1
+            })
+    }
+
     fn supplies(&self, input: &Input) -> bool {
         self.stage
             .outputs

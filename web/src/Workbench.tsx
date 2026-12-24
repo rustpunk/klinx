@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
+import { Failed } from "./api";
 import type { Clause, Refused } from "./api";
 import { Changes, FieldsLens, Records } from "./Details";
 import { Versions } from "./Versions";
@@ -7,6 +8,7 @@ import type { Earlier } from "./Versions";
 import type { Filter } from "./Details";
 import type { Edit } from "./edits";
 import { StageForm } from "./StageForm";
+import { explain } from "./host";
 import type { Data, Host, Opened } from "./host";
 import { Pick, Tabs } from "./parts";
 import { read } from "./pipeline";
@@ -15,7 +17,7 @@ import { Steps } from "./Steps";
 import type { Mark } from "./Steps";
 import { useCompiled, useRuns } from "./useRuns";
 import type { Inputs } from "./useRuns";
-import { count, does, hasProblem, list, outcome } from "./words";
+import { count, does, hasProblem, list, outcome, rejection } from "./words";
 import { YamlPane, units } from "./YamlPane";
 import type { Problem } from "./YamlPane";
 import { at, string } from "./yaml";
@@ -72,6 +74,14 @@ function whyRefused(why: Refused["refused"]): [string, string?] {
   if (why === "external") return ["This pipeline runs shared steps from another file. Test runs cannot include those yet, so records are not shown."];
   if (why === "limit") return ["This test needed more time or memory than a test run may use. Test with a smaller file."];
   if (why === "too_large") return ["The test files are too large together. Use less than 32 MB."];
+  if ("together" in why) {
+    const { first, rejected } = why.together;
+    const value = first.value ? ` (${first.value})` : "";
+    return [
+      "Stage counts cannot be shown for this data. In this pipeline one failed record also rejects the others in its group or file.",
+      `The first failure is record ${count(first.row)}${first.origin && first.origin !== first.stage ? ` of ${first.origin}` : ""} at ${first.stage}: ${rejection(first.reason, first.field)}${value}. ${count(rejected)} ${rejected === 1 ? "record" : "records"} would be rejected.`,
+    ];
+  }
   if ("missing_input" in why) return [`Choose a file to test ${why.missing_input} with.`];
   return ["The draft has a problem, so it could not be tested.", why.invalid];
 }
@@ -85,6 +95,7 @@ export function Workbench({
   account,
   save,
   git,
+  notice,
   onDirty,
 }: {
   host: Host;
@@ -95,6 +106,8 @@ export function Workbench({
   save: SaveState;
   /** Commit and push, when the pipeline is in a linked repository. */
   git?: (dirty: boolean) => ReactNode;
+  /** Something went wrong outside the pipeline itself. */
+  notice?: ReactNode;
   onDirty: (dirty: boolean) => void;
 }) {
   const saved = opened.document.text;
@@ -163,8 +176,12 @@ export function Workbench({
     host
       .ask<{ stages: NonNullable<typeof shown>["result"]["stages"] }>(opened.document.id, trial, "stages", only, stop.signal)
       .then((r) => setNarrowed({ key: narrowKey, stages: r.stages }))
-      .catch(() => {
-        if (!stop.signal.aborted) start();
+      .catch((error) => {
+        if (stop.signal.aborted) return;
+        // Only a run the server has let go is worth repeating.
+        if (error instanceof Failed && error.status === 404) return start();
+        setFilters(active.slice(0, -1));
+        setSaid(`That could not be shown. ${explain(error)}`);
       });
     return () => stop.abort();
   }, [narrowKey]);
@@ -228,12 +245,14 @@ export function Workbench({
     setJump((n) => n + 1);
   };
   const edit = (next: Edit, then?: string) => {
-    if (next === undefined) return setSaid("That could not be changed here. Edit it in the YAML.");
+    // Never put a change in place that the file could not be read back from.
+    if (next === undefined || !read(next)) return setSaid("That could not be changed here. Edit it in the YAML.");
     setSaid("");
     draft.put(next);
     if (then) select(then);
   };
   const toggle = (f: Filter) => {
+    if (active.length >= 16 && !active.some((a) => a.id === f.id)) return setSaid("Remove a condition first. Up to 16 can be used together.");
     setFilters(active.some((a) => a.id === f.id) ? active.filter((a) => a.id !== f.id) : [...active, f]);
     if (f.clause.stage !== stage?.name) select(f.clause.stage);
     setLens("records");
@@ -320,6 +339,11 @@ export function Workbench({
             <strong>{refused[0]}</strong>{" "}
             {refused[1] && !problems.length && <span className="wrap">{refused[1].split("\n")[0]}</span>}
           </span>
+        ) : run.state === "off" ? (
+          <span>
+            <strong>Records are not shown.</strong>{" "}
+            {editable ? "Test runs are not available for this pipeline here. You can still change, check and save it." : "Only people who can change this pipeline can test it."}
+          </span>
         ) : run.state === "failed" ? (
           <span>
             <strong>The test did not run.</strong> {run.why}
@@ -364,7 +388,7 @@ export function Workbench({
             const value = find.value.trim();
             const op = find.op as "is";
             if (!field || (!value && find.op !== "empty")) return;
-            if ((find.op === "above" || find.op === "below") && Number.isNaN(Number(value))) return setSaid("Enter a number to compare with.");
+            if ((find.op === "above" || find.op === "below") && !/^-?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i.test(value)) return setSaid("Enter a number to compare with.");
             setSaid("");
             const words = FIND.find(([k]) => k === find.op)![1];
             const clause: Clause = { stage: stage!.name, field: { name: field, op, value } };
@@ -390,6 +414,11 @@ export function Workbench({
             </button>
           )}
         </form>
+      )}
+      {notice && (
+        <div role="alert" className="notice">
+          {notice}
+        </div>
       )}
       {said && (
         <p role="alert" className="said">
@@ -491,6 +520,7 @@ export function Workbench({
                     pipeline={pipeline}
                     stage={stage}
                     counted={shown?.result.stages.find((s) => s.name === stage.name)}
+                    stale={stale}
                     fieldsOf={fieldsOf}
                     assigned={assigned}
                     mine={mine}
@@ -588,7 +618,7 @@ export function Workbench({
             ) : stage ? (
               <div className="stack tight">
                 <h2>{stage.name}</h2>
-                <p className="hint">{run.state === "running" ? "Testing…" : shown ? "This step is new. Its records appear after the next test." : "Records appear here after a test run."}</p>
+                <p className="hint">{run.state === "off" ? "Records are not shown for this pipeline." : run.state === "running" ? "Testing…" : shown ? "This step is new. Its records appear after the next test." : "Records appear here after a test run."}</p>
               </div>
             ) : null}
           </div>

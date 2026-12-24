@@ -217,6 +217,7 @@ dialog[open] { display: flex; flex-direction: column; gap: 16px; }
 dialog::backdrop { background: oklch(0 0 0 / 0.45); }
 
 .yaml { flex: 1; min-height: 0; overflow: hidden; background: var(--surface); }
+.yaml-keys { margin: 0; padding: 6px 16px; border-top: 1px solid var(--line-1); font-size: 13px; color: var(--text-2); }
 .yaml .cm-editor { height: 100%; color: var(--text); }
 .yaml .cm-editor.cm-focused { outline: none; }
 .yaml .cm-editor.cm-focused .cm-scroller { box-shadow: inset 0 0 0 2px var(--draft-text); }

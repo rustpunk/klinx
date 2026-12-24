@@ -79,6 +79,10 @@ pub(crate) struct Host {
     sessions: Mutex<HashMap<blake3::Hash, Session>>,
     searches: Arc<Semaphore>,
     compilers: Arc<Semaphore>,
+    #[cfg(feature = "debugger")]
+    testers: Arc<Semaphore>,
+    #[cfg(feature = "debugger")]
+    waiting: Arc<Semaphore>,
     polls: Arc<Semaphore>,
     #[cfg(feature = "debugger")]
     trials: trial::Trials,
@@ -127,6 +131,10 @@ impl Host {
             sessions: Mutex::default(),
             searches: Arc::new(Semaphore::new(2)),
             compilers: Arc::new(Semaphore::new(2)),
+            #[cfg(feature = "debugger")]
+            testers: Arc::new(Semaphore::new(2)),
+            #[cfg(feature = "debugger")]
+            waiting: Arc::new(Semaphore::new(10)),
             polls: Arc::new(Semaphore::new(64)),
             #[cfg(feature = "debugger")]
             trials: Default::default(),
@@ -498,6 +506,7 @@ fn opened_locked(
     }
     #[cfg(feature = "debugger")]
     if role == Role::Editor && host.preview_allowed(checkout) {
+        data["tests"] = json!(true);
         let sources = host.locations.debug_inputs(checkout);
         if !sources.is_empty() {
             data["debug_inputs"] = json!(

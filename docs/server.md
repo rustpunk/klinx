@@ -72,7 +72,13 @@ A test run evaluates one draft on given data and keeps what every stage did, so 
 The demo has the same routes under `demo/`. Conditions sent with a question narrow every stage to the records that meet them, before and after that stage.
 
 - The engine runs once, in the same limited process as a compile. The server adds a private output to each stage and reads those, so counts come from the engine and not from a second evaluation.
-- Runs stay in memory for 30 minutes. A session keeps the last four for a document. All runs together may use 1 GiB, and the oldest go first.
+- Two runs work at a time, apart from the slots that compiles use, and a few more may wait. Beyond that the server answers 503.
+- Runs stay in memory for 30 minutes. A session keeps the last eight for a document. One run may use 512 MiB and all runs together 1 GiB, and the oldest go first. A larger run is refused with a reason.
+- An engine that runs short of memory writes to the worker's private directory, up to 1 GiB. The server removes that directory when the run ends, even if it had to stop the worker.
 - Test files together must be under 32 MB.
 - A pipeline that uses compositions or other files is refused with a reason.
+- Limits on the share of failed records are judged by a second run of the draft without the added outputs, because those outputs would change the result.
+- In a pipeline with a `correlation_key`, or one that rejects whole files, the engine withholds every record of a group in which one fails. Stage counts would then be wrong, so the run is refused and the reply names the first failure.
+- A reply marks a stage `followed: false` when the conditions sent cannot be answered there, for example past a look-up for conditions on the looked-up records.
+- Test runs are only available for local checkouts and the demo. The `open` reply has `tests: true` where they are allowed. Pipelines opened from a linked repository can be edited, checked and saved, but not tested.
 - Grouping by time and grouping under a retraction key keep complete totals, but the records behind each group are not known.

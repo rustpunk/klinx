@@ -50,7 +50,12 @@ function Account({ provider, document, dirty, onOpened }: { provider: Provider; 
       try {
         return await post<T>(`${provider}/${action}`, { document, ...extra });
       } catch (e) {
-        setProblem(e instanceof Failed && e.status === 404 ? "That file was not found in the repository." : explain(e));
+        const refused = e instanceof Failed && (e.status === 403 || e.status === 404);
+        setProblem(
+          action === "checkout" && refused
+            ? "That file could not be opened. Check that the path is right, that the file is committed on the default branch, and that you can change this repository."
+            : explain(e),
+        );
       }
     },
     [provider, document],
@@ -71,14 +76,14 @@ function Account({ provider, document, dirty, onOpened }: { provider: Provider; 
   const browse = async (from?: number | string) => {
     if (!linked) return;
     setBusy(true);
-    setChosen(undefined);
+    const show = (next: Page) => setPage((now) => (from === undefined || !now ? next : { ...next, repos: [...now.repos, ...next.repos] }));
     if (provider === "github") {
       const at = typeof from === "number" ? from : 1;
       const r = await ask<{ repositories: { id: string; name: string }[]; more: boolean }>("repos", { link_id: linked.link_id, page: at });
-      if (r) setPage({ repos: r.repositories.map((x) => ({ key: x.id, name: x.name, body: { repository: { name: x.name, id: x.id } } })), next: r.more ? at + 1 : undefined });
+      if (r) show({ repos: r.repositories.map((x) => ({ key: x.id, name: x.name, body: { repository: { name: x.name, id: x.id } } })), next: r.more ? at + 1 : undefined });
     } else {
       const r = await ask<{ items: { repository_did: string; name: string }[]; cursor?: string }>("repositories", { link_id: linked.link_id, cursor: from });
-      if (r) setPage({ repos: r.items.map((x) => ({ key: x.repository_did, name: x.name, body: { repository_did: x.repository_did, name: x.name } })), next: r.cursor });
+      if (r) show({ repos: r.items.map((x) => ({ key: x.repository_did, name: x.name, body: { repository_did: x.repository_did, name: x.name } })), next: r.cursor });
     }
     setBusy(false);
   };
@@ -124,8 +129,8 @@ function Account({ provider, document, dirty, onOpened }: { provider: Provider; 
             </span>
             <button onClick={() => void ask<Link>("disconnect", { link_id: linked.link_id }).then((r) => r && setLink(r))}>Disconnect</button>
           </div>
-          {page && !page.repos.length && <p className="hint">This account has no repositories to open.</p>}
-          {!!page?.repos.length && (
+          {page && !page.repos.length && page.next === undefined && <p className="hint">This account has no repositories to open.</p>}
+          {page && (page.repos.length > 0 || page.next !== undefined) && (
             <form
               className="stack"
               onSubmit={async (e) => {

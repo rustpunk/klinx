@@ -7,9 +7,11 @@ import type { Data, Host, Opened } from "./host";
 
 export type Run =
   | { state: "running"; text: string }
-  | { state: "done"; text: string; result: Trial; took: number }
+  | { state: "done"; text: string; inputs: Inputs; result: Trial; took: number }
   | { state: "refused"; text: string; why: Refused["refused"] }
-  | { state: "failed"; text: string; why: string };
+  | { state: "failed"; text: string; why: string }
+  /** This pipeline cannot be tested here. */
+  | { state: "off"; text: string };
 
 export type Inputs = { [stage: string]: { name: string; data: Data } };
 
@@ -20,8 +22,10 @@ function useRun(host: Host, opened: Opened, text: string, inputs: Inputs, wanted
   const [run, setRun] = useState<Run>({ state: "running", text });
   const [last, setLast] = useState<Extract<Run, { state: "done" }>>();
   const id = opened.document.id;
+  const off = !host.demo && !opened.tests;
   useEffect(() => {
-    if (!wanted) return;
+    if (off) setRun({ state: "off", text });
+    if (off || !wanted) return;
     const stop = new AbortController();
     const wait = setTimeout(async () => {
       setRun({ state: "running", text });
@@ -31,7 +35,7 @@ function useRun(host: Host, opened: Opened, text: string, inputs: Inputs, wanted
         const result = await host.start(id, text, data, stop.signal);
         if (stop.signal.aborted) return;
         if ("refused" in result) return setRun({ state: "refused", text, why: result.refused });
-        const done = { state: "done", text, result, took: performance.now() - began } as const;
+        const done = { state: "done", text, inputs, result, took: performance.now() - began } as const;
         setRun(done);
         setLast(done);
       } catch (error) {
@@ -42,7 +46,7 @@ function useRun(host: Host, opened: Opened, text: string, inputs: Inputs, wanted
       clearTimeout(wait);
       stop.abort();
     };
-  }, [host, id, text, inputs, wanted, again]);
+  }, [host, id, text, inputs, wanted, again, off]);
   return { run, last };
 }
 
@@ -65,7 +69,8 @@ export function useRuns(host: Host, opened: Opened, draft: string, inputs: Input
     setAgain((n) => n + 1);
   };
 
-  const [effects, setEffects] = useState<{ key: string; list: Effect[] }>();
+  const [effects, setEffects] = useState<{ key: string; list?: Effect[] }>();
+  const redone = useRef<string>(undefined);
   const first = earlier === undefined ? base : old;
   const before = first.last?.text === (earlier ?? saved) ? first.last.result.trial : undefined;
   const after = (dirty || earlier !== undefined) && last?.text === draft ? last.result.trial : undefined;
@@ -76,7 +81,14 @@ export function useRuns(host: Host, opened: Opened, draft: string, inputs: Input
     host
       .ask<Effect[]>(opened.document.id, after, { since: before }, [], stop.signal)
       .then((list) => setEffects({ key, list }))
-      .catch(() => {});
+      .catch((error) => {
+        if (stop.signal.aborted) return;
+        // The server may have let one of the two go. Test both again, once.
+        if (error instanceof Failed && error.status === 404 && redone.current !== draft) {
+          redone.current = draft;
+          start();
+        } else setEffects({ key });
+      });
     return () => stop.abort();
   }, [host, opened.document.id, key, before, after]);
 
@@ -86,10 +98,12 @@ export function useRuns(host: Host, opened: Opened, draft: string, inputs: Input
     base: base.last,
     waiting,
     start,
-    stale: shown?.text !== draft,
+    stale: shown?.text !== draft || shown.inputs !== inputs,
     effects: key && effects?.key === key ? effects.list : undefined,
     /** The compared version could not be tested, so effects will not come. */
-    untested: first.run.state === "refused" || first.run.state === "failed" || run.state === "refused" || run.state === "failed",
+    untested:
+      (!!key && effects?.key === key && !effects.list) ||
+      [first.run.state, run.state].some((s) => s === "refused" || s === "failed" || s === "off"),
   };
 }
 

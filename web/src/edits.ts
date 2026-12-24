@@ -1,6 +1,6 @@
 // Changes to a pipeline, each returning the whole new text. A change that
 // cannot be made without guessing returns undefined.
-import { insertItem, insertPair, removeItem, scalar, setKey, setScalar } from "./yaml";
+import { insertItem, insertPair, pair, removeItem, scalar, setKey, setScalar } from "./yaml";
 import type { Scalar } from "./yaml";
 import { read } from "./pipeline";
 import type { Input, Pipeline, Setting, Stage } from "./pipeline";
@@ -11,6 +11,8 @@ export type Edit = string | undefined;
 /** Set one option of a stage, creating the step's settings if needed. */
 export function option(text: string, stage: Stage, key: string, value: string): Edit {
   if (stage.config) return setKey(text, stage.config, key, value);
+  // The settings are there, but written in a way this cannot add to.
+  if (pair(stage.node, "config")) return;
   return insertPair(text, stage.node, `config:\n  ${key}: ${scalar(value)}`);
 }
 

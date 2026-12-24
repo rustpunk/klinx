@@ -10,7 +10,11 @@ export type Opened = {
   git_ref?: Ref | null;
   history?: boolean;
   github?: boolean;
+  /** The server can check out a GitHub repository. */
+  clone?: boolean;
   tangled_clone?: boolean;
+  /** Test runs are allowed for this pipeline. The demo always allows them. */
+  tests?: boolean;
   provider?: string;
   browse?: boolean;
   repository?: string | null;

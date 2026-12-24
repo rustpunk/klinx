@@ -6,11 +6,11 @@ use crate::compile::trial::{MAX_INPUT, Refusal, Report, Request as Run};
 use std::collections::BTreeMap;
 
 mod capture;
-use capture::{Capture, Clause, Sort};
+use capture::{Capture, Clause, Problem, Sort};
 
 const LIFETIME: Duration = Duration::from_secs(30 * 60);
 /// Drafts are tested often. Keep a few so a client can compare two of them.
-const PER_OWNER: usize = 4;
+const PER_OWNER: usize = 8;
 /// Over all sessions. The oldest run makes room for a new one.
 const TOTAL: usize = 64;
 const TOTAL_BYTES: usize = 1024 * 1024 * 1024;
@@ -34,8 +34,9 @@ impl Trials {
     fn keep(&self, owner: Owner, capture: Capture) -> Result<String> {
         let mut held = self.0.lock().map_err(|_| Error::Unavailable)?;
         held.retain(|_, h| h.used.elapsed() < LIFETIME);
-        // The public demo has no sessions. Its visitors are told apart only by
-        // the random id of their run, so no visitor can use up another's.
+        // The public demo has no sessions, and its visitors are told apart only
+        // by the random id of their run. They share the overall limits, so a
+        // busy demo can let go of a run early. The client then repeats it.
         let mine = |h: &Held| owner.session.is_some() && h.owner == owner;
         let size = capture.size();
         loop {
@@ -254,14 +255,21 @@ async fn execute(
     if input.text.len() > 1024 * 1024 || input.inputs.len() > 64 {
         return Err(Error::InvalidRequest.into());
     }
+    // A waiting run holds its files in memory. Refuse more than a few.
+    let waiting = host
+        .waiting
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| Error::Unavailable)?;
+    // Runs take far longer than a compile, so they never use its slots.
     let permit = host
-        .compilers
+        .testers
         .clone()
         .acquire_owned()
         .await
         .map_err(|_| Error::Unavailable)?;
     blocking(move || {
-        let _permit = permit;
+        let _permit = (permit, waiting);
         let mut files = BTreeMap::new();
         let mut used = vec![];
         let mut run = Run {
@@ -307,8 +315,12 @@ async fn execute(
                 }
                 Err(refusal) => return Ok(json!({"refused": refusal})),
                 Ok(report) => {
-                    let capture = Capture::new(report, bytes.get(end + 1..).unwrap_or_default())
-                        .ok_or(Error::Unavailable)?;
+                    let records = bytes.get(end + 1..).unwrap_or_default();
+                    let capture = match Capture::new(report, records) {
+                        Ok(capture) => capture,
+                        Err(Problem::TooLarge) => return Ok(json!({"refused": "limit"})),
+                        Err(Problem::Unreadable) => return Err(Error::Unavailable),
+                    };
                     let mut result = capture.summary(&[]).ok_or(Error::Unavailable)?;
                     let id = host.trials.keep(owner, capture).map_err(|f| f.0)?;
                     result["trial"] = json!(id);
