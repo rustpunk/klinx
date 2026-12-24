@@ -114,6 +114,11 @@ const CATEGORIES: { [key: string]: string } = {
   group_size_exceeded: "belongs to a group that is too large",
   document_rejected: "belongs to a file that was rejected",
   late_record: "arrived too late",
+  expansion_limit_exceeded: "made too many records",
+  combine_output_row: "could not be worked out",
+  mutation_conflict: "was changed by two rules at once",
+  structural_validation: "does not fit the structure of its file",
+  multi_value_join_collision: "contains the character that separates its values",
 };
 
 /** Why the engine rejected a record, naming the field when it did. */

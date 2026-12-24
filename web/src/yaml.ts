@@ -17,7 +17,7 @@ export type Mapping = Span & { kind: "map"; flow: boolean; pairs: Pair[] };
 export type Sequence = Span & { kind: "seq"; flow: boolean; items: Item[] };
 type Item = Span & { value: Yaml | null };
 /** Valid YAML this module does not interpret, such as an alias or a tag. */
-type Other = Span & { kind: "other" };
+type Other = Span & { kind: "other"; block?: boolean };
 export type Yaml = Scalar | Mapping | Sequence | Other;
 
 export type Path = readonly (string | number)[];
@@ -71,11 +71,10 @@ export function parse(text: string): Yaml | undefined {
         const header = node.getChild("BlockLiteralHeader");
         const content = node.getChild("BlockLiteralContent");
         if (!header || !content || !/^\|[+-]?$/.test(read(header).trim()))
-          return { ...at, kind: "other" };
+          return { ...at, kind: "other", block: true };
         // Include the indentation of the first line, so each line of the
         // block can be measured the same way.
-        const start = text.lastIndexOf("\n", content.from - 1) + 1;
-        const from = start > header.to ? start : content.from;
+        const from = text.indexOf("\n", header.to) + 1;
         const body = text.slice(from, content.to);
         const depth = Math.min(
           ...body
@@ -165,6 +164,7 @@ export function scalar(value: string, text = false): string {
   const plain =
     /^[\p{L}_./$][\p{L}\p{N}_./$ -]*$/u.test(value) &&
     !value.endsWith(" ") &&
+    !/^\.(\d|inf$|nan$)/i.test(value) &&
     !/^(true|false|null|yes|no|on|off|y|n|~)$/i.test(value);
   if (plain) return value;
   const typed = /^-?(\d+(\.\d+)?|\.\d+)$/.test(value) || /^(true|false)$/.test(value);
@@ -316,10 +316,19 @@ export function removeItem(text: string, list: Sequence, index: number) {
 }
 
 function removeFlow(text: string, all: Span[], index: number) {
+  const { from, to } = all[index];
   const next = all[index + 1];
   const before = all[index - 1];
-  if (next) return replace(text, { from: all[index].from, to: next.from }, "");
-  return replace(text, { from: before?.to ?? all[index].from, to: all[index].to }, "");
+  if (next) {
+    const gap = text.slice(to, next.from);
+    if (!gap.includes("#")) return replace(text, { from, to: next.from }, "");
+    // A comment on the same line goes too. Any other is about what follows.
+    const own = /^\s*,([ \t]*#[^\r\n]*)?/.exec(gap);
+    return own ? replace(text, { from, to: to + own[0].length }, "") : undefined;
+  }
+  // YAML allows a comma to stay behind, which keeps a comment after it.
+  const note = before && text.slice(before.to, from).includes("#");
+  return replace(text, { from: note || !before ? from : before.to, to }, "");
 }
 
 function removeLines(text: string, node: Pair | Item) {
@@ -338,7 +347,8 @@ function literalEnd(node?: Yaml | Pair | Item | null): number {
   if ("kind" in node) {
     if (node.kind === "map") return literalEnd(node.pairs.at(-1));
     if (node.kind === "seq") return literalEnd(node.items.at(-1));
-    return node.kind === "scalar" && node.style === "literal" ? node.to : 0;
+    const block = node.kind === "scalar" ? node.style === "literal" : node.block;
+    return block ? node.to : 0;
   }
   return literalEnd(node.value);
 }

@@ -1,7 +1,7 @@
 // Changes to a pipeline, each returning the whole new text. A change that
 // cannot be made without guessing returns undefined.
 import { insertItem, insertPair, pair, removeItem, scalar, setKey, setScalar } from "./yaml";
-import type { Scalar } from "./yaml";
+import type { Mapping, Scalar } from "./yaml";
 import { read } from "./pipeline";
 import type { Input, Pipeline, Setting, Stage } from "./pipeline";
 import { driver } from "./words";
@@ -22,6 +22,18 @@ export function note(text: string, stage: Stage, value: string): Edit {
 
 export function setting(text: string, target: Setting, value: string): Edit {
   return setKey(text, target.node, "default", value, target.type === "string");
+}
+
+/** Say what happens to a record that fails, or which file lists it. */
+export function onError(text: string, root: Mapping, key: "strategy" | "path", value: string): Edit {
+  const settings = pair(root, "error_handling");
+  if (!settings) return insertPair(text, root, `\nerror_handling:\n  strategy: continue${key === "path" ? `\n  dlq:\n    path: ${scalar(value)}` : ""}`);
+  const map = settings.value;
+  if (map?.kind !== "map") return;
+  if (key === "strategy") return setKey(text, map, key, value);
+  const dlq = pair(map, "dlq");
+  if (!dlq) return insertPair(text, map, map.flow ? `dlq: { path: ${scalar(value)} }` : `dlq:\n  path: ${scalar(value)}`);
+  return dlq.value?.kind === "map" ? setKey(text, dlq.value, "path", value) : undefined;
 }
 
 /** Apply several replacements of references at once. */
@@ -61,6 +73,7 @@ export function insert(
   port: string | undefined,
   step: NewStep,
 ): Edit {
+  if (pipeline.stages.some((s) => s.hidden)) return;
   const from = port ? `${after.name}.${port}` : after.name;
   const linked =
     step.kind === "sink"
@@ -84,7 +97,7 @@ export function insert(
 export function insertBefore(text: string, pipeline: Pipeline, stage: Stage, step: NewStep): Edit {
   const input = stage.inputs[0];
   const source = pipeline.stages.find((s) => s.name === input?.stage);
-  if (!input || !source) return;
+  if (!input || !source || stage.hidden) return;
   const linked = relink(text, [{ at: input.at, to: step.name }]);
   const now = read(linked);
   if (!now) return;
@@ -96,6 +109,8 @@ const main = (stage: Stage) =>
   stage.inputs.length === 1 ? stage.inputs[0] : stage.kind === "combine" ? driver(stage) : undefined;
 
 export function removable(pipeline: Pipeline, stage: Stage) {
+  // A step that reads something unnamed may read this one.
+  if (pipeline.stages.some((s) => s.hidden)) return false;
   const read = pipeline.stages.some((s) => s.inputs.some((i) => i.stage === stage.name));
   if (!read) return true;
   return !!main(stage) && !stage.ports.length;
@@ -104,6 +119,9 @@ export function removable(pipeline: Pipeline, stage: Stage) {
 /** Remove a step and join its readers to what it read. */
 export function remove(text: string, pipeline: Pipeline, stage: Stage): Edit {
   if (!removable(pipeline, stage)) return;
+  // Other parts of the file can repeat a value this step defines.
+  const rest = text.slice(0, stage.from) + text.slice(stage.to);
+  if ([...text.slice(stage.from, stage.to).matchAll(/&([\w-]+)/g)].some(([, name]) => rest.includes(`*${name}`))) return;
   const kept = main(stage);
   const linked = kept
     ? relink(

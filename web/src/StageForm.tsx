@@ -590,7 +590,7 @@ export function StageForm(props: FormProps) {
         </div>
       )}
       <Line label="Note">
-        <Entry label="Note" value={stage.note ?? ""} placeholder="What this step is for" onApply={(v) => onEdit(note(text, stage, v))} />
+        <Entry label="Note" lines={!!stage.note?.includes("\n")} value={stage.note ?? ""} placeholder="What this step is for" onApply={(v) => onEdit(note(text, stage, v))} />
       </Line>
       <AddStep {...props} />
       <div className="row">

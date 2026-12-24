@@ -75,12 +75,37 @@ export type Totals = {
   failure: string | null;
   /** The pipeline names a file for the records it rejects. */
   errors_file: boolean;
+  errors: number;
 };
-export type Stop = { stage: string; origin: string; row: number; reason: string; field: string; value: string };
+export type Stop = {
+  /** Absent when the engine does not say which of several splits failed. */
+  stage: string | null;
+  origin: string;
+  row: number;
+  reason: string;
+  field: string;
+  value: string;
+  detail: string;
+  /** False for a record rejected along with one that failed. */
+  own: boolean;
+};
+/** The rows a run would write to its error files. */
+export type Errors = {
+  all: number;
+  own: number;
+  /** A file without a path stands for errors that would not be listed. */
+  files: { path: string | null; rows: number }[];
+  kinds: { id: number; stage: string | null; reason: string; field: string; own: boolean; count: number }[];
+  total: number;
+  fields: string[];
+  rows: (Stop & { id: number; at: { stage: string; record: number } | null; cells: Cell[] })[];
+};
 export type Used = { stage: string; kind: "yours" | "assigned"; name?: string };
 export type Trial = Totals & { trial: string; inputs: Used[] };
 export type Refused = {
   refused: "external" | "limit" | "too_large" | { invalid: string } | { missing_input: string } | { together: { first: Stop; rejected: number } };
+  /** Kept when the rejected records can still be listed. */
+  trial?: string;
 };
 
 export type Test =
@@ -89,7 +114,7 @@ export type Test =
   | { field: { name: string; op: "is" | "same" | "contains" | "above" | "below" | "empty"; value: string } };
 export type Clause = { stage: string } & Test;
 
-export type Row = { id: number; outcome: string; cells: Cell[]; value?: [string, string] };
+export type Row = { id: number; outcome: string; cells: Cell[]; value?: string; detail?: string };
 export type Rows = { total: number; of: number; fields: string[]; rows: Row[] };
 export type Groups = { field: string | null; total: number; distinct: number; top: { value: Cell; count: number }[] };
 export type Record_ = {

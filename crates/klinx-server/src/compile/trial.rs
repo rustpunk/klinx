@@ -16,7 +16,7 @@ use clinker_exec::{
 };
 use clinker_plan::{
     config::{
-        DlqGranularity, ErrorStrategy, NodeInput,
+        DlqConfig, DlqGranularity, ErrorStrategy, NodeInput,
         pipeline_node::{MatchMode, OnMiss},
     },
     error::PipelineError,
@@ -30,6 +30,8 @@ use std::{
 
 /// Names no authored pipeline is expected to use. A draft that does is refused.
 const TAP: &str = "klinx_tap_";
+/// Collects the rejected records that the draft names no file for.
+const UNLISTED: &str = "./klinx_tap_unlisted.csv";
 pub(crate) const ROW: &str = "klinx_tap_row";
 pub(crate) const ORIGIN: &str = "klinx_tap_origin";
 /// The most record text one run may return, over all stages.
@@ -97,18 +99,25 @@ pub(crate) struct Stage {
     pub matched: Option<usize>,
 }
 
-/// One record the engine rejected, as reported in its error output.
+/// One row of the engine's error output.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Stop {
-    pub stage: String,
+    /// Absent when a split failed and the draft has several. The engine does
+    /// not say which.
+    pub stage: Option<String>,
     pub origin: String,
     pub row: u64,
     pub reason: String,
     pub field: String,
     pub value: String,
-    /// What was read, for a record that never got past its source.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub record: BTreeMap<String, String>,
+    pub detail: String,
+    /// This record failed itself. Others are rejected along with one that did.
+    pub own: bool,
+    /// Where a real run would list it, as an index into the report's files.
+    pub file: usize,
+    /// The record as rejected: indexes into the report's columns, and text.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub record: Vec<(usize, String)>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -117,8 +126,18 @@ pub(crate) struct Report {
     /// Byte length of each table, in the order they follow this header.
     pub tables: Vec<u64>,
     pub stops: Vec<Stop>,
+    /// The fields of rejected records.
+    pub columns: Vec<String>,
+    /// The files that list rejected records. The one without a name stands
+    /// for those the draft names no file for, which a real run lists nowhere.
+    pub files: Vec<Option<String>>,
     /// The draft names a file for the records it rejects.
     pub errors_file: bool,
+    /// A record failed in a pipeline that then rejects every record of its
+    /// group or file. The engine withholds them from all outputs, including
+    /// the attached ones, so nothing true can be said about single stages.
+    /// Only the rejected records are reported.
+    pub together: bool,
     pub failure: Option<String>,
 }
 
@@ -129,19 +148,24 @@ pub(crate) enum Refusal {
     /// The pipeline reads shared steps, remote data or other files.
     External,
     MissingInput(String),
-    /// A record failed in a pipeline that then rejects every record of its
-    /// group or file. The engine withholds them from all outputs, including
-    /// the attached ones, so nothing true can be said about earlier stages.
-    Together {
-        first: Box<Stop>,
-        rejected: usize,
-    },
+    /// Keeping the records of every stage took more than a test run may use.
+    Limit,
 }
 
 /// Run in the single-use worker. The header is one JSON line and the tables
 /// follow it as newline-delimited JSON.
-pub(crate) fn evaluate(request: &Request, root: &Path, mut out: impl Write) -> io::Result<()> {
-    match run(request, root) {
+pub(crate) fn evaluate(request: &Request, root: &Path, out: impl Write) -> io::Result<()> {
+    evaluate_within(MAX_RECORDS, request, root, out)
+}
+
+/// As `evaluate`, keeping at most this many bytes of records.
+pub(crate) fn evaluate_within(
+    most: u64,
+    request: &Request,
+    root: &Path,
+    mut out: impl Write,
+) -> io::Result<()> {
+    match run(most, request, root) {
         Ok((report, tables)) => {
             serde_json::to_writer(&mut out, &Ok::<_, Refusal>(report))?;
             out.write_all(b"\n")?;
@@ -156,7 +180,7 @@ pub(crate) fn evaluate(request: &Request, root: &Path, mut out: impl Write) -> i
 
 type Outcome = Result<(Report, Vec<Vec<u8>>), Refusal>;
 
-fn run(request: &Request, root: &Path) -> Outcome {
+fn run(most: u64, request: &Request, root: &Path) -> Outcome {
     if request.text.contains('\0') || request.text.contains("${") {
         return Err(Refusal::Invalid(
             "Environment interpolation and NUL bytes are unsupported.".into(),
@@ -204,13 +228,14 @@ fn run(request: &Request, root: &Path) -> Outcome {
         .map_err(|all| Refusal::Invalid(messages(&all)))?;
 
     let data = Data {
+        most,
         nodes: &config,
         inputs: &request.inputs,
         root,
     };
     let tables: Vec<Shared> = taps.iter().map(|_| Shared::default()).collect();
     let (mut failure, found) = data.run(&plan, &tapped, &tables)?;
-    let mut stops = stops(&found, &stages);
+    let mut errors = Errors::read(&found, &stages);
     let handling = &config.error_handling;
     let together = config.nodes.iter().any(|n| match &n.value {
         PipelineNode::Source { config, .. } => {
@@ -228,44 +253,80 @@ fn run(request: &Request, root: &Path) -> Outcome {
         .filter(|s| s.kind == Kind::Source)
         .map(|s| s.name.as_str())
         .collect();
-    let unlisted =
-        handling.dlq.is_none() && stops.iter().any(|s| sources.contains(s.stage.as_str()));
-    if together || limited || unlisted || failure.as_ref().is_some_and(|f| f.contains(TAP)) {
+    let unlisted = handling.dlq.is_none()
+        && errors
+            .stops
+            .iter()
+            .filter_map(|s| s.stage.as_deref())
+            .any(|s| sources.contains(s));
+    let mut withheld = false;
+    let failed = failure.is_some();
+    if together || limited || unlisted || failed {
         let plan = config
             .compile(&context)
             .map_err(|all| Refusal::Invalid(messages(&all)))?;
-        let (real, found) = data.run(&plan, &config, &[])?;
-        failure = real;
-        if together {
-            stops = self::stops(&found, &stages);
-            if let Some(first) = stops
-                .iter()
-                .find(|s| s.reason != "correlated" && s.reason != "document_rejected")
-                .or(stops.first())
-            {
-                return Err(Refusal::Together {
-                    first: Box::new(first.clone()),
-                    rejected: stops.len(),
-                });
-            }
+        failure = data.run(&plan, &config, &[])?.0;
+        // Only the attached outputs failed, so the draft is not at fault. What
+        // they hold is incomplete and must not be counted.
+        if failed && failure.is_none() {
+            return Err(Refusal::Limit);
         }
     }
-    let tables: Vec<Vec<u8>> = tables.iter().map(take).collect();
+    if together {
+        // Listing every rejected record changes no decision about them.
+        let mut listed = config.clone();
+        list_all(&mut listed);
+        let plan = listed
+            .compile(&context)
+            .map_err(|all| Refusal::Invalid(messages(&all)))?;
+        errors = Errors::read(&data.run(&plan, &listed, &[])?.1, &stages);
+        withheld = !errors.stops.is_empty();
+    }
+    let tables: Vec<Vec<u8>> = if withheld {
+        stages.clear();
+        vec![]
+    } else {
+        tables.iter().map(take).collect()
+    };
     Ok((
         Report {
-            stops,
+            stops: errors.stops,
+            columns: errors.columns,
+            files: errors.files,
             stages,
             tables: tables.iter().map(|t| t.len() as u64).collect(),
             errors_file: handling.dlq.as_ref().is_some_and(|d| {
                 d.path.is_some() || d.per_source.values().any(|s| s.path.is_some())
             }),
+            together: withheld,
             failure,
         },
         tables,
     ))
 }
 
+/// Report every rejected record, with its reason and fields, wherever the
+/// draft leaves some of that out. None of it affects what is rejected.
+fn list_all(config: &mut PipelineConfig) {
+    let handling = &mut config.error_handling;
+    if handling.strategy != ErrorStrategy::Continue {
+        return;
+    }
+    let dlq = handling.dlq.get_or_insert(DlqConfig {
+        path: None,
+        include_reason: None,
+        include_source_row: None,
+        max_rate: None,
+        min_records: None,
+        per_source: BTreeMap::new(),
+    });
+    dlq.path.get_or_insert_with(|| UNLISTED.into());
+    dlq.include_reason = Some(true);
+    dlq.include_source_row = Some(true);
+}
+
 struct Data<'a> {
+    most: u64,
     nodes: &'a PipelineConfig,
     inputs: &'a BTreeMap<String, String>,
     root: &'a Path,
@@ -278,7 +339,7 @@ impl Data<'_> {
         plan: &clinker_plan::plan::CompiledPlan,
         config: &PipelineConfig,
         tables: &[Shared],
-    ) -> Result<(Option<String>, Vec<u8>), Refusal> {
+    ) -> Result<(Option<String>, Found), Refusal> {
         let mut readers: clinker_exec::executor::SourceReaders = HashMap::new();
         for node in &self.nodes.nodes {
             if let PipelineNode::Source { header, config } = &node.value {
@@ -295,7 +356,7 @@ impl Data<'_> {
                 );
             }
         }
-        let budget = Arc::new(Mutex::new(MAX_RECORDS));
+        let budget = Arc::new(Mutex::new(self.most));
         let mut single: HashMap<String, Box<dyn Write + Send>> = HashMap::new();
         for output in config.sink_configs() {
             single.insert(
@@ -315,7 +376,7 @@ impl Data<'_> {
                 },
             );
         }
-        let rejected = Shared::default();
+        let rejected = Arc::<Mutex<Found>>::default();
         let result = PipelineExecutor::run_plan_with_readers_writers(
             plan,
             readers,
@@ -335,7 +396,8 @@ impl Data<'_> {
                 ..Default::default()
             },
         );
-        Ok((result.err().map(|e| e.to_string()), take(&rejected)))
+        let found = std::mem::take(&mut *rejected.lock().unwrap_or_else(|e| e.into_inner()));
+        Ok((result.err().map(|e| e.to_string()), found))
     }
 }
 
@@ -494,9 +556,7 @@ fn attachments(stages: &[Stage]) -> Vec<Tap> {
 fn attach(text: &str, original: &PipelineConfig, taps: &[Tap]) -> Option<PipelineConfig> {
     // Names come from the parsed draft. Serialize them as JSON strings, which
     // YAML also accepts, so no name can add syntax of its own.
-    let mut extra = String::from(
-        "pipeline: { name: t }\nerror_handling: { strategy: continue, dlq: { path: ./rejected.csv } }\nnodes:\n",
-    );
+    let mut extra = String::from("pipeline: { name: t }\nnodes:\n");
     for (index, tap) in taps.iter().enumerate() {
         let from = serde_json::to_string(&tap.from).ok()?;
         extra.push_str(&format!(
@@ -516,13 +576,7 @@ fn attach(text: &str, original: &PipelineConfig, taps: &[Tap]) -> Option<Pipelin
         config.nodes.push(copy);
     }
     config.nodes.extend(extra.nodes);
-    // Reasons are only reported to an error output. Supply one if the author
-    // chose to continue past bad records without naming a file for them.
-    if config.error_handling.strategy == ErrorStrategy::Continue
-        && config.error_handling.dlq.is_none()
-    {
-        config.error_handling.dlq = extra.error_handling.dlq;
-    }
+    list_all(&mut config);
     // Each of these counts outputs or errors, of which this has more.
     let handling = &mut config.error_handling;
     handling.type_error_threshold = None;
@@ -565,32 +619,33 @@ impl Write for Table {
     }
 }
 
-struct Rejected(Shared);
-struct RejectedWriter(Shared, HashSet<PathBuf>);
+/// The text of each error file, by its path.
+type Found = Vec<(PathBuf, Vec<u8>)>;
+struct Rejected(Arc<Mutex<Found>>);
 
 impl DlqSink for Rejected {
     fn open_walk_writer(&self) -> Result<Box<dyn DlqRowWriter>, PipelineError> {
-        Ok(Box::new(RejectedWriter(self.0.clone(), HashSet::new())))
+        Ok(Box::new(Self(self.0.clone())))
     }
     fn finish(&self) -> Result<Vec<DlqArtifact>, PipelineError> {
         Ok(vec![])
     }
 }
 
-impl DlqRowWriter for RejectedWriter {
+impl DlqRowWriter for Rejected {
     fn write_row(&mut self, target: &DlqBucketTarget<'_>, row: &[u8]) -> Result<(), PipelineError> {
-        let mut bytes = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if bytes.len() as u64 > MAX_RECORDS / 4 {
+        let mut files = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if files.iter().map(|(_, b)| b.len() as u64).sum::<u64>() > MAX_RECORDS / 4 {
             return Err(PipelineError::Io(io::Error::other(
                 "This test rejects more records than a test run can hold.",
             )));
         }
-        // Buckets differ in columns. Repeat a header whenever it changes, and
-        // tell headers from rows by their first column name when reading.
-        if self.1.insert(target.path.to_owned()) || self.1.len() > 1 {
-            bytes.extend_from_slice(target.header);
-        }
-        bytes.extend_from_slice(row);
+        let at = files.iter().position(|(path, _)| path == target.path);
+        let at = at.unwrap_or_else(|| {
+            files.push((target.path.to_owned(), target.header.to_vec()));
+            files.len() - 1
+        });
+        files[at].1.extend_from_slice(row);
         Ok(())
     }
     fn close(self: Box<Self>) -> Result<(), PipelineError> {
@@ -598,67 +653,91 @@ impl DlqRowWriter for RejectedWriter {
     }
 }
 
-fn stops(bytes: &[u8], stages: &[Stage]) -> Vec<Stop> {
-    let text = String::from_utf8_lossy(bytes);
-    let mut header: Vec<String> = vec![];
-    let mut result = vec![];
-    for cells in records(&text) {
-        if cells.first().is_some_and(|c| c == "_cxl_dlq_id") {
-            header = cells;
-            continue;
-        }
-        let get = |name: &str| {
-            header
+#[derive(Default)]
+struct Errors {
+    stops: Vec<Stop>,
+    columns: Vec<String>,
+    files: Vec<Option<String>>,
+}
+
+impl Errors {
+    fn read(found: &Found, stages: &[Stage]) -> Self {
+        let mut result = Self::default();
+        let mut routes = stages.iter().filter(|s| s.kind == Kind::Route);
+        let route = match (routes.next(), routes.next()) {
+            (Some(only), None) => Some(only.name.clone()),
+            _ => None,
+        };
+        for (path, bytes) in found {
+            let file = result.files.len();
+            result
+                .files
+                .push((path != Path::new(UNLISTED)).then(|| path.to_string_lossy().into_owned()));
+            let text = String::from_utf8_lossy(bytes);
+            let mut rows = records(&text).into_iter();
+            let header = rows.next().unwrap_or_default();
+            // The one engine column that holds data: text its source could
+            // not give any shape to.
+            let own =
+                |name: &str| !name.starts_with("_cxl_dlq_") || name == "_cxl_dlq_source_record";
+            let places: Vec<Option<usize>> = header
                 .iter()
-                .position(|h| h == name)
-                .and_then(|i| cells.get(i))
-                .cloned()
-                .unwrap_or_default()
-        };
-        let origin = get("_cxl_dlq_source_name");
-        let stage = get("_cxl_dlq_stage");
-        let at_source = stage == "source";
-        let stage = match stage.split_once(':') {
-            // Some labels add the rule after the stage name.
-            Some((_, name)) => match name.split_once(':') {
-                Some((short, _)) if !stages.iter().any(|s| s.name == name) => short.to_owned(),
-                _ => name.to_owned(),
-            },
-            None if at_source => origin.clone(),
-            None => stage,
-        };
-        let stop = Stop {
-            stage,
-            origin,
-            row: get("_cxl_dlq_source_row").parse().unwrap_or(0),
-            reason: get("_cxl_dlq_error_category"),
-            field: get("_cxl_dlq_triggering_field"),
-            value: get("_cxl_dlq_triggering_value"),
-            record: header
-                .iter()
-                .zip(&cells)
-                .filter(|(name, _)| at_source && !name.starts_with("_cxl_dlq_"))
-                .map(|(name, cell)| (name.clone(), cell.clone()))
-                .collect(),
-        };
-        if stop.stage == "route_eval" {
-            // The engine does not name the route. A record that reaches one
-            // always leaves it unless it failed there, so offering this to
-            // every route explains only the one where it happened.
-            result.extend(
-                stages
-                    .iter()
-                    .filter(|s| s.kind == Kind::Route)
-                    .map(|route| Stop {
-                        stage: route.name.clone(),
-                        ..stop.clone()
+                .map(|name| {
+                    own(name).then(|| {
+                        let known = result.columns.iter().position(|c| c == name);
+                        known.unwrap_or_else(|| {
+                            result.columns.push(name.clone());
+                            result.columns.len() - 1
+                        })
+                    })
+                })
+                .collect();
+            for cells in rows {
+                let get = |name: &str| {
+                    header
+                        .iter()
+                        .position(|h| h == name)
+                        .and_then(|i| cells.get(i))
+                        .cloned()
+                        .unwrap_or_default()
+                };
+                let origin = get("_cxl_dlq_source_name");
+                let label = get("_cxl_dlq_stage");
+                let stage = match label.split_once(':') {
+                    // Some labels add the rule after the stage name.
+                    Some((_, name)) => Some(match name.split_once(':') {
+                        Some((short, _)) if !stages.iter().any(|s| s.name == name) => short.into(),
+                        _ => name.to_owned(),
                     }),
-            );
-        } else {
-            result.push(stop);
+                    None if label == "source" => Some(origin.clone()),
+                    None if label == "route_eval" => route.clone(),
+                    None => Some(label).filter(|l| !l.is_empty()),
+                };
+                // A hidden double of a lookup fails wherever the lookup does.
+                if stage.as_ref().is_some_and(|s| s.starts_with(TAP)) {
+                    continue;
+                }
+                result.stops.push(Stop {
+                    stage,
+                    origin,
+                    row: get("_cxl_dlq_source_row").parse().unwrap_or(0),
+                    reason: get("_cxl_dlq_error_category"),
+                    field: get("_cxl_dlq_triggering_field"),
+                    value: get("_cxl_dlq_triggering_value"),
+                    detail: get("_cxl_dlq_error_detail"),
+                    own: get("_cxl_dlq_trigger") == "true",
+                    file,
+                    record: places
+                        .iter()
+                        .zip(&cells)
+                        .filter(|(_, cell)| !cell.is_empty())
+                        .filter_map(|(place, cell)| Some(((*place)?, cell.clone())))
+                        .collect(),
+                });
+            }
         }
+        result
     }
-    result
 }
 
 /// Split RFC 4180 text. The engine writes it, so quotes are always balanced.

@@ -7,6 +7,7 @@ import { Versions } from "./Versions";
 import type { Earlier } from "./Versions";
 import type { Filter } from "./Details";
 import type { Edit } from "./edits";
+import { Rejected } from "./Rejected";
 import { StageForm } from "./StageForm";
 import { explain } from "./host";
 import type { Data, Host, Opened } from "./host";
@@ -23,7 +24,7 @@ import type { Problem } from "./YamlPane";
 import { at, string } from "./yaml";
 
 type Depth = "steps" | "form" | "yaml";
-type Lens = "records" | "fields" | "changes";
+type Lens = "records" | "fields" | "rejected" | "changes";
 
 const FIND = [
   ["is", "is"],
@@ -79,7 +80,7 @@ function whyRefused(why: Refused["refused"]): [string, string?] {
     const value = first.value ? ` (${first.value})` : "";
     return [
       "Stage counts cannot be shown for this data. In this pipeline one failed record also rejects the others in its group or file.",
-      `The first failure is record ${count(first.row)}${first.origin && first.origin !== first.stage ? ` of ${first.origin}` : ""} at ${first.stage}: ${rejection(first.reason, first.field)}${value}. ${count(rejected)} ${rejected === 1 ? "record" : "records"} would be rejected.`,
+      `The first failure is record ${count(first.row)}${first.origin && first.origin !== first.stage ? ` of ${first.origin}` : ""} at ${first.stage ?? "a split"}: ${rejection(first.reason, first.field)}${value}. ${count(rejected)} ${rejected === 1 ? "record" : "records"} would be rejected.`,
     ];
   }
   if ("missing_input" in why) return [`Choose a file to test ${why.missing_input} with.`];
@@ -308,6 +309,9 @@ export function Workbench({
   const which = dirty ? "Your unsaved draft." : "The saved version.";
   const refused = run.state === "refused" ? whyRefused(run.why) : undefined;
   const missing = run.state === "refused" && typeof run.why === "object" && "missing_input" in run.why ? run.why.missing_input : undefined;
+  // The errors of a run can be listed even when its stages cannot be counted.
+  const withheld = run.state === "refused" && !!run.trial;
+  const listed = run.state === "refused" ? run.trial : shown?.result.trial;
   const failure = shown?.result.failure;
   const lineCount = dirty ? new Set(diffLines(saved, text)).size : 0;
   const broken = !parsed;
@@ -366,6 +370,16 @@ export function Workbench({
           </span>
         )}
         {(run.state === "failed" || runs.waiting) && <button onClick={runs.start}>Test {runs.waiting ? "this draft" : "again"}</button>}
+        {withheld && (
+          <button
+            onClick={() => {
+              setLens("rejected");
+              setPane("details");
+            }}
+          >
+            See the rejected records
+          </button>
+        )}
         {missing && (
           <button
             onClick={() => {
@@ -499,7 +513,7 @@ export function Workbench({
               compact={wide}
               onSelect={(s) => {
                 setSelected(s.name);
-                if (lens === "changes") setLens("records");
+                if (lens === "changes" || lens === "rejected") setLens("records");
               }}
               onOutcome={(s, key, alone) => {
                 if (alone) {
@@ -549,6 +563,7 @@ export function Workbench({
               options={[
                 ["records", "Records"],
                 ["fields", "Fields"],
+                ["rejected", "Rejected"],
                 ["changes", "Changes"],
               ]}
             />
@@ -594,6 +609,28 @@ export function Workbench({
                   {save.note}
                 </div>
               </Changes>
+            ) : lens === "rejected" && pipeline ? (
+              <Rejected
+                host={host}
+                opened={opened}
+                pipeline={pipeline}
+                text={good.current!.text}
+                trial={listed}
+                totals={withheld ? undefined : shown?.result}
+                editable={editable}
+                stale={stale && !withheld}
+                following={active.length > 0}
+                wide={wide}
+                gone={runs.start}
+                onFilter={toggle}
+                onStage={(s) => {
+                  select(s);
+                  setDepth("form");
+                  setPane("stages");
+                  setWide(false);
+                }}
+                onEdit={(next) => (broken ? setSaid("Finish the YAML first. It is not complete.") : edit(next))}
+              />
             ) : lens === "fields" && stage ? (
               <FieldsLens stage={stage} counted={here} compiled={compiled?.result} fieldsOf={fieldsOf} onSelect={select} />
             ) : here && shown && stage ? (
@@ -608,6 +645,7 @@ export function Workbench({
                 onFilter={toggle}
                 gone={runs.start}
                 wide={wide}
+                onErrors={() => setLens("rejected")}
                 onFix={() => {
                   setDepth("form");
                   setPane("stages");

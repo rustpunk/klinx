@@ -73,6 +73,9 @@ The demo has the same routes under `demo/`. Conditions sent with a question narr
 
 - The engine runs once, in the same limited process as a compile. The server adds a private output to each stage and reads those, so counts come from the engine and not from a second evaluation.
 - Two runs work at a time, apart from the slots that compiles use, and a few more may wait. Beyond that the server answers 503.
+- Every record a run would list as an error is kept with its reason, value, source row and fields, and can be read in pages. The client lists them under Rejected, next to the records held back by filters, repeats, look-ups, removed groups and splits. Errors the pipeline names no file for are included and marked as listed nowhere.
+- When one failure withholds a whole group or file, stages cannot be counted. The rejected records can still be read.
+- `validations:` blocks are accepted by Clinker but not run (rustpunk/clinker#1336). The client says so instead of implying the checks passed.
 - Runs stay in memory for 30 minutes. A session keeps the last eight for a document. One run may use 512 MiB and all runs together 1 GiB, and the oldest go first. A larger run is refused with a reason.
 - An engine that runs short of memory writes to the worker's private directory, up to 1 GiB. The server removes that directory when the run ends, even if it had to stop the worker.
 - Test files together must be under 32 MB.

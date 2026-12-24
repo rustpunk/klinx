@@ -1,8 +1,8 @@
 import { expect, test } from "@playwright/test";
 import { readdirSync, readFileSync } from "node:fs";
-import { insert, insertBefore, note, option, remove, setting } from "../src/edits";
+import { insert, insertBefore, note, onError, option, removable, remove, setting } from "../src/edits";
 import { condition, expression, read, rename, setStatement, statements, typed } from "../src/pipeline";
-import { addValue, at, dropValue, parse, setKey, setLiteral, setScalar, string } from "../src/yaml";
+import { addValue, at, dropValue, parse, scalar, setKey, setLiteral, setScalar, string } from "../src/yaml";
 import type { Mapping, Scalar, Sequence } from "../src/yaml";
 import { lanes } from "../src/lanes";
 
@@ -242,4 +242,59 @@ test("a date is compared as a date", () => {
   const write = (value: string, type: string) => expression({ join: "and", tests: [typed({ field: "day", op: ">=", value, text: true }, type)] });
   expect(write("2024-03-09", "date")).toBe("day >= #2024-03-09#");
   expect(write("2024-03-09", "string")).toBe('day >= "2024-03-09"');
+});
+
+test("a key added after a folded block does not join its text", () => {
+  for (const mark of [">-", ">", "|2"]) {
+    const text = `a:\n  b: ${mark}\n    one\n    # two\nc: 1\n`;
+    const next = setKey(text, at(parse(text), "a") as Mapping, "d", "2")!;
+    expect(next).toBe(`a:\n  b: ${mark}\n    one\n    # two\n  d: 2\nc: 1\n`);
+  }
+});
+
+test("a value taken out of a list in brackets leaves the comments of others", () => {
+  const drop = (text: string, value: string) => dropValue(text, parse(text) as Sequence, value);
+  expect(drop("[a,\n # about b\n b]", "a")).toBe("[\n # about b\n b]");
+  expect(drop("[a, # about a\n b]", "a")).toBe("[\n b]");
+  expect(drop("[a, # about a\n b]", "b")).toBe("[a, # about a\n ]");
+  expect(drop("[a # one\n , b]", "a")).toBeUndefined();
+  expect(drop("[a, b]", "a")).toBe("[b]");
+});
+
+test("a block of text in a CRLF file has no extra first line", () => {
+  const text = "a: |\r\n  one\r\n  two\r\nb: 1\r\n";
+  const block = at(parse(text), "a") as Scalar;
+  expect(block.value).toBe("one\ntwo");
+  expect(setLiteral(text, block, "three\ntwo")).toBe("a: |\r\n  three\r\n  two\r\nb: 1\r\n");
+});
+
+test("text that looks like a number is quoted", () => {
+  for (const value of [".5", ".inf", ".NaN"]) expect(scalar(value, true)).toBe(`"${value}"`);
+  expect(scalar(".5")).toBe(".5");
+  expect(scalar("./file.csv", true)).toBe("./file.csv");
+});
+
+test("a step is not removed while something unnamed may read it", () => {
+  const step = (name: string, input: string) => `  - type: transform\n    name: ${name}\n    input: ${input}\n    config:\n      cxl: emit x = 1\n`;
+  const text = `nodes:\n  - type: source\n    name: a\n    config: { name: a }\n${step("b", "&from a")}${step("c", "*from")}`;
+  const pipeline = read(text)!;
+  for (const s of pipeline.stages) expect(removable(pipeline, s)).toBe(false);
+  const shared = `nodes:\n  - type: source\n    name: a\n    config: { name: a, schema: &all [x] }\n  - type: source\n    name: b\n    config: { name: b, schema: *all }\n`;
+  const two = read(shared)!;
+  expect(remove(shared, two, two.stages[0])).toBeUndefined();
+  expect(remove(shared, two, two.stages[1])).not.toContain("name: b");
+});
+
+test("what happens to failed records is set without touching other lines", () => {
+  const start = "pipeline: { name: t }\nnodes: []\n";
+  const set = (text: string, key: "strategy" | "path", value: string) => onError(text, parse(text) as Mapping, key, value)!;
+  const carry = set(start, "strategy", "continue");
+  expect(carry).toBe(`${start}\nerror_handling:\n  strategy: continue\n`);
+  const listed = set(carry, "path", "./e.csv");
+  expect(listed).toBe(`${start}\nerror_handling:\n  strategy: continue\n  dlq:\n    path: ./e.csv\n`);
+  expect(set(start, "path", "./e.csv")).toBe(listed);
+  expect(set(listed, "path", "./other.csv")).toBe(listed.replace("./e.csv", "./other.csv"));
+  expect(set(listed, "strategy", "fail_fast")).toBe(listed.replace("continue", "fail_fast"));
+  const flow = "error_handling: { strategy: continue }\n";
+  expect(set(flow, "path", "./e.csv")).toBe("error_handling: { strategy: continue, dlq: { path: ./e.csv } }\n");
 });

@@ -1,7 +1,11 @@
 use super::*;
-use crate::compile::trial::{Refusal, Request, evaluate};
+use crate::compile::trial::{MAX_RECORDS, Refusal, Request, evaluate_within};
 
 fn attempt(text: &str, inputs: &[(&str, &str)]) -> Result<Capture, Refusal> {
+    attempt_within(MAX_RECORDS, text, inputs)
+}
+
+fn attempt_within(most: u64, text: &str, inputs: &[(&str, &str)]) -> Result<Capture, Refusal> {
     let mut bytes = vec![];
     let request = Request {
         text: text.into(),
@@ -10,7 +14,7 @@ fn attempt(text: &str, inputs: &[(&str, &str)]) -> Result<Capture, Refusal> {
             .map(|(name, data)| ((*name).into(), (*data).into()))
             .collect(),
     };
-    evaluate(&request, &std::env::temp_dir(), &mut bytes).unwrap();
+    evaluate_within(most, &request, &std::env::temp_dir(), &mut bytes).unwrap();
     let end = bytes
         .iter()
         .position(|b| *b == b'\n')
@@ -382,7 +386,10 @@ fn records_that_share_no_fields_cannot_use_up_memory() {
             stages: vec![],
             tables: vec![rows.len() as u64],
             stops: vec![],
+            columns: vec![],
+            files: vec![],
             errors_file: false,
+            together: false,
             failure: None,
         };
         Capture::within(4 << 20, report, rows.as_bytes()).err()
@@ -410,15 +417,27 @@ fn records_rejected_together_are_reported_and_not_miscounted() {
         "  - type: transform\n    name: dated\n    input: scans\n    config:\n      cxl: |\n        emit day = at.to_date(\"%Y-%m-%d\")\n",
         sink("out", "dated"),
     )));
-    let bad = attempt(
-        &text,
-        &[("scans", "parcel,at\nA,2026-01-01\nA,later\nB,2026-01-02\n")],
-    );
-    let Err(Refusal::Together { first, rejected }) = bad else {
-        panic!("the records of parcel A are withheld from every output");
-    };
-    assert_eq!((first.stage.as_str(), first.row), ("dated", 2));
-    assert_eq!((first.value.as_str(), rejected), ("later", 2));
+    let bad = [("scans", "parcel,at\nA,2026-01-01\nA,later\nB,2026-01-02\n")];
+    // The records of parcel A are withheld from every output, whether or not
+    // the draft names a file to list them in.
+    let unlisted = pipeline(text.split_once("nodes:\n").unwrap().1);
+    for (draft, path) in [(&text, json!("./errors.csv")), (&unlisted, Value::Null)] {
+        let capture = attempt(draft, &bad).unwrap();
+        let why = capture.withheld().unwrap();
+        assert_eq!(why["rejected"], 2);
+        assert_eq!(why["first"]["stage"], "dated");
+        assert_eq!(why["first"]["row"], 2);
+        assert_eq!(why["first"]["value"], "later");
+        let all = capture.errors(None, 0, 9).unwrap();
+        assert_eq!(all["files"], json!([{"path": path, "rows": 2}]));
+        assert_eq!((&all["all"], &all["own"]), (&json!(2), &json!(1)));
+        let rows = all["rows"].as_array().unwrap();
+        let along = rows.iter().find(|r| r["own"] == false).unwrap();
+        assert_eq!(along["reason"], "correlated");
+        assert_eq!((&along["row"], &along["at"]), (&json!(1), &Value::Null));
+        assert_eq!(all["fields"][0], "parcel");
+        assert_eq!(along["cells"][0], "A");
+    }
 
     let good = "parcel,at\nA,2026-01-01\nA,2026-01-03\nB,2026-01-02\n";
     let all = run(&text, &[("scans", good)]).summary(&[]).unwrap();
@@ -633,4 +652,202 @@ fn a_condition_on_looked_up_records_is_not_answered_with_zero() {
     assert_eq!(followed("members"), [true, true, false, false]);
     assert_eq!(followed("loans"), [true; 4]);
     assert_eq!(followed("report"), [true, false, true, true]);
+}
+
+/// Loans with a due date that may be unreadable, from two branches.
+fn loans(handling: &str) -> (String, [(&'static str, &'static str); 2]) {
+    let text = pipeline(&format!(
+        "{}{}{}{}{}",
+        source("north", &[("isbn", "string"), ("due", "string")]),
+        source("south", &[("isbn", "string"), ("due", "string")]),
+        "  - type: merge\n    name: all\n    inputs: [north, south]\n",
+        "  - type: transform\n    name: dated\n    input: all\n    config:\n      cxl: |\n        emit day = due.to_date(\"%Y-%m-%d\")\n",
+        sink("out", "dated"),
+    ))
+    .replace("{ strategy: continue }", handling);
+    let data = [
+        ("north", "isbn,due\n1,2026-01-01\n2,soon\n3,later\n"),
+        ("south", "isbn,due\n4,2026-02-01\n5,never\n"),
+    ];
+    (text, data)
+}
+
+#[test]
+fn every_error_is_listed_as_a_run_would_write_it() {
+    let (text, data) = loans(
+        "{ strategy: continue, dlq: { path: ./e.csv, per_source: { south: { path: ./south.csv } } } }",
+    );
+    let capture = run(&text, &data);
+    assert_eq!(capture.summary(&[]).unwrap()["errors"], 3);
+    assert_eq!(capture.withheld(), None);
+    let all = capture.errors(None, 0, 9).unwrap();
+    let mut files = all["files"].as_array().unwrap().clone();
+    files.sort_by_key(|f| f["path"].to_string());
+    assert_eq!(
+        json!(files),
+        json!([{"path": "./e.csv", "rows": 2}, {"path": "./south.csv", "rows": 1}])
+    );
+    assert_eq!(all["kinds"].as_array().unwrap().len(), 1);
+    let kind = &all["kinds"][0];
+    assert_eq!(
+        (&kind["stage"], &kind["count"]),
+        (&json!("dated"), &json!(3))
+    );
+    assert_eq!(all["fields"], json!(["isbn", "due"]));
+    let rows = all["rows"].as_array().unwrap();
+    let north: Vec<_> = rows.iter().filter(|r| r["origin"] == "north").collect();
+    assert_eq!(
+        north.iter().map(|r| &r["cells"]).collect::<Vec<_>>(),
+        [&json!(["2", "soon"]), &json!(["3", "later"])]
+    );
+    assert_eq!(
+        (&north[0]["row"], &north[0]["own"]),
+        (&json!(2), &json!(true))
+    );
+    assert!(north[0]["detail"].as_str().unwrap().contains("soon"));
+    // Each one can be followed from the stage that stopped it.
+    let at = &north[1]["at"];
+    assert_eq!(at["stage"], "dated");
+    let here = capture
+        .record("dated", at["record"].as_u64().unwrap() as u32)
+        .unwrap();
+    assert_eq!(here["after"]["value"], "later");
+    assert_eq!(here["before"]["cells"][0], "3");
+
+    let page = capture.errors(Some(0), 1, 1).unwrap();
+    assert_eq!(
+        (&page["total"], page["rows"].as_array().unwrap().len()),
+        (&json!(3), 1)
+    );
+    assert_eq!(page["rows"][0]["id"], rows[1]["id"]);
+    assert!(capture.errors(Some(1), 0, 9).is_none());
+}
+
+#[test]
+fn errors_are_explained_when_the_draft_leaves_the_reason_out() {
+    for (handling, path) in [
+        ("{ strategy: continue }", Value::Null),
+        // A file for one source lists nothing from the other.
+        (
+            "{ strategy: continue, dlq: { per_source: { south: { path: ./s.csv } } } }",
+            Value::Null,
+        ),
+        (
+            "{ strategy: continue, dlq: { path: ./e.csv, include_reason: false, include_source_row: false } }",
+            json!("./e.csv"),
+        ),
+    ] {
+        let (text, data) = loans(handling);
+        let all = run(&text, &data).errors(None, 0, 9).unwrap();
+        assert_eq!(all["all"], 3, "{handling}");
+        assert_eq!(all["kinds"][0]["reason"], "type_coercion_failure");
+        let files = all["files"].as_array().unwrap();
+        assert!(
+            files.iter().any(|f| f["path"] == path),
+            "{handling}: {files:?}"
+        );
+        assert_eq!(all["fields"], json!(["isbn", "due"]));
+    }
+    let (text, data) = loans("{ strategy: fail_fast }");
+    let stopped = attempt(&text, &data).unwrap();
+    assert!(stopped.failure.is_some());
+    assert_eq!(stopped.errors(None, 0, 9).unwrap()["all"], 0);
+}
+
+#[test]
+fn a_failed_look_up_lists_both_records_once() {
+    let text = listed(&pipeline(&format!(
+        "{}{}{}{}",
+        source("loans", &[("isbn", "string"), ("card", "string")]),
+        source("members", &[("card", "string"), ("since", "string")]),
+        "  - type: combine\n    name: joined\n    input: { loans: loans, members: members }\n    config:\n      where: 'loans.card == members.card'\n      match: first\n      on_miss: null_fields\n      cxl: |\n        emit isbn = loans.isbn\n        emit since = members.since.to_date(\"%Y-%m-%d\")\n      propagate_ck: driver\n",
+        sink("report", "joined"),
+    )));
+    let data = [
+        ("loans", "isbn,card\n1,7\n4,8\n"),
+        ("members", "card,since\n7,2020-01-01\n8,long ago\n"),
+    ];
+    let all = run(&text, &data).errors(None, 0, 9).unwrap();
+    assert_eq!(
+        (&all["all"], &all["own"]),
+        (&json!(2), &json!(1)),
+        "{all:#}"
+    );
+    let rows = all["rows"].as_array().unwrap();
+    let who: Vec<_> = rows.iter().map(|r| (&r["origin"], &r["own"])).collect();
+    assert_eq!(
+        who,
+        [
+            (&json!("loans"), &json!(true)),
+            (&json!("members"), &json!(false))
+        ]
+    );
+    assert_eq!(rows[0]["at"]["stage"], "joined");
+}
+
+#[test]
+fn a_record_that_cannot_be_written_is_not_counted_as_written() {
+    let text = listed(&pipeline(
+        &[
+            source("films", &[("id", "string"), ("tags", "string")])
+                .replace("type: csv", "type: json")
+                .replace("      options: { has_header: true }\n", "")
+                .replace(
+                    "name: tags, type: string",
+                    "name: tags, type: string, multiple: true",
+                ),
+            sink("out", "films").replace("type: csv,", "type: csv, join_values: [tags],"),
+        ]
+        .concat(),
+    ));
+    let films = r#"[{"id":"1","tags":["a;b","c"]},{"id":"2","tags":["x","y"]}]"#;
+    let capture = run(&text, &[("films", films)]);
+    let all = capture.summary(&[]).unwrap();
+    is(
+        &all,
+        "out",
+        &[
+            ("written", 1),
+            ("stopped:multi_value_join_collision:tags", 1),
+        ],
+    );
+    let errors = capture.errors(None, 0, 9).unwrap();
+    assert_eq!(
+        errors["rows"][0]["at"],
+        json!({"stage": "out", "record": 0})
+    );
+    assert_eq!(errors["rows"][0]["value"], "a;b");
+}
+
+#[test]
+fn a_test_that_outgrows_its_limit_is_refused_and_not_called_a_failure() {
+    // Each of eleven steps passes on 27 KB. The limit is small here because
+    // other tests measure this process's memory.
+    let steps: String = (0..11)
+        .map(|i| {
+            let from = if i == 0 { "a".into() } else { format!("t{}", i - 1) };
+            format!("  - type: transform\n    name: t{i}\n    input: {from}\n    config:\n      cxl: |\n        emit f{i} = 1\n")
+        })
+        .collect();
+    let text = pipeline(
+        &[
+            source("a", &[("id", "string"), ("t", "string")]),
+            steps,
+            sink("out", "t10"),
+        ]
+        .concat(),
+    );
+    let pad = "x".repeat(200);
+    let data: String = (0..135).map(|i| format!("{i},{pad}\n")).collect();
+    let data = [("a", &*format!("id,t\n{data}"))];
+    for handling in [
+        "{ strategy: continue }",
+        "{ strategy: continue, dlq: { path: ./e.csv, max_rate: 0.5, min_records: 1 } }",
+        "{ strategy: continue, type_error_threshold: 0.5 }",
+    ] {
+        let text = text.replace("{ strategy: continue }", handling);
+        assert!(attempt_within(1 << 20, &text, &data).is_ok(), "{handling}");
+        let refused = attempt_within(1 << 18, &text, &data).err();
+        assert!(matches!(refused, Some(Refusal::Limit)), "{handling}");
+    }
 }

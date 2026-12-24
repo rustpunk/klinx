@@ -8,7 +8,7 @@ import type { Data, Host, Opened } from "./host";
 export type Run =
   | { state: "running"; text: string }
   | { state: "done"; text: string; inputs: Inputs; result: Trial; took: number }
-  | { state: "refused"; text: string; why: Refused["refused"] }
+  | { state: "refused"; text: string; why: Refused["refused"]; trial?: string }
   | { state: "failed"; text: string; why: string }
   /** This pipeline cannot be tested here. */
   | { state: "off"; text: string };
@@ -34,7 +34,7 @@ function useRun(host: Host, opened: Opened, text: string, inputs: Inputs, wanted
         const data = Object.fromEntries(Object.entries(inputs).map(([k, v]) => [k, v.data]));
         const result = await host.start(id, text, data, stop.signal);
         if (stop.signal.aborted) return;
-        if ("refused" in result) return setRun({ state: "refused", text, why: result.refused });
+        if ("refused" in result) return setRun({ state: "refused", text, why: result.refused, trial: result.trial });
         const done = { state: "done", text, inputs, result, took: performance.now() - began } as const;
         setRun(done);
         setLast(done);
@@ -117,7 +117,7 @@ export function useCompiled(host: Host, opened: Opened, text: string) {
         .compile(opened, text, stop.signal)
         .then((result) => setCompiled({ text, result }))
         .catch((error) => {
-          // Test runs share the engine's slots with this check. Wait for one.
+          // Other people's checks can use every slot. Wait for one.
           if (!stop.signal.aborted && error instanceof Failed && error.status === 503) wait = window.setTimeout(check, 1000);
         });
     wait = window.setTimeout(check, 250);

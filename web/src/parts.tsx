@@ -1,5 +1,6 @@
 import { useEffect, useId, useState } from "react";
 import type { ReactNode } from "react";
+import { count } from "./words";
 
 export function Tabs<T extends string>({
   label,
@@ -143,6 +144,28 @@ export function Line({ label, children }: { label: string; children: ReactNode }
     <div className="line">
       <span className="line-label">{label}</span>
       <div className="line-body">{children}</div>
+    </div>
+  );
+}
+
+/** Which part of a long list is shown, with a way to the rest. */
+export function Pager({ at, size, total, onPage }: { at: number; size: number; total: number; onPage: (at: number) => void }) {
+  if (!total) return null;
+  return (
+    <div className="row">
+      <span className="hint grow">
+        {count(at * size + 1)} to {count(Math.min(total, (at + 1) * size))} of {count(total)}
+      </span>
+      {total > size && (
+        <>
+          <button disabled={!at} onClick={() => onPage(at - 1)}>
+            Previous
+          </button>
+          <button disabled={(at + 1) * size >= total} onClick={() => onPage(at + 1)}>
+            Next
+          </button>
+        </>
+      )}
     </div>
   );
 }

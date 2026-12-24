@@ -21,6 +21,8 @@ export type Stage = {
   node: Mapping;
   config?: Mapping;
   inputs: Input[];
+  /** It reads something this module cannot name, such as an alias. */
+  hidden: boolean;
   /** Named outputs. Empty when the stage has a single unnamed one. */
   ports: string[];
   note?: string;
@@ -104,6 +106,11 @@ export function read(text: string): Pipeline | undefined {
       node,
       config: map,
       inputs: inputs(node),
+      hidden: ["input", "body", "inputs"].some((key) => {
+        const value = pair(node, key)?.value;
+        const parts = value?.kind === "seq" ? value.items : value?.kind === "map" ? value.pairs : [{ value }];
+        return parts.some((p) => p.value?.kind === "other");
+      }),
       ports: ports(kind, map),
       note: string(node, "description"),
       from: item.from,

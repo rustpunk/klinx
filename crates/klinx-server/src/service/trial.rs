@@ -129,6 +129,14 @@ enum Question {
         stage: String,
         id: u32,
     },
+    /// Every record a run would list as an error.
+    Errors {
+        /// One of the kinds listed in an earlier answer.
+        kind: Option<usize>,
+        #[serde(default)]
+        offset: usize,
+        limit: usize,
+    },
     /// Effects of this run relative to an earlier one.
     Since(String),
 }
@@ -321,7 +329,11 @@ async fn execute(
                         Err(Problem::TooLarge) => return Ok(json!({"refused": "limit"})),
                         Err(Problem::Unreadable) => return Err(Error::Unavailable),
                     };
-                    let mut result = capture.summary(&[]).ok_or(Error::Unavailable)?;
+                    let mut result = match capture.withheld() {
+                        // Stages cannot be described, but the errors can.
+                        Some(why) => json!({"refused": {"together": why}}),
+                        None => capture.summary(&[]).ok_or(Error::Unavailable)?,
+                    };
                     let id = host.trials.keep(owner, capture).map_err(|f| f.0)?;
                     result["trial"] = json!(id);
                     result["inputs"] = json!(used);
@@ -362,6 +374,11 @@ async fn answer(host: App, owner: Owner, input: Ask) -> Result<Json<serde_json::
             } => capture.rows(&stage, only, sort.as_ref(), offset, limit),
             Question::Groups { stage, field } => capture.groups(&stage, field.as_deref(), only),
             Question::Record { stage, id } => capture.record(&stage, id),
+            Question::Errors {
+                kind,
+                offset,
+                limit,
+            } => capture.errors(kind, offset, limit),
             Question::Since(_) => earlier.map(|e| e.compare(&capture)),
         }
         .ok_or(Error::InvalidRequest)

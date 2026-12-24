@@ -260,10 +260,15 @@ function Workspace() {
             text,
             git_ref: opened.git_ref ?? undefined,
           })
+            .then((reply) => {
+              // A reply that was cut short says nothing about the file.
+              if (!reply?.hash) throw new Error("unreadable reply");
+              return reply;
+            })
             // A reply can be lost, or report a problem, after the file was
             // written. The file itself says whether that happened.
             .catch(async (e) => {
-              if (e instanceof Failed && e.status !== 409 && e.status !== 503) throw e;
+              if (e instanceof Failed && e.status !== 409 && e.status < 500) throw e;
               const now = await post<Opened>("open").catch(() => undefined);
               if (now?.document.hash && now.document.id.path === id.path) {
                 if (now.document.text === text) return { hash: now.document.hash };

@@ -114,8 +114,9 @@ struct Table {
     row: Vec<u32>,
     origin: Vec<u32>,
     len: usize,
-    /// Records a source could not read. They follow the ones it could.
-    rejected: Vec<Stop>,
+    /// Records a source could not read, by their place among the rejected.
+    /// They follow the ones it could.
+    rejected: Vec<u32>,
 }
 
 /// A record at a stage: one it passed on, or one that ended there.
@@ -169,17 +170,41 @@ struct Level {
     /// Records could be counted here at all.
     seen: bool,
     received: u64,
-    /// The field and value the engine rejected, by event.
-    stops: HashMap<u32, (String, String)>,
+    /// Which rejected record an event is.
+    stops: HashMap<u32, u32>,
 }
 
 pub(super) struct Capture {
     cells: Vec<Cell>,
     tables: Vec<Table>,
     levels: Vec<Level>,
+    /// Every row of the engine's error output, in its order.
+    stops: Vec<Stop>,
+    /// The fields of those records.
+    errors: Table,
+    kinds: Vec<ErrorKind>,
+    /// The kind of each rejected record.
+    kind_of: Vec<u32>,
+    /// The stage and event of each rejected record that has one.
+    spots: HashMap<u32, (u32, u32)>,
+    files: Vec<Option<String>>,
     errors_file: bool,
+    together: bool,
     failure: Option<String>,
 }
+
+/// Rejected records that share a stage and a reason.
+#[derive(Clone, PartialEq, Eq, Hash, Serialize)]
+struct ErrorKind {
+    stage: Option<String>,
+    reason: String,
+    field: String,
+    own: bool,
+}
+
+/// Rejected records by the stage and source row they are reported for.
+type Rejected<'a> = Option<&'a HashMap<u64, Vec<u32>>>;
+type ByRow<'a> = HashMap<u64, Vec<(Parent, Option<&'a str>)>>;
 
 #[derive(Debug, PartialEq)]
 pub(super) enum Problem {
@@ -301,39 +326,74 @@ impl Builder {
     }
 }
 
+impl Table {
+    fn empty() -> Self {
+        Self {
+            columns: vec![],
+            row: vec![],
+            origin: vec![],
+            len: 0,
+            rejected: vec![],
+        }
+    }
+
+    /// Give every column a place for every record.
+    fn square(&mut self) {
+        for column in &mut self.columns {
+            column.values.resize(self.len, NONE);
+        }
+        self.row.resize(self.len, NONE);
+        self.origin.resize(self.len, NONE);
+    }
+}
+
 impl Capture {
     pub(super) fn new(report: Report, bytes: &[u8]) -> Result<Self, Problem> {
         Self::within(MOST, report, bytes)
     }
 
-    fn within(limit: usize, report: Report, mut bytes: &[u8]) -> Result<Self, Problem> {
+    fn within(limit: usize, mut report: Report, mut bytes: &[u8]) -> Result<Self, Problem> {
         let mut builder = Builder {
             cells: vec![Cell::Null],
             seen: HashMap::from([("null".to_owned(), 0)]),
             left: limit,
         };
-        let mut stops: HashMap<&str, HashMap<u64, Vec<_>>> = HashMap::new();
-        for stop in &report.stops {
-            stops
-                .entry(&stop.stage)
-                .or_default()
-                .entry(stop.row)
-                .or_default()
-                .push(stop);
+        let mut stops: HashMap<String, HashMap<u64, Vec<u32>>> = HashMap::new();
+        for (index, stop) in report.stops.iter().enumerate() {
+            // A record that reaches a split always leaves it unless it failed
+            // there. Offering a failure to every split therefore explains
+            // only the one where it happened.
+            let at: Vec<&str> = match &stop.stage {
+                Some(stage) => vec![stage],
+                None => report
+                    .stages
+                    .iter()
+                    .filter(|s| s.kind == Kind::Route)
+                    .map(|s| s.name.as_str())
+                    .collect(),
+            };
+            for stage in at {
+                stops
+                    .entry(stage.to_owned())
+                    .or_default()
+                    .entry(stop.row)
+                    .or_default()
+                    .push(index as u32);
+            }
         }
+        let named = |stop: &Stop| -> Vec<(String, Value)> {
+            stop.record
+                .iter()
+                .filter_map(|(at, text)| Some((report.columns.get(*at)?.clone(), json!(text))))
+                .collect()
+        };
         let mut tables = vec![];
         for (at, length) in report.tables.iter().enumerate() {
             let (table, rest) = bytes
                 .split_at_checked(*length as usize)
                 .ok_or(Problem::Unreadable)?;
             bytes = rest;
-            let mut result = Table {
-                columns: vec![],
-                row: vec![],
-                origin: vec![],
-                len: 0,
-                rejected: vec![],
-            };
+            let mut result = Table::empty();
             let mut index = HashMap::new();
             let table = std::str::from_utf8(table).map_err(|_| Problem::Unreadable)?;
             for line in table.lines() {
@@ -347,33 +407,67 @@ impl Capture {
                 .stages
                 .iter()
                 .find(|s| s.kind == Kind::Source && s.outputs.iter().any(|o| o.table == Some(at)));
-            let rejected = report
-                .stops
-                .iter()
-                .filter(|stop| source.is_some_and(|s| s.name == stop.stage));
-            for stop in rejected {
-                let mut record: serde_json::Map<_, _> = stop
-                    .record
-                    .iter()
-                    .map(|(name, text)| (name.clone(), json!(text)))
-                    .collect();
-                record.insert(ROW.into(), json!(stop.row));
-                record.insert(ORIGIN.into(), json!(stop.origin));
+            let rejected =
+                report.stops.iter().enumerate().filter(|(_, stop)| {
+                    source.is_some_and(|s| stop.stage.as_ref() == Some(&s.name))
+                });
+            for (at, stop) in rejected {
+                let mut record = named(stop);
+                // The error output does not tell a blank value from none.
+                let given: std::collections::HashSet<_> =
+                    record.iter().map(|(name, _)| name.clone()).collect();
+                record.extend(
+                    result
+                        .columns
+                        .iter()
+                        .filter(|c| !given.contains(&c.name))
+                        .map(|c| (c.name.clone(), json!(""))),
+                );
+                record.push((ROW.into(), json!(stop.row)));
+                record.push((ORIGIN.into(), json!(stop.origin)));
                 builder.add(&mut result, &mut index, record)?;
-                result.rejected.push(stop.clone());
+                result.rejected.push(at as u32);
             }
-            for column in &mut result.columns {
-                column.values.resize(result.len, NONE);
-            }
-            result.row.resize(result.len, NONE);
-            result.origin.resize(result.len, NONE);
+            result.square();
             tables.push(result);
+        }
+        let mut errors = Table::empty();
+        let mut index = HashMap::new();
+        let (mut kinds, mut kind_of) = (vec![], vec![]);
+        let mut known = HashMap::new();
+        for stop in &report.stops {
+            builder.add(&mut errors, &mut index, named(stop))?;
+            builder.spend(weight(stop))?;
+            let kind = ErrorKind {
+                stage: stop.stage.clone(),
+                reason: stop.reason.clone(),
+                field: stop.field.clone(),
+                own: stop.own,
+            };
+            let at = known.entry(kind.clone()).or_insert_with(|| {
+                kinds.push(kind);
+                kinds.len() as u32 - 1
+            });
+            kind_of.push(*at);
+        }
+        errors.square();
+        let mut left = builder.left;
+        let mut held = std::mem::take(&mut report.stops);
+        for stop in &mut held {
+            stop.record = vec![];
         }
         let mut capture = Self {
             cells: builder.cells,
             tables,
             levels: vec![],
+            stops: held,
+            errors,
+            kinds,
+            kind_of,
+            spots: HashMap::new(),
+            files: report.files,
             errors_file: report.errors_file,
+            together: report.together,
             failure: report.failure,
         };
         // Authors may declare stages in any order. Build each one after the
@@ -396,6 +490,7 @@ impl Capture {
                     continue;
                 }
                 let level = capture.level(stage, &built, &names, stops.get(stage.name.as_str()));
+                left = left.checked_sub(level.weight()).ok_or(Problem::TooLarge)?;
                 built[at] = Some(level);
             }
         }
@@ -403,6 +498,11 @@ impl Capture {
             .into_iter()
             .collect::<Option<_>>()
             .ok_or(Problem::Unreadable)?;
+        for (at, level) in capture.levels.iter().enumerate() {
+            for (event, stop) in &level.stops {
+                capture.spots.entry(*stop).or_insert((at as u32, *event));
+            }
+        }
         Ok(capture)
     }
 
@@ -426,7 +526,7 @@ impl Capture {
         stage: &Stage,
         built: &[Option<Level>],
         names: &HashMap<String, usize>,
-        stops: Option<&HashMap<u64, Vec<&Stop>>>,
+        stops: Rejected<'_>,
     ) -> Level {
         // Everything that arrived, except rows only used to look things up.
         let mut arrived: Vec<Parent> = vec![];
@@ -447,7 +547,7 @@ impl Capture {
                 .get(p.event as usize)
                 .copied()
         };
-        let mut by_row: HashMap<u64, Vec<(Parent, Option<&str>)>> = HashMap::new();
+        let mut by_row: ByRow<'_> = HashMap::new();
         for parent in &arrived {
             if let Some(event) = source(parent) {
                 let table = &self.tables[event.table as usize];
@@ -494,10 +594,18 @@ impl Capture {
         };
         if stage.kind == Kind::Sink {
             level.outcomes.push(plain("written", "written"));
+            let mut reasons = BTreeMap::new();
             for parent in &arrived {
                 if let Some(event) = source(parent) {
+                    // Writing can fail as well. Say so only for a record that
+                    // cannot be mistaken for another from the same row.
+                    let stop = self.stop(&event, stops, &by_row, true);
+                    let outcome = stop.map_or(0, |stop| {
+                        level.stops.insert(level.events.len() as u32, stop);
+                        level.stopped(&mut reasons, &self.stops[stop as usize])
+                    });
                     level.events.push(Event {
-                        outcome: 0,
+                        outcome,
                         parent: *parent,
                         ..event
                     });
@@ -593,7 +701,7 @@ impl Capture {
                 .into_iter()
                 .flat_map(HashMap::values)
                 .flatten()
-                .any(|s| s.reason == "aggregate_finalize");
+                .any(|s| self.stops[*s as usize].reason == "aggregate_finalize");
             let groups = level.events.len();
             self.endings(&mut level, &arrived, built, stops, &by_row, false);
             let ended: std::collections::HashSet<_> = level.events[groups..]
@@ -668,7 +776,7 @@ impl Capture {
         let good = table.len - table.rejected.len();
         let mut reasons = BTreeMap::new();
         for (i, stop) in table.rejected.iter().enumerate() {
-            let outcome = level.stopped(&mut reasons, stop);
+            let outcome = level.stopped(&mut reasons, &self.stops[*stop as usize]);
             level.events.push(Event {
                 table: at as u32,
                 row: (good + i) as u32,
@@ -684,11 +792,33 @@ impl Capture {
                 .checked_sub(good)
                 .and_then(|i| table.rejected.get(i))
             {
-                level
-                    .stops
-                    .insert(index as u32, (stop.field.clone(), stop.value.clone()));
+                level.stops.insert(index as u32, *stop);
             }
         }
+    }
+
+    /// The rejected record that an arriving one became, if it did. With
+    /// `single`, only when no other record came from the same source row.
+    fn stop(
+        &self,
+        from: &Event,
+        stops: Rejected<'_>,
+        by_row: &ByRow<'_>,
+        single: bool,
+    ) -> Option<u32> {
+        let table = &self.tables[from.table as usize];
+        let row = self.number(table.row[from.row as usize])?;
+        let origin = self.origin(table.origin[from.row as usize]);
+        let found = stops?.get(&row)?;
+        let all = by_row.get(&row)?;
+        let alone = all.len() == 1;
+        if single && all.iter().filter(|(_, o)| *o == origin).count() > 1 {
+            return None;
+        }
+        found
+            .iter()
+            .find(|s| alone || origin.is_some_and(|o| self.stops[**s as usize].origin == o))
+            .copied()
     }
 
     /// Records that arrived and did not leave, with the engine's reason.
@@ -698,8 +828,8 @@ impl Capture {
         level: &mut Level,
         arrived: &[Parent],
         built: &[Option<Level>],
-        stops: Option<&HashMap<u64, Vec<&Stop>>>,
-        by_row: &HashMap<u64, Vec<(Parent, Option<&str>)>>,
+        stops: Rejected<'_>,
+        by_row: &ByRow<'_>,
         silent: bool,
     ) {
         let left: std::collections::HashSet<_> = level
@@ -719,23 +849,11 @@ impl Capture {
             else {
                 continue;
             };
-            let table = &self.tables[from.table as usize];
-            let row = self.number(table.row[from.row as usize]);
-            let origin = self.origin(table.origin[from.row as usize]);
-            let stop = row.and_then(|row| {
-                let alone = by_row.get(&row).is_some_and(|all| all.len() == 1);
-                stops?
-                    .get(&row)?
-                    .iter()
-                    .find(|s| alone || origin.is_some_and(|o| s.origin == o))
-            });
             let event = level.events.len() as u32;
-            let outcome = match stop {
+            let outcome = match self.stop(&from, stops, by_row, false) {
                 Some(stop) => {
-                    level
-                        .stops
-                        .insert(event, (stop.field.clone(), stop.value.clone()));
-                    level.stopped(&mut reasons, stop)
+                    level.stops.insert(event, stop);
+                    level.stopped(&mut reasons, &self.stops[stop as usize])
                 }
                 None if !silent => continue,
                 None => *unexplained.get_or_insert_with(|| {
@@ -1086,7 +1204,82 @@ impl Capture {
                 })
             })
             .collect();
-        Some(json!({"stages": stages, "failure": self.failure, "errors_file": self.errors_file}))
+        Some(
+            json!({"stages": stages, "failure": self.failure, "errors_file": self.errors_file,
+            "errors": self.stops.len()}),
+        )
+    }
+
+    /// The first failure, when it withheld the records of every stage.
+    pub(super) fn withheld(&self) -> Option<Value> {
+        let first = self.stops.iter().find(|s| s.own).or(self.stops.first());
+        self.together
+            .then(|| json!({"first": first, "rejected": self.stops.len()}))
+    }
+
+    /// The rows a run would write to its error files, a page at a time.
+    pub(super) fn errors(&self, kind: Option<usize>, offset: usize, limit: usize) -> Option<Value> {
+        if kind.is_some_and(|k| k >= self.kinds.len()) {
+            return None;
+        }
+        let mut counts = vec![0u64; self.kinds.len()];
+        let mut files = vec![0u64; self.files.len()];
+        let mut chosen = vec![];
+        for (index, (stop, of)) in self.stops.iter().zip(&self.kind_of).enumerate() {
+            counts[*of as usize] += 1;
+            *files.get_mut(stop.file)? += 1;
+            if kind.is_none_or(|k| k == *of as usize) {
+                chosen.push(index);
+            }
+        }
+        let mut kinds: Vec<_> = self.kinds.iter().zip(&counts).enumerate().collect();
+        kinds.sort_by_key(|(_, (_, count))| std::cmp::Reverse(**count));
+        let kinds: Vec<_> = kinds
+            .into_iter()
+            .map(|(id, (kind, count))| {
+                let mut value = json!(kind);
+                value["id"] = json!(id);
+                value["count"] = json!(count);
+                value
+            })
+            .collect();
+        let columns: Vec<_> = self
+            .errors
+            .columns
+            .iter()
+            .filter(|c| chosen.iter().any(|i| c.values[*i] != NONE))
+            .collect();
+        let rows: Vec<_> = chosen
+            .iter()
+            .skip(offset)
+            .take(limit.min(PAGE))
+            .map(|index| {
+                let mut value = json!(self.stops[*index]);
+                value["id"] = json!(index);
+                value["at"] = json!(self.spots.get(&(*index as u32)).map(|(level, event)| {
+                    json!({"stage": self.levels[*level as usize].stage.name, "record": event})
+                }));
+                value["cells"] = columns
+                    .iter()
+                    .map(|c| match self.cells.get(c.values[*index] as usize) {
+                        Some(cell) => cell.wire(),
+                        None => json!({"missing": true}),
+                    })
+                    .collect();
+                value
+            })
+            .collect();
+        let files: Vec<_> = self
+            .files
+            .iter()
+            .zip(&files)
+            .map(|(path, rows)| json!({"path": path, "rows": rows}))
+            .collect();
+        Some(json!({
+            "all": self.stops.len(), "own": self.stops.iter().filter(|s| s.own).count(),
+            "files": files, "kinds": kinds, "total": chosen.len(),
+            "fields": columns.iter().map(|c| &c.name).collect::<Vec<_>>(), "rows": rows,
+        }))
     }
 
     fn chosen(&self, stage: &str, clauses: &[Clause]) -> Option<(usize, Vec<u32>)> {
@@ -1111,8 +1304,10 @@ impl Capture {
             })
             .collect();
         let mut value = json!({"id": id, "outcome": level.outcomes[event.outcome as usize].key, "cells": cells});
-        if let Some((_, bad)) = level.stops.get(&id) {
-            value["value"] = json!(bad);
+        if let Some(stop) = level.stops.get(&id) {
+            let stop = &self.stops[*stop as usize];
+            value["value"] = json!(stop.value);
+            value["detail"] = json!(stop.detail);
         }
         value
     }
@@ -1166,14 +1361,12 @@ impl Capture {
         let columns: usize = self
             .tables
             .iter()
+            .chain([&self.errors])
             .map(|t| (t.columns.len() + 2) * t.len * size_of::<u32>())
             .sum();
-        let events: usize = self
-            .levels
-            .iter()
-            .map(|l| l.events.len() * size_of::<Event>())
-            .sum();
-        text + columns + events
+        let events: usize = self.levels.iter().map(Level::weight).sum();
+        let stops: usize = self.stops.iter().map(weight).sum();
+        text + columns + events + stops
     }
 
     /// The field that sorts these records into the fewest groups. Fields with
@@ -1348,7 +1541,20 @@ impl Capture {
     }
 }
 
+/// Memory for a rejected record, without its fields.
+fn weight(stop: &Stop) -> usize {
+    let stage = stop.stage.as_ref().map_or(0, String::len);
+    let words = [&stop.origin, &stop.reason, &stop.field, &stop.value];
+    let text: usize = words.iter().map(|t| t.len()).sum();
+    // Its kind and its place among the records of its stage.
+    size_of::<Stop>() + stage + text + stop.detail.len() + 4 * size_of::<(u32, u32)>()
+}
+
 impl Level {
+    fn weight(&self) -> usize {
+        self.events.len() * size_of::<Event>() + 2 * self.joined.len() * size_of::<(u64, u32)>()
+    }
+
     /// The outcome for this reason, listed the first time it is needed.
     fn stopped(&mut self, reasons: &mut BTreeMap<(String, String), u32>, stop: &Stop) -> u32 {
         *reasons

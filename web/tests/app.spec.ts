@@ -215,6 +215,16 @@ for (const scheme of ["light", "dark"] as const)
       await button(page, /^Review/).click();
       await expect(details(page)).toContainText("5 → 4 out");
       await check("changes");
+      await part("Pipeline");
+      await button(page, "Form").click();
+      await row(page, "orders").locator(".stage-name").click();
+      const rows = ["order_id,order_date,quantity,unit_price,product_code,priority_level", "1,2024-01-01,1,2.5,PROD-A,low", "2,2024-01-01,many,2.5,PROD-A,low", "3,soon,2,2.5,PROD-A,low"];
+      await row(page, "orders").locator("input[type=file]").setInputFiles({ name: "mine.csv", mimeType: "text/csv", buffer: Buffer.from(rows.join("\n")) });
+      await expect(page.locator(".run")).toContainText("3 from orders");
+      await part("Details");
+      await lens.getByRole("button", { name: "Rejected" }).click();
+      await expect(details(page).getByRole("heading", { name: "2 errors" })).toBeVisible();
+      await check("rejected");
     });
 
 /** A checkout with two committed versions, served in local mode. */
@@ -546,6 +556,21 @@ test("a save whose reply is lost is checked against the file", async ({ page }) 
     await button(page, "Save to the file").click();
     await expect(page.locator("header")).toContainText("Saved");
     expect(readFileSync(at.file, "utf8")).toContain("# mine");
+    // These answer after the file is written, without saying so.
+    for (const [mark, answer] of [[" cut", { status: 200, body: '{"ha' }], [" gone", { status: 502, body: "" }]] as const) {
+      await page.unroute("**/api/v1/save");
+      await page.route("**/api/v1/save", async (r) => {
+        await r.fetch();
+        await r.fulfill(answer);
+      });
+      await typeInYaml(page, "name: order_fulfillment", mark);
+      await button(page, /^Review/).click();
+      await button(page, "Save to the file").click();
+      await expect(page.locator("header .status")).toHaveText("Saved");
+      expect(readFileSync(at.file, "utf8")).toContain(mark);
+    }
+    await page.unroute("**/api/v1/save");
+    await page.route("**/api/v1/save", (r) => r.abort());
     // This one never reached the server.
     lose = false;
     await typeInYaml(page, "name: order_fulfillment", " again");
@@ -668,8 +693,97 @@ test("records rejected together are explained instead of miscounted", async ({ p
     await send("parcel,at\nA,2026-01-01\nA,later\nB,2026-01-02\n");
     await expect(page.locator(".run")).toContainText("Stage counts cannot be shown for this data.");
     await expect(page.locator(".run")).toContainText("record 2 of scans at dated: day could not be converted (later). 2 records would be rejected.");
+    await button(page, "See the rejected records").click();
+    await expect(details(page).getByRole("heading", { name: "2 errors" })).toBeVisible();
+    await expect(details(page)).toContainText("1 did not fail but is rejected along with a record that did.");
+    await expect(details(page).getByRole("row", { name: /2026-01-01/ })).toContainText("belongs to a record that was rejected");
     await send("parcel,at\nA,2026-01-01\nB,2026-01-02\n");
     await tested(page);
     await expect(row(page, "out")).toContainText("2 would be written");
   }, parcels);
+});
+
+const visits = `pipeline:
+  name: visits
+nodes:
+  - type: source
+    name: visits
+    config:
+      name: visits
+      type: csv
+      path: ./visits.csv
+      options: { has_header: true }
+      schema:
+        - { name: id, type: string }
+        - { name: day, type: string }
+        - { name: minutes, type: int }
+        - { name: status, type: string }
+  - type: transform
+    name: attended
+    input: visits
+    config:
+      cxl: |
+        filter status != "cancelled"
+  - type: transform
+    name: dated
+    input: attended
+    config:
+      cxl: |
+        emit on = day.to_date("%Y-%m-%d")
+      validations:
+        - { field: id, check: not_empty }
+  - type: route
+    name: by_length
+    input: dated
+    config:
+      mode: exclusive
+      conditions: { review: "minutes > 240" }
+      default: accepted
+  - type: sink
+    name: to_review
+    input: by_length.review
+    config: { name: to_review, type: csv, path: ./review.csv }
+  - type: sink
+    name: accepted
+    input: by_length.accepted
+    config: { name: accepted, type: csv, path: ./accepted.csv }
+error_handling:
+  strategy: continue
+`;
+test("errors and records held back by rules are listed apart, with where they go", async ({ page }) => {
+  await workspace(async (at) => {
+    await signIn(page, at);
+    await button(page, "Choose a file").first().click();
+    const bad = Array.from({ length: 12 }, (_, i) => `${i + 10},soon,5,done`);
+    const rows = ["id,day,minutes,status", "1,2026-01-01,30,done", "2,2026-01-02,an hour,done", "3,2026-01-03,20,cancelled", "4,2026-01-04,500,done", ...bad];
+    await row(page, "visits").locator("input[type=file]").setInputFiles({ name: "visits.csv", mimeType: "text/csv", buffer: Buffer.from(rows.join("\n")) });
+    // With no errors file, one record its source cannot read stops the run.
+    await expect(page.locator(".run")).toContainText("This run would fail.");
+    await button(page, "Rejected").click();
+    const view = details(page);
+    await view.getByLabel("File that lists errors").fill("./out/errors.csv");
+    await view.getByLabel("File that lists errors").press("Enter");
+    await tested(page);
+    await expect(view.getByRole("heading", { name: "13 errors" })).toBeVisible();
+    await expect(view).toContainText("A real run would list 13 in errors.csv.");
+    // Twelve of one kind and one of another. The list has more than one page.
+    const table = view.getByRole("region", { name: "Records with errors" });
+    await expect(table.getByRole("row")).toHaveCount(11);
+    await button(page, "Next").click();
+    await expect(table.getByRole("row")).toHaveCount(4);
+    await view.getByRole("button", { name: /visits minutes could not be converted/ }).click();
+    await expect(table.getByRole("row")).toHaveCount(2);
+    await expect(table).toContainText("an hour");
+
+    await expect(view.getByRole("heading", { name: "1 record held back by rules" })).toBeVisible();
+    await expect(view.getByRole("listitem").filter({ hasText: "attended" })).toContainText("keeps records where status is not cancelled. Not written anywhere.");
+    await expect(view.getByRole("listitem").filter({ hasText: "review" })).toContainText("minutes is more than 240. Written to review.csv.");
+    await expect(view).toContainText("The check under validations in dated does not run yet.");
+
+    // The record can be followed from here, with the message in full.
+    await button(page, "Follow row 2 of visits").click();
+    await expect(view.getByRole("heading")).toContainText("Record 2 at visits");
+    await expect(view).toContainText("Clinker says:");
+    await expect(row(page, "attended")).toContainText("0 of 14 passed");
+  }, visits);
 });

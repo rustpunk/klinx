@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import type { Clause, Compiled, Counted, Effect, Groups, Outcome, Record_, Row, Rows, Trial } from "./api";
 import { diff } from "./diff";
 import type { Host, Opened } from "./host";
-import { Pick } from "./parts";
+import { Pager, Pick } from "./parts";
 import { statements } from "./pipeline";
 import type { Stage } from "./pipeline";
 import { useAnswer } from "./useRuns";
@@ -56,8 +56,8 @@ function consequence(o: Outcome, stage: Stage, listed: boolean, one = false) {
   if (o.reason === "filter") return `${they} did not fit the rule in ${stage.name}, so ${one ? "it is" : "they are"} not written anywhere.`;
 }
 
-export function Records(props: Shared & { wide: boolean; onFix: () => void }) {
-  const { host, opened, trial, stage, counted, filters, onFilter, gone, wide, onFix } = props;
+export function Records(props: Shared & { wide: boolean; onFix: () => void; onErrors: () => void }) {
+  const { host, opened, trial, stage, counted, filters, onFilter, gone, wide, onFix, onErrors } = props;
   const only = useMemo(() => filters.map((f) => f.clause), [filters]);
   const key = JSON.stringify([trial.trial, stage.name, only]);
   const size = wide ? 50 : 20;
@@ -75,7 +75,6 @@ export function Records(props: Shared & { wide: boolean; onFix: () => void }) {
   const shownOutcomes = counted.outcomes.filter((o) => o.shown > 0);
   const focus = shownOutcomes.find(isProblem) ?? (filters.length && shownOutcomes.length === 1 ? shownOutcomes[0] : undefined);
   const effect = focus && consequence(focus, stage, trial.errors_file);
-  const pages = Math.max(1, Math.ceil((data?.total ?? 0) / size));
 
   if (single) return <One {...props} row={single} />;
   return (
@@ -96,6 +95,7 @@ export function Records(props: Shared & { wide: boolean; onFix: () => void }) {
         <div className="notice">
           <span>{effect}</span>
           {(focus.kind === "unmatched" || focus.reason) && <button onClick={onFix}>Change what happens</button>}
+          {focus.kind === "stopped" && <button onClick={onErrors}>See every error</button>}
         </div>
       )}
       {!!data?.total && groups.value && (groups.value.field || field) && (
@@ -108,23 +108,7 @@ export function Records(props: Shared & { wide: boolean; onFix: () => void }) {
         </div>
       )}
       {!!data?.total && <Table data={data} counted={counted} order={order} onSort={(f) => setSort({ stage: stage.name, field: f, descending: order?.field === f && !order.descending })} onFilter={onFilter} stage={stage.name} dim={!rows.current} />}
-      {!!data?.total && (
-        <div className="row">
-          <span className="hint grow">
-            {count(at * size + 1)} to {count(Math.min(data.total, (at + 1) * size))} of {count(data.total)}
-          </span>
-          {pages > 1 && (
-            <>
-              <button disabled={!at} onClick={() => setPage({ key, at: at - 1 })}>
-                Previous
-              </button>
-              <button disabled={at >= pages - 1} onClick={() => setPage({ key, at: at + 1 })}>
-                Next
-              </button>
-            </>
-          )}
-        </div>
-      )}
+      <Pager at={at} size={size} total={data?.total ?? 0} onPage={(p) => setPage({ key, at: p })} />
     </>
   );
 }
@@ -290,9 +274,10 @@ function One({ host, opened, trial, stage, counted, gone, row, onFix }: Shared &
           {word[0].toUpperCase() + word.slice(1)} {count(row.id + 1)} at {stage.name}
         </h2>
         <p className={o && isProblem(o) ? "problem-text" : "hint"}>
-          {o && o.kind !== "groups" && `${says(o, counted.kind).replace(/^./, (c) => c.toUpperCase())}${row.value?.[1] ? `. The value was “${row.value[1]}”` : ""}. `}
+          {o && o.kind !== "groups" && `${says(o, counted.kind).replace(/^./, (c) => c.toUpperCase())}${row.value ? `. The value was “${row.value}”` : ""}. `}
           {value.members !== undefined && `Made from ${count(value.members)} ${value.members === 1 ? "record" : "records"}.`}
         </p>
+        {row.detail && <p className="hint">Clinker says: {row.detail}</p>}
       </div>
       {effect && (
         <div className="notice">
