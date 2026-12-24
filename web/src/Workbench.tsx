@@ -507,7 +507,7 @@ export function Workbench({
         />
       </div>
 
-      <div className={`panes ${wide ? "wide" : ""}`} data-pane={pane}>
+      <div className={`panes ${wide ? "wide" : depth === "graph" ? "across" : ""}`} data-pane={pane}>
         <main className="left" aria-label="Stages">
           {!wide && (
             <div className="bar-top">

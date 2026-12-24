@@ -88,6 +88,11 @@ header > :focus-visible, header h1 :focus-visible { outline-color: var(--on-head
 
 .panes { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 55fr) minmax(0, 45fr); }
 .panes.wide { grid-template-columns: 330px minmax(0, 1fr); }
+/* Records run from left to right in the graph, so it takes the whole width. */
+.panes.across { grid-template: minmax(0, 1fr) minmax(0, 1fr) / minmax(0, 1fr); }
+.panes.across > .left { display: grid; grid-template: auto auto minmax(0, 1fr) / auto minmax(0, 1fr); border-right: 0; border-bottom: 1px solid var(--line-1); }
+.across > .left > .following { grid-row: 2; grid-column: 1 / -1; }
+.across > .left > .graph { grid-row: 3; grid-column: 1 / -1; }
 .left, .right { min-height: 0; min-width: 0; display: flex; flex-direction: column; }
 .left { border-right: 1px solid var(--line-1); }
 .right { background: var(--surface); }
@@ -241,9 +246,10 @@ dialog::backdrop { background: oklch(0 0 0 / 0.45); }
 
 @media (max-width: 1000px) {
   .narrow { display: block; }
-  .panes, .panes.wide { grid-template-columns: minmax(0, 1fr); }
+  .panes, .panes.wide, .panes.across { grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
   .panes[data-pane="stages"] > .right, .panes[data-pane="details"] > .left { display: none; }
   .left { border-right: 0; }
+  .panes.across > .left { display: flex; border-bottom: 0; }
   .expand { display: none; }
 }
 @media (max-width: 620px) {
@@ -296,9 +302,10 @@ dialog::backdrop { background: oklch(0 0 0 / 0.45); }
 .graph-tools input { width: 16px; height: 16px; min-height: 0; margin: 0; }
 .legend { display: inline-flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
 .legend line { stroke: var(--text); stroke-width: 2.5; }
-.graph { flex: 1; min-height: 0; overflow: auto; }
+.graph { flex: 1; min-height: 0; overflow: auto; display: grid; cursor: grab; }
+.graph:active { cursor: grabbing; }
 .graph.whole { overflow: hidden; }
-.sheet { position: relative; margin-inline: auto; }
+.sheet { position: relative; margin: auto; }
 .sheet > svg { position: absolute; inset: 0; }
 .sheet ol, .sheet ul { list-style: none; }
 .wire { fill: none; stroke: var(--control-line); stroke-width: 2; }
@@ -308,7 +315,7 @@ dialog::backdrop { background: oklch(0 0 0 / 0.45); }
 #tip path { fill: var(--text); }
 .card { position: absolute; border: 1px solid var(--control-line); border-radius: 6px; background: var(--surface); overflow: hidden; }
 .card.shared { border-style: double; border-width: 3px; }
-.card.bad { box-shadow: inset 3px 0 0 var(--problem); }
+.card.bad { border-left: 4px solid var(--problem); }
 .card[data-on] { border-color: var(--text); outline: 1px solid var(--text); }
 .tracing .card:not(.on-path) { border-color: var(--line-1); background: var(--ground); }
 .tracing .card:not(.on-path) :is(strong, .number, small) { color: var(--text-3); }
@@ -319,6 +326,8 @@ dialog::backdrop { background: oklch(0 0 0 / 0.45); }
 .card-head small { max-width: 100%; font-size: 13px; line-height: 18px; color: var(--text-3); }
 .card-head em { font-style: normal; font-weight: 600; color: var(--draft-text); }
 .number { font: 13px/20px var(--mono); color: var(--text-2); }
+.far .card-head strong { font-size: 20px; line-height: 24px; white-space: normal; overflow-wrap: anywhere; }
+.far .card-head :is(small, .number) { display: none; }
 .number.stale { opacity: 0.6; }
 .note { padding: 0 12px; font-size: 13px; line-height: 28px; border-top: 1px solid var(--line-2); }
 .field { display: flex; flex-direction: column; justify-content: center; width: 100%; min-height: 0; padding: 0 12px; border: 0; border-top: 1px solid var(--line-2); border-radius: 0; background: none; font: 12.5px/18px var(--mono); text-align: left; }
@@ -327,5 +336,6 @@ dialog::backdrop { background: oklch(0 0 0 / 0.45); }
 .field.decides { background: repeating-linear-gradient(90deg, var(--text) 0 5px, transparent 5px 9px) bottom / 100% 1px no-repeat; }
 .field[aria-pressed="true"] { background: var(--text); color: var(--on-text); }
 .field[aria-pressed="true"] small { color: inherit; }
+.card .link { padding: 0 12px; }
 .card :focus-visible { outline-offset: -2px; }
 @media (max-width: 620px) { .following, .graph-tools { padding-inline: 14px; } }

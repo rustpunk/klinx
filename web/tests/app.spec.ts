@@ -1565,6 +1565,8 @@ test("a field picked on the graph is followed through every view until it is let
   await button(page, "Graph").click();
   await expect(card(page, "orders")).toContainText("5 out");
   await card(page, "normalize_fields").locator(".card-head").click();
+  await expect(card(page, "normalize_fields").locator("li .field")).toHaveCount(6);
+  await card(page, "normalize_fields").getByRole("button", { name: /^Show \d+ more$/ }).click();
   await field(page, "normalize_fields", "line_total").click();
   const following = page.locator(".following");
   await expect(following).toHaveText(/Following line_total of normalize_fields through 6 steps/);

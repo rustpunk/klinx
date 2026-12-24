@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { readdirSync, readFileSync } from "node:fs";
-import { CARD, arrange } from "../src/layout";
+import { CARD, arrange, solve } from "../src/layout";
 import { decided, how, trace } from "../src/lineage";
 import type { View } from "../src/lineage";
 import { read } from "../src/pipeline";
@@ -97,11 +97,11 @@ function faults(pipeline: Pipeline, heights: Map<string, number>) {
   const all = [...boxes];
   for (const [i, [name, a]] of all.entries()) {
     if (!(a.x >= 0 && a.x + CARD <= width && a.y + a.height <= height)) found.push(`${name} leaves the sheet`);
-    for (const [other, b] of all.slice(i + 1)) if (!(a.x + CARD <= b.x || b.x + CARD <= a.x || a.bottom <= b.y || b.bottom <= a.y)) found.push(`${name} covers ${other}`);
+    for (const [other, b] of all.slice(i + 1)) if (!(a.x + CARD <= b.x || b.x + CARD <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y)) found.push(`${name} covers ${other}`);
   }
   for (const w of wires) {
-    if (!(boxes.get(w.from)!.bottom < boxes.get(w.to)!.top)) found.push(`${w.from} is not above ${w.to}`);
-    for (const p of w.by) for (const [name, b] of all) if (p.x > b.x && p.x < b.x + CARD && p.y >= b.y && p.y <= b.y + b.height) found.push(`${w.from} to ${w.to} runs behind ${name}`);
+    if (!(boxes.get(w.from)!.x + CARD < boxes.get(w.to)!.x)) found.push(`${w.from} is not left of ${w.to}`);
+    for (const p of w.by) for (const [name, b] of all) if (p.x >= b.x && p.x <= b.x + CARD && p.y >= b.y && p.y <= b.y + b.height) found.push(`${w.from} to ${w.to} runs behind ${name}`);
   }
   return found;
 }
@@ -119,4 +119,42 @@ test("cards of the graph never overlap and lines go around them", () => {
     expect(faults({ stages } as unknown as Pipeline, new Map(stages.map((s) => [s.name, 56 + random(400)])))).toEqual([]);
   }
   expect(arrange({ stages: [] } as unknown as Pipeline, new Map()).boxes.size).toBe(0);
+});
+
+test("opening a card leaves the main line of the graph straight", () => {
+  const pipeline = read(readFileSync(new URL("order_fulfillment.yaml", folder), "utf8"))!;
+  for (const open of pipeline.stages.map((s) => s.name)) {
+    const { boxes } = arrange(pipeline, new Map(pipeline.stages.map((s) => [s.name, s.name === open ? 500 : 56])));
+    const main = ["orders", "normalize_fields", "product_lookup", "route_priority", "fulfilled_orders"];
+    expect(new Set(main.map((name) => boxes.get(name)!.y)).size, `with ${open} open`).toBe(1);
+  }
+});
+
+test("the solver finds the shortest arrangement", () => {
+  let seed = 3;
+  const random = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+  for (let round = 0; round < 200; round++) {
+    const n = 2 + random(4);
+    const links = Array.from({ length: n - 1 }, (_, i) => ({ a: random(i + 1), b: i + 1, min: random(3), weight: random(4) }));
+    for (let more = random(4); more--; ) {
+      const b = 1 + random(n - 1);
+      links.push({ a: random(b), b, min: random(3), weight: random(4) });
+    }
+    const cost = (at: number[]) => links.reduce((sum, l) => sum + l.weight * (at[l.b] - at[l.a]), 0);
+    const valid = (at: number[]) => links.every((l) => at[l.b] - at[l.a] >= l.min);
+    const found = solve(n, links);
+    expect(valid(found)).toBe(true);
+    // Every arrangement of so few things within reach of the first one.
+    let best = Infinity;
+    const at = Array<number>(n).fill(0);
+    const each = (i: number) => {
+      if (i === n) {
+        if (valid(at)) best = Math.min(best, cost(at));
+        return;
+      }
+      for (at[i] = -4; at[i] <= 8; at[i]++) each(i + 1);
+    };
+    each(1);
+    expect(cost(found)).toBe(best);
+  }
 });
