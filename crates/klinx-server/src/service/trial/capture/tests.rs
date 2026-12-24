@@ -2444,6 +2444,26 @@ fn records_that_all_end_at_a_step_keep_their_fields() {
     }
 }
 
+/// How far a failed run got says nothing about the change.
+#[test]
+fn a_version_that_fails_is_not_compared_by_its_counts() {
+    let people = source("people", &[("name", "string"), ("age", "int")]);
+    let text = |rule: &str| {
+        let nodes = [people.clone(), step("s", "people", rule), sink("out", "s")].concat();
+        pipeline(&nodes).replace("strategy: continue", "strategy: fail_fast")
+    };
+    let data = [("people", "name,age\nada,3\nbo,0\n")];
+    let good = run(&text("emit x = age"), &data);
+    let bad = attempt(&text("emit x = 6 / age"), &data).unwrap();
+    assert!(good.failure.is_none() && bad.failure.is_some());
+    for (old, new) in [(&good, &bad), (&bad, &good)] {
+        let effects = old.compare(new);
+        let found = effects.as_array().unwrap();
+        assert!(found.iter().any(|e| e["stage"] == "s"), "{effects}");
+        assert!(found.iter().all(|e| e["change"] == "failed"), "{effects}");
+    }
+}
+
 /// The planner takes no output on an init step. The others keep theirs, with
 /// everything they can write.
 #[test]

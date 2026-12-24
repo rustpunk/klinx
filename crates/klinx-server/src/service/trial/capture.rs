@@ -1745,10 +1745,19 @@ impl Capture {
     /// What differs, stage by stage, between two runs over the same inputs.
     pub(super) fn compare(&self, draft: &Self) -> Value {
         let mut all = vec![];
-        // A run that fails stops its stages wherever they are. If it may as
-        // well finish, how far they got is not an effect of the change.
-        let cut = |run: &Self| run.failure.is_some() && run.varies.is_some();
-        let cut = cut(self) || cut(draft);
+        // A run that fails stops its stages wherever they are, so how far they
+        // got is not an effect of the change. It may even finish another time.
+        let cut = [self, draft]
+            .into_iter()
+            .filter(|run| run.failure.is_some())
+            .map(|run| {
+                if run.varies.is_some() {
+                    "unknown"
+                } else {
+                    "failed"
+                }
+            })
+            .max();
         for level in &draft.levels {
             let name = &level.stage.name;
             let Some(old) = self.find(name).map(|i| &self.levels[i]) else {
@@ -1806,8 +1815,8 @@ impl Capture {
                 )
                 .count();
             let same = differ == 0 && old.events.len() == level.events.len();
-            if cut && !same {
-                all.push(json!({"stage": name, "change": "unknown"}));
+            if let (Some(cut), false) = (cut, same) {
+                all.push(json!({"stage": name, "change": cut}));
                 continue;
             }
             let mut effect = if same {

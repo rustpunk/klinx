@@ -213,6 +213,11 @@ export function Workbench({
   const filtered = !!narrowKey && !!narrowed;
   const stages = (narrowKey && narrowed?.stages) || shown?.result.stages;
   const counted = useMemo(() => new Map(stages?.map((s) => [s.name, s]) ?? []), [stages]);
+  // A failed run stops part way, so its numbers say little beside the text.
+  const finished = useMemo(
+    () => (shown?.result.failure ? new Map<string, never>() : counted),
+    [counted, shown?.result.failure],
+  );
 
   const stage =
     pipeline?.stages.find((s) => s.name === selected) ??
@@ -531,7 +536,7 @@ export function Workbench({
               jump={jump}
               selected={stage?.name ?? ""}
               pipeline={parsed}
-              counted={counted}
+              counted={finished}
               stale={stale}
               problems={problems}
             />
@@ -567,7 +572,7 @@ export function Workbench({
                     text={good.current!.text}
                     pipeline={pipeline}
                     stage={stage}
-                    counted={shown?.result.stages.find((s) => s.name === stage.name)}
+                    counted={failure ? undefined : shown?.result.stages.find((s) => s.name === stage.name)}
                     stale={stale}
                     fieldsOf={fieldsOf}
                     assigned={assigned}

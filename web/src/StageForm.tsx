@@ -17,6 +17,7 @@ export type FormProps = {
   text: string;
   pipeline: Pipeline;
   stage: Stage;
+  /** Absent if the run failed, because its counts stop where it did. */
   counted?: Counted;
   /** The counts are from before the latest change. */
   stale: boolean;
@@ -361,7 +362,7 @@ function LookUp(props: FormProps) {
   const missing = counted?.outcomes.find((o) => o.kind === "unmatched" || o.reason === "no_match")?.total ?? 0;
   const now = stated(stage.config, "null_fields", "on_miss");
   // A rule of the look-up's own can also leave out records without a match.
-  const known = counted?.traced && !counted.outcomes.some((o) => o.kind === "passed" || (o.reason && o.reason !== "no_match"));
+  const known = counted?.traced && counted.seen && !counted.outcomes.some((o) => o.kind === "passed" || (o.reason && o.reason !== "no_match"));
   // The engine looks several up one after the other, and this rule is for the last.
   const several = others.length > 1;
   const earlier = "A record that finds nothing in an earlier look-up is always left out.";

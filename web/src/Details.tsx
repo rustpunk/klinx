@@ -24,12 +24,13 @@ type Shared = {
 
 const MOST_COLUMNS = 60;
 
-function headline(counted: Counted, rows: Rows | undefined, filtered: boolean): [string, string] {
+function headline(counted: Counted, rows: Rows | undefined, filtered: boolean, failed: boolean): [string, string] {
   const { name, kind } = counted;
   const total = rows?.total ?? 0;
   if (!rows) return [name, ""];
   if (!total && filtered && counted.followed === false)
     return [`Records cannot be followed to ${name} from these conditions`, ""];
+  if (!total && failed) return [`The run failed before ${name} was finished`, ""];
   if (!total)
     return filtered
       ? [`None of these reached ${name}`, "They ended or went elsewhere at an earlier stage."]
@@ -82,7 +83,7 @@ export function Records(props: Shared & { wide: boolean; onFix: () => void; onEr
   const single = rows.current && rows.value?.total === 1 && filters.length > 0 ? rows.value.rows[0] : undefined;
   const groups = useAnswer<Groups>(host, opened, single ? undefined : trial.trial, { groups: { stage: stage.name, field } }, only, gone);
   const data = rows.current || rows.value?.fields.join() === counted.fields.map((f) => f.name).join() ? rows.value : undefined;
-  const [head] = headline(counted, data, filters.length > 0);
+  const [head] = headline(counted, data, filters.length > 0, !!trial.failure);
   const shownOutcomes = counted.outcomes.filter((o) => o.shown > 0);
   const focus = shownOutcomes.find(isProblem) ?? (filters.length && shownOutcomes.length === 1 ? shownOutcomes[0] : undefined);
   const effect = focus && consequence(focus, stage, trial);
@@ -488,6 +489,8 @@ export function Changes({
                     ? "Removed"
                     : e.change === "unknown"
                       ? "Cannot be compared, because it can differ between runs of the same draft"
+                      : e.change === "failed"
+                      ? "Cannot be compared, because a version that fails does not finish its stages"
                       : e.change === "uncounted"
                       ? "Cannot be compared, because some of its records could not be counted"
                       : e.change === "count"

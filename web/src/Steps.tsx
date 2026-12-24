@@ -4,7 +4,7 @@ import type { Counted } from "./api";
 import { lanes } from "./lanes";
 import type { Rail } from "./lanes";
 import type { Pipeline, Stage } from "./pipeline";
-import { count, does, doubt, isProblem, outcome } from "./words";
+import { became, count, does, doubt, isProblem, outcome } from "./words";
 
 const LANE = 18;
 const x = (lane: number) => 17 + lane * LANE;
@@ -158,6 +158,7 @@ export function Steps({
                   {!c || empty || (filtered && c.followed === false) ? "" : `${count(c.out)} out`}
                 </span>
               </div>
+              {c && s.kind === "aggregate" && !!c.out && !filtered && !failed && !compact && <p className="hint">{became(c)}</p>}
               {c && doubt(c) && !empty && !compact && <p className="hint">{doubt(c)}</p>}
               {mark?.problem && <p className="stage-problem">{mark.problem}</p>}
               {on && !compact && children}

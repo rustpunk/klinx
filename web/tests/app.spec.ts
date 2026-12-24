@@ -536,6 +536,8 @@ test("a repository is opened after its account is approved", async ({ page }) =>
     await page.getByRole("dialog").getByRole("button", { name: "Open", exact: true }).click();
     await expect(page.getByRole("dialog")).toHaveCount(0);
     expect(request).toMatchObject({ link_id, repository: { name: "team/pipelines", id: "7" }, path: "daily.yaml", workspace_folder: null });
+    // The pipeline opens again after this. Ending before it does would fail.
+    await page.unrouteAll({ behavior: "wait" });
   });
 });
 
@@ -585,6 +587,7 @@ test("a pipeline about something else reads in its own words", async ({ page }) 
     await expect(row(page, "too_warm")).toContainText("4 passed");
     await expect(row(page, "too_warm")).toContainText("1 left out by the filter");
     await expect(row(page, "by_room")).toContainText("2 groups");
+    await expect(row(page, "by_room")).toContainText("4 records came in. 2 rows go on, one for each group.");
     await row(page, "by_room").locator(".stage-name").click();
     await button(page, "Follow group 1").click();
     await expect(details(page)).toContainText("Made from 3 records.");
@@ -1131,6 +1134,7 @@ test("a total of two lists says that each file gets its own", async ({ page }) =
     }
     await tested(page);
     await expect(row(page, "totals")).toContainText("4 groups");
+    await expect(row(page, "totals")).toContainText("4 records came in. 4 rows go on, one for each group.");
     await expect(row(page, "totals")).toContainText("Groups by k, each file on its own");
     await row(page, "totals").locator(".stage-name").click();
     const hint = "Each file gets groups of its own, so one value can appear several times.";
@@ -1193,6 +1197,19 @@ nodes:
 `);
 });
 
+test("a change that makes the run fail is not shown as lost records", async ({ page, demo }) => {
+  await open(page, demo);
+  await button(page, "Form").click();
+  await page.getByRole("radio", { name: /Fail the whole run/ }).check();
+  await expect(page.locator(".run")).toContainText("This run would fail.");
+  await button(page, /^Review/).click();
+  await expect(details(page)).toContainText("a version that fails does not finish its stages");
+  await expect(details(page)).not.toContainText("→");
+  await button(page, "Rejected").click();
+  await expect(details(page)).toContainText("Not known, because this run fails");
+  await expect(details(page)).not.toContainText(/No records|No errors$/);
+});
+
 test("rules inside a grouping or a look-up are not passed over", async ({ page }) => {
   const start = "pipeline: { name: t }\nerror_handling: { strategy: continue }\nnodes:\n";
   const read = (name: string) => `  - type: source\n    name: ${name}\n    config: { name: ${name}, type: csv, path: ./${name}.csv, options: { has_header: true }, schema: [{ name: depot, type: string }, { name: weight, type: int }] }\n`;
@@ -1219,6 +1236,16 @@ test("rules inside a grouping or a look-up are not passed over", async ({ page }
     await send("scans", "depot,weight\nN,1\nS,2\n");
     await send("depots", "depot,weight\nN,1\n");
     await expect(page.locator(".run")).toContainText("This run would fail.");
+    // One record did reach the look-up, and it ended the run.
+    await row(page, "placed").locator(".stage-name").click();
+    await expect(details(page).getByRole("heading")).toHaveText("The run failed before placed was finished");
+    await button(page, "Form").click();
+    await expect(page.locator(".form")).toContainText("Fail the whole run.");
+    await expect(page.locator(".form")).not.toContainText(/this data|0 kept|0 left out/);
+    await button(page, "YAML").click();
+    await expect(page.locator(".cm-content")).toContainText("name: placed");
+    await expect(page.locator(".cm-content")).not.toContainText(/\d (read|would be written|matched)/);
+    await button(page, "Steps").click();
     await button(page, "Rejected").click();
     await expect(details(page)).toContainText("This run would fail before it lists any record.");
     await expect(details(page)).not.toContainText("No record failed");

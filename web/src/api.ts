@@ -142,7 +142,7 @@ export type Record_ = {
 export type Effect = {
   stage: string;
   /** `time` when nothing but the fields in `timed` could differ. */
-  change: "added" | "removed" | "count" | "values" | "unknown" | "uncounted" | "time";
+  change: "added" | "removed" | "count" | "values" | "unknown" | "uncounted" | "failed" | "time";
   /** Fields set here from the time or an id of the run, which are not compared. */
   timed?: string[];
   before?: number;

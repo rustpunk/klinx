@@ -81,7 +81,7 @@ function ErrorList({ host, opened, pipeline, trial, gone, onFilter, wide, stale 
   const reads = (name: string | null) => pipeline.stages.some((s) => s.name === name && s.kind === "source");
   if (!data.all)
     return (
-      <Heading title="No errors">
+      <Heading title={data.failure ? "No errors listed" : "No errors"}>
         {data.failure
           ? `${stops ? "This pipeline stops at the first record that fails, so it lists no errors." : `${fails(data.varies)} before it lists any record.`} ${data.failure.split("\n")[0]}`
           : "No record failed with this test data."}{" "}
@@ -259,7 +259,7 @@ function Rules({ pipeline, totals, onFilter, onStage, dim }: Props & { totals: T
   };
   return (
     <div className={`stack rules ${dim ? "stale" : ""}`}>
-      <Heading title={total ? `${records(total)} held back by rules` : unknown.length ? "Held back by rules" : "No records held back by rules"}>
+      <Heading title={total ? `${records(total)} held back by rules` : unknown.length || totals.failure ? "Held back by rules" : "No records held back by rules"}>
         These did not fail. The pipeline's own rules left them out, so they are not in the errors file.
       </Heading>
       {unsure && <p className="hint">{doubt(unsure)}</p>}
@@ -305,7 +305,7 @@ function Rules({ pipeline, totals, onFilter, onStage, dim }: Props & { totals: T
                       Show {records(o.total)}
                     </button>
                   ) : (
-                    <span className="hint">No records</span>
+                    <span className="hint">{totals.failure ? "Not known, because this run fails" : "No records"}</span>
                   )}
                 </li>
               ))}

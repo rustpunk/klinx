@@ -175,6 +175,10 @@ export const doubt = (c: Pick<Counted, "seen" | "varies" | "by_time">) =>
           ? "This goes by a value that is new in every run, such as the time, so a later run can give other records here."
           : undefined;
 
+/** That a grouping hands on its groups and not the records behind them. */
+export const became = ({ received, out }: Counted) =>
+  `${count(received)} ${received === 1 ? "record" : "records"} came in. ${out === 1 ? "1 row goes" : `${count(out)} rows go`} on, one for each group.`;
+
 /** Why another run could end differently, to add after what this one did. */
 export const again = (varies: Varies) =>
   varies === "order"
