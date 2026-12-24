@@ -18,7 +18,7 @@ use clinker_exec::{
 };
 use clinker_plan::{
     config::{
-        DlqConfig, DlqGranularity, ErrorStrategy, NodeInput,
+        DlqConfig, DlqGranularity, IfExistsPolicy, NodeInput,
         pipeline_node::{MatchMode, OnMiss},
     },
     error::PipelineError,
@@ -26,6 +26,7 @@ use clinker_plan::{
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
+    fs::File,
     io::{BufWriter, Cursor, Write},
     sync::{
         Arc, Mutex,
@@ -42,8 +43,10 @@ pub(crate) const ORIGIN: &str = "klinx_tap_origin";
 /// The most record text one run may return, over all stages.
 pub(crate) const MAX_RECORDS: u64 = 256 * MIB;
 pub(crate) const MAX_INPUT: u64 = 32 * MIB;
-/// The most a run may write to its private directory when memory is short.
+/// The most a run may write to its private directory, where the engine puts
+/// what does not fit in memory and the parts of split outputs.
 const MAX_SPILL: u64 = 1024 * MIB;
+const MAX_FILES: usize = 20_000;
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Request {
@@ -174,6 +177,8 @@ pub(crate) enum Refusal {
     FileNames,
     /// Keeping the records of every stage took more than a test run may use.
     Limit,
+    /// The engine met a fault of its own, which a real run may not.
+    Engine,
 }
 
 /// What one worker found, and whether that leaves something to ask another.
@@ -208,17 +213,12 @@ pub(crate) fn conduct(
         Err(refusal) => return Ok(Err(refusal)),
     };
     let mut report = first.report;
+    let failed = report.failure.is_some();
     if first.judge {
-        let failed = report.failure.is_some();
         report.failure = match ask(Pass::Written)? {
             Ok((written, _)) => written.report.failure,
             Err(refusal) => return Ok(Err(refusal)),
         };
-        // Only the attached outputs failed, so the draft is not at fault. What
-        // they hold is incomplete and must not be counted.
-        if failed && report.failure.is_none() {
-            return Ok(Err(Refusal::Limit));
-        }
     }
     if first.grouped {
         let listed = match ask(Pass::Rejected)? {
@@ -227,7 +227,7 @@ pub(crate) fn conduct(
         };
         // An unfinished list says nothing about the records missing from it.
         if listed.failure.is_some() && report.failure.is_none() {
-            return Ok(Err(Refusal::Limit));
+            return Ok(Err(Refusal::Engine));
         }
         report.stops = listed.stops;
         report.columns = listed.columns;
@@ -239,17 +239,17 @@ pub(crate) fn conduct(
             records.clear();
         }
     }
+    // Only the attached outputs failed, so the draft is not at fault. What they
+    // hold is incomplete and must not be counted.
+    if failed && report.failure.is_none() && !report.together {
+        return Ok(Err(Refusal::Engine));
+    }
     Ok(Ok((report, records)))
 }
 
 /// Run in the single-use worker. The header is one JSON line and the tables
 /// follow it as newline-delimited JSON.
-pub(crate) fn evaluate(
-    pass: Pass,
-    request: &Request,
-    root: &Path,
-    out: impl Write,
-) -> io::Result<()> {
+pub(crate) fn evaluate(pass: Pass, request: &Request, root: &Path, out: File) -> io::Result<()> {
     evaluate_within(MAX_RECORDS, pass, request, root, out)
 }
 
@@ -259,9 +259,33 @@ pub(crate) fn evaluate_within(
     pass: Pass,
     request: &Request,
     root: &Path,
-    mut out: impl Write,
+    out: File,
 ) -> io::Result<()> {
-    match run(most, pass, request, root) {
+    let watched = root.to_owned();
+    std::thread::spawn(move || watch(&watched));
+    // Messages can name files in the private directory. Show them as a real
+    // run would, relative to the pipeline.
+    let place = format!("{}/", root.display());
+    let relative = |text: String| text.replace(&place, "./");
+    // Release builds abort on a panic, so it cannot be caught. Nothing has been
+    // written yet, because the engine runs before the answer starts.
+    let fault = out.try_clone()?;
+    std::panic::set_hook(Box::new(move |_| {
+        let told = serde_json::to_writer(&fault, &Err::<Answer, _>(Refusal::Engine));
+        std::process::exit(i32::from(told.is_err()));
+    }));
+    let outcome = run(most, pass, request, root)
+        .map(|(mut answer, tables)| {
+            answer.report.failure = answer.report.failure.map(relative);
+            (answer, tables)
+        })
+        .map_err(|refusal| match refusal {
+            Refusal::Invalid(why) => Refusal::Invalid(relative(why)),
+            other => other,
+        });
+    let _ = std::panic::take_hook();
+    let mut out = BufWriter::new(out);
+    match outcome {
         Ok((answer, tables)) => {
             serde_json::to_writer(&mut out, &Ok::<_, Refusal>(answer))?;
             out.write_all(b"\n")?;
@@ -272,6 +296,34 @@ pub(crate) fn evaluate_within(
         Err(refusal) => serde_json::to_writer(&mut out, &Err::<Answer, _>(refusal))?,
     }
     out.flush()
+}
+
+/// Stop this worker once its directory holds too much. The engine limits only
+/// its own temporary files. A worker that stops early is read as one that
+/// needed more than a test may use.
+fn watch(root: &Path) {
+    fn used(folder: &Path, files: &mut usize) -> u64 {
+        use std::os::unix::fs::MetadataExt;
+        let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
+        entries
+            .map(|entry| {
+                *files += 1;
+                match entry.metadata() {
+                    Ok(about) if about.is_dir() => used(&entry.path(), files),
+                    Ok(about) => about.blocks() * 512,
+                    // It is gone again.
+                    Err(_) => 0,
+                }
+            })
+            .sum()
+    }
+    loop {
+        let mut files = 0;
+        if used(root, &mut files) > MAX_SPILL || files > MAX_FILES {
+            std::process::exit(1);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
 }
 
 type Outcome = Result<(Answer, Vec<Vec<u8>>), Refusal>;
@@ -313,7 +365,7 @@ fn run(most: u64, pass: Pass, request: &Request, root: &Path) -> Outcome {
     size_files(&config, &request.inputs, root)
         .map_err(|e| Refusal::Invalid(format!("The test could not be prepared: {e}")))?;
     let named = config.clone();
-    use_sizes(&mut config);
+    use_own_files(&mut config);
     let mut stages: Vec<Stage> = config.nodes.iter().map(|n| stage(&n.value)).collect();
     let data = Data {
         most,
@@ -427,11 +479,9 @@ fn exhausted(error: &PipelineError) -> bool {
 /// Report every rejected record, with its reason and fields, wherever the
 /// draft leaves some of that out. None of it affects what is rejected.
 fn list_all(config: &mut PipelineConfig) {
-    let handling = &mut config.error_handling;
-    if handling.strategy != ErrorStrategy::Continue {
-        return;
-    }
-    let dlq = handling.dlq.get_or_insert(DlqConfig {
+    // A run that stops at the first failure still lists some records, such as
+    // those too late for their time window.
+    let dlq = config.error_handling.dlq.get_or_insert(DlqConfig {
         path: None,
         include_reason: None,
         include_source_row: None,
@@ -691,7 +741,7 @@ fn attach(text: &str, original: &PipelineConfig, taps: &[Tap]) -> Option<Pipelin
     }
     let extra: PipelineConfig = clinker_plan::yaml::from_str(&extra).ok()?;
     let mut config: PipelineConfig = clinker_plan::yaml::from_str(text).ok()?;
-    use_sizes(&mut config);
+    use_own_files(&mut config);
     for tap in taps.iter().filter(|t| t.matched) {
         let mut copy = original.nodes[tap.stage].clone();
         if let PipelineNode::Combine { header, config } = &mut copy.value {
@@ -729,23 +779,37 @@ fn size_files(
     for (index, node) in config.nodes.iter().enumerate() {
         if let PipelineNode::Source { header, .. } = &node.value {
             let length = inputs.get(&header.name).map_or(0, String::len);
-            std::fs::File::create(root.join(size_file(index)))?.set_len(length as u64)?;
+            File::create(root.join(size_file(index)))?.set_len(length as u64)?;
         }
     }
     Ok(())
 }
 
-/// Point every source at the file made for it. Nodes keep their order in every
-/// variant of a draft, so its position names it.
-fn use_sizes(config: &mut PipelineConfig) {
+/// Point every source at the file made for it, and split outputs, which the
+/// engine writes itself, at the private directory. Nodes keep their order in
+/// every variant of a draft, so its position names it.
+fn use_own_files(config: &mut PipelineConfig) {
     for (index, node) in config.nodes.iter_mut().enumerate() {
-        if let PipelineNode::Source { config, .. } = &mut node.value {
-            let source = &mut config.source;
-            // A list of files is planned differently from a single one.
-            match &mut source.paths {
-                Some(paths) => *paths = vec![size_file(index)],
-                None => source.path = Some(size_file(index)),
+        match &mut node.value {
+            PipelineNode::Source { config, .. } => {
+                let source = &mut config.source;
+                // A list of files is planned differently from a single one.
+                match &mut source.paths {
+                    Some(paths) => *paths = vec![size_file(index)],
+                    None => source.path = Some(size_file(index)),
+                }
             }
+            PipelineNode::Sink { config, .. } => {
+                let sink = &mut config.sink;
+                // The folder and the earlier files of a real run are not here.
+                if let Some(split) = &mut sink.split {
+                    split.naming = "{stem}_{seq:04}.{ext}".into();
+                    sink.path = format!("./{TAP}split_{index}.part");
+                    sink.resolved_path_template = None;
+                    sink.if_exists = IfExistsPolicy::Overwrite;
+                }
+            }
+            _ => {}
         }
     }
 }

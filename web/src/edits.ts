@@ -127,9 +127,6 @@ export function removable(pipeline: Pipeline, stage: Stage) {
 /** Remove a step and join its readers to what it read. */
 export function remove(text: string, pipeline: Pipeline, stage: Stage): Edit {
   if (!removable(pipeline, stage)) return;
-  // Other parts of the file can repeat a value this step defines.
-  const rest = text.slice(0, stage.from) + text.slice(stage.to);
-  if ([...text.slice(stage.from, stage.to).matchAll(/&([\w-]+)/g)].some(([, name]) => rest.includes(`*${name}`))) return;
   const kept = main(stage);
   const linked = kept
     ? relink(

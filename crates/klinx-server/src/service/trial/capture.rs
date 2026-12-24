@@ -737,6 +737,14 @@ impl Capture {
             && self.failure.is_none()
         {
             level.seen = self.endings(&mut level, &arrived, built, stops, &by_row, true);
+        } else if !level.traced && !grouping && stage.kind != Kind::Source {
+            // Which records are missing is not known here, only that some are.
+            let own = stops
+                .into_iter()
+                .flat_map(HashMap::values)
+                .flatten()
+                .any(|s| self.stops[*s as usize].own);
+            level.seen &= !own && (stage.kind == Kind::Route || self.balanced(&level, &by_row));
         } else if stage.kind == Kind::Source {
             level.received = level.events.len() as u64;
         }
@@ -939,6 +947,26 @@ impl Capture {
         // tries every match can fail for some and pass its record on for others.
         let lookup = level.stage.kind == Kind::Combine;
         clear && self.explained(stops, &told, lookup)
+    }
+
+    /// Whether a stage passed on as many records of every source row as came.
+    fn balanced(&self, level: &Level, by_row: &ByRow<'_>) -> bool {
+        let mut left: HashMap<_, usize> = HashMap::new();
+        for event in &level.events {
+            let table = &self.tables[event.table as usize];
+            let Some(row) = self.number(table.row[event.row as usize]) else {
+                return false;
+            };
+            let origin = self.origin(table.origin[event.row as usize]);
+            *left.entry((row, origin)).or_default() += 1;
+        }
+        let mut came: HashMap<_, usize> = HashMap::new();
+        for (row, all) in by_row {
+            for (_, origin) in all {
+                *came.entry((*row, *origin)).or_default() += 1;
+            }
+        }
+        left == came
     }
 
     /// Whether every error of a stage was matched with a record. With `own`,

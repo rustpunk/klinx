@@ -75,6 +75,7 @@ function whyRefused(why: Refused["refused"]): [string, string?] {
   if (why === "external") return ["This pipeline runs shared steps from another file. Test runs cannot include those yet, so records are not shown."];
   if (why === "file_names") return ["This pipeline uses the names of its files, and one source reads several. A test has one file for each source, so its result could be wrong."];
   if (why === "limit") return ["This test needed more time or memory than a test run may use. Test with a smaller file. If the pipeline sets a low memory limit, raise it."];
+  if (why === "engine") return ["Clinker met a fault of its own in this test, so there are no records to show. A real run may meet it too, or may finish."];
   if (why === "too_large") return ["The test files are too large together. Use less than 32 MB."];
   if ("together" in why) {
     const { first, rejected, failure } = why.together;

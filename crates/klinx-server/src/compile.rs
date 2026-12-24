@@ -336,7 +336,7 @@ pub(crate) fn trial_worker() -> ExitCode {
             pass,
             &request,
             &std::env::current_dir()?,
-            io::BufWriter::new(io::stdout().lock()),
+            File::from(std::os::fd::AsFd::as_fd(&io::stdout()).try_clone_to_owned()?),
         )
     };
     if run().is_ok() {

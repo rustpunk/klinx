@@ -34,6 +34,7 @@ fn apart(most: u64, pass: Pass, request: &Request) -> std::io::Result<Vec<u8>> {
             "--exact",
         ])
         .env(APART, &folder)
+        .current_dir(&folder)
         .output();
     let bytes = std::fs::read(folder.join("out"));
     std::fs::remove_dir_all(&folder)?;
@@ -51,7 +52,7 @@ fn worker() {
     let (most, pass, request): (u64, Pass, Request) =
         serde_json::from_slice(&std::fs::read(folder.join("in")).unwrap()).unwrap();
     let out = std::fs::File::create(folder.join("out")).unwrap();
-    evaluate_within(most, pass, &request, &folder, std::io::BufWriter::new(out)).unwrap();
+    evaluate_within(most, pass, &request, &folder, out).unwrap();
 }
 
 fn run(text: &str, inputs: &[(&str, &str)]) -> Capture {
@@ -938,7 +939,7 @@ fn a_run_that_did_not_finish_is_never_read_as_an_empty_one() {
             pass,
         )
     });
-    assert!(matches!(refused.unwrap().err(), Some(Refusal::Limit)));
+    assert!(matches!(refused.unwrap().err(), Some(Refusal::Engine)));
 }
 
 /// Scans where a failed record rejects its parcel and a limit fails the run.
@@ -1263,4 +1264,115 @@ fn a_look_up_that_fails_for_one_match_of_several_says_so() {
     assert!(!known(
         "card,since\n7,2020-01-01\n7,long ago\n8,2020-01-01\n"
     ));
+}
+
+/// The engine writes the parts of a split output itself.
+#[test]
+fn a_split_output_needs_no_folder_and_can_still_fail() {
+    let draft = |split: &str| {
+        pipeline(&format!(
+            "{}  - type: sink\n    name: parts\n    input: visits\n    config: {{ name: parts, type: csv, path: ./output/parts.csv, split: {split} }}\n",
+            source("visits", &[("id", "string"), ("day", "string")]),
+        ))
+    };
+    let data = [("visits", "id,day\n1,a\n2,a\n3,b\n")];
+    let named = "{ max_records: 2, naming: 'more/{stem}_{seq:02}.{ext}' }";
+    let capture = run(&draft(named), &data);
+    is(&capture.summary(&[]).unwrap(), "parts", &[("written", 3)]);
+    let strict = "{ max_records: 1, group_key: day, oversize_group: error }";
+    let failure = attempt(&draft(strict), &data).unwrap().failure.unwrap();
+    let place = std::env::temp_dir();
+    assert!(!failure.contains(place.to_str().unwrap()), "{failure}");
+}
+
+#[test]
+fn records_listed_by_a_run_that_stops_at_failures_are_not_missed() {
+    // A group over the limit is withheld without stopping the run.
+    let text = pipeline(&format!(
+        "{}{}",
+        source("visits", &[("id", "string")])
+            .replace("      path:", "      correlation_key: id\n      path:"),
+        sink("out", "visits"),
+    ))
+    .replace(
+        "strategy: continue",
+        "strategy: fail_fast, max_group_buffer: 1",
+    );
+    let capture = run(&text, &[("visits", "id\nx\nx\ny\n")]);
+    assert!(capture.withheld().is_some());
+    assert_ne!(capture.errors(None, 0, 9).unwrap()["all"], json!(0));
+    // Without that limit the group would be too large for its file as well.
+    let split = text.replace(
+        "path: ./out.csv",
+        "path: ./out.csv, split: { max_records: 1, group_key: id, oversize_group: error }",
+    );
+    assert_ne!(split, text);
+    let capture = run(&split, &[("visits", "id\nx\nx\ny\n")]);
+    assert!(capture.withheld().is_some());
+
+    // The last login comes after its window has closed.
+    let text = include_str!("../../../../../../examples/pipelines/multi_source_session.yaml");
+    let web = include_str!("../../../../../../examples/pipelines/data/session_logins.csv");
+    let mobile = include_str!("../../../../../../examples/pipelines/data/session_mobile.csv");
+    let capture = run(text, &[("src_web", web), ("src_mobile", mobile)]);
+    assert_eq!(capture.errors(None, 0, 9).unwrap()["all"], json!(1));
+    let sessions = counts(&capture.summary(&[]).unwrap(), "user_sessions");
+    assert_eq!(sessions[0], ("groups".into(), 5));
+    assert!(sessions[1].0.starts_with("stopped"), "{sessions:?}");
+    assert_eq!(sessions[1].1, 1);
+}
+
+#[test]
+fn a_step_that_receives_copies_says_when_some_are_missing() {
+    let seen = |rule: &str| {
+        let text = pipeline(&format!(
+            "{}{}{}{}{}",
+            source("visits", &[("n", "string")]),
+            step("again", "visits", "emit n = n"),
+            "  - type: merge\n    name: both\n    inputs: [visits, again]\n    config: {}\n",
+            step("last", "both", rule),
+            sink("out", "last"),
+        ));
+        let summary = run(&text, &[("visits", "n\n1\nbad\n3\n")])
+            .summary(&[])
+            .unwrap();
+        let stages = summary["stages"].as_array().unwrap();
+        let last = stages.iter().find(|s| s["name"] == "last").unwrap();
+        last["seen"].as_bool().unwrap()
+    };
+    assert!(seen("emit n = n"));
+    assert!(!seen("emit n = n.to_int()"));
+    assert!(!seen("filter n != \"3\""));
+}
+
+#[test]
+fn a_run_is_given_only_to_the_session_and_document_it_belongs_to() {
+    use crate::service::trial::{Owner, Trials};
+    use klinx_api::{DocumentId, WorkspaceId, WorkspacePath};
+    let owner = |session: &str, workspace: &str| Owner {
+        session: Some(blake3::hash(session.as_bytes())),
+        document: DocumentId {
+            workspace: WorkspaceId(workspace.into()),
+            path: WorkspacePath::try_from("pipeline.yaml").unwrap(),
+        },
+    };
+    let kept = Trials::default();
+    let id = kept.keep(owner("ann", "first"), readings(1)).ok().unwrap();
+    assert!(kept.get(&owner("ann", "first"), &id).is_ok());
+    assert!(kept.get(&owner("ben", "first"), &id).is_err());
+    assert!(kept.get(&owner("ann", "second"), &id).is_err());
+}
+
+/// Without this, a crash would be blamed on the size of the test.
+#[test]
+fn a_fault_of_the_engine_is_named_as_one() {
+    let text = pipeline(&format!(
+        "{}{}{}{}",
+        source("loans", &[("isbn", "string"), ("card", "string")]),
+        source("members", &[("card", "string")]),
+        "  - type: combine\n    name: joined\n    input: { loans: loans, members: members }\n    config:\n      where: 'loans.card == members.card'\n      match: first\n      on_miss: skip\n      cxl: |\n        distinct by isbn\n        emit isbn = loans.isbn\n      propagate_ck: driver\n",
+        sink("report", "joined"),
+    ));
+    let data = [("loans", "isbn,card\n1,7\n1,7\n"), ("members", "card\n7\n")];
+    assert!(matches!(attempt(&text, &data).err(), Some(Refusal::Engine)));
 }

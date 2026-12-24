@@ -267,9 +267,16 @@ export function insertPair(text: string, map: Mapping, entry: string) {
   return text.slice(0, end) + eol + block + text.slice(end);
 }
 
+/** Whether the rest of the file repeats a value that this part defines. It
+ * would then lose that value, or take another one of the same name. */
+function repeated(text: string, { from, to }: Span) {
+  const rest = text.slice(0, from) + text.slice(to);
+  return [...text.slice(from, to).matchAll(/&([^\s,[\]{}]+)/g)].some(([, name]) => rest.includes(`*${name}`));
+}
+
 export function removePair(text: string, map: Mapping, key: string) {
   const index = map.pairs.findIndex((p) => p.key === key);
-  if (index < 0) return;
+  if (index < 0 || repeated(text, map.pairs[index])) return;
   return map.flow
     ? removeFlow(text, map.pairs, index)
     : removeLines(text, map.pairs[index]);
@@ -310,7 +317,7 @@ export function insertItem(text: string, list: Sequence, after: number, entry: s
 }
 
 export function removeItem(text: string, list: Sequence, index: number) {
-  if (list.items.length < 2) return;
+  if (list.items.length < 2 || repeated(text, list.items[index])) return;
   return list.flow
     ? removeFlow(text, list.items, index)
     : removeLines(text, list.items[index]);

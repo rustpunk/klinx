@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import { readdirSync, readFileSync } from "node:fs";
 import { insert, insertBefore, note, onError, option, removable, remove, setting } from "../src/edits";
 import { condition, expression, read, rename, setStatement, statements, typed } from "../src/pipeline";
-import { addValue, at, dropValue, parse, removePair, scalar, setKey, setLiteral, setScalar, string } from "../src/yaml";
+import { addValue, at, dropValue, parse, removeItem, removePair, scalar, setKey, setLiteral, setScalar, string } from "../src/yaml";
 import type { Mapping, Scalar, Sequence } from "../src/yaml";
 import { lanes } from "../src/lanes";
 
@@ -295,6 +295,19 @@ test("a step is not removed while something unnamed may read it", () => {
   const two = read(shared)!;
   expect(remove(shared, two, two.stages[0])).toBeUndefined();
   expect(remove(shared, two, two.stages[1])).not.toContain("name: b");
+});
+
+test("a value that the rest of the file repeats is not removed", () => {
+  const list = (text: string) => at(parse(text), "schema") as Sequence;
+  const twice = "schema:\n  - { name: id, type: &k string }\n  - { name: g, type: &k int }\n  - { name: v, type: *k }\n";
+  expect(removeItem(twice, list(twice), 1)).toBeUndefined();
+  expect(removeItem(twice, list(twice), 2)).toBe(twice.replace("  - { name: v, type: *k }\n", ""));
+  const once = "schema: [&day.x day, shop]\nother: *day.x\n";
+  expect(removeItem(once, list(once), 0)).toBeUndefined();
+  expect(removeItem(once, list(once), 1)).toBe("schema: [&day.x day]\nother: *day.x\n");
+  const pairs = "a: &x 1\nb: 2\nc: *x\n";
+  expect(removePair(pairs, parse(pairs) as Mapping, "a")).toBeUndefined();
+  expect(removePair(pairs, parse(pairs) as Mapping, "b")).toBe("a: &x 1\nc: *x\n");
 });
 
 test("what happens to failed records is set without touching other lines", () => {
