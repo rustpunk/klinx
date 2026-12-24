@@ -20,7 +20,7 @@ use clinker_plan::{
     yaml::Spanned,
 };
 use cxl::analyzer::visitor::{Visitor, walk_expr, walk_statement};
-use cxl::ast::{BinOp, EmitTarget, Expr, LiteralValue, Program, Statement, UnaryOp};
+use cxl::ast::{BinOp, EmitTarget, Expr, LiteralValue, MapKey, Program, Statement, UnaryOp};
 use cxl::builtins::BuiltinRegistry;
 use cxl::parser::Parser;
 use cxl::typecheck::Type;
@@ -679,7 +679,7 @@ pub struct Timed {
     pub sets: HashSet<String>,
     /// Those it sets from anything else, which replaces one they had.
     pub clears: HashSet<String>,
-    /// Such a value decides which records it passes on.
+    /// Such a value decides which records it passes on, or which ones fail.
     pub decides: bool,
 }
 
@@ -689,8 +689,9 @@ pub struct Timed {
 /// Variables are named with their scope, as in `$record.at`, and `l.*` stands
 /// for the whole records of an input `l` that have such a field.
 ///
-/// It can name too much but not too little. An expression that cannot be read
-/// is taken to depend on one.
+/// It can name too much but not too little, except that limits on the size of a
+/// number, a text or a list are not looked at. An expression that cannot be
+/// read is taken to depend on one.
 pub fn timed(cxl: &str, known: &HashSet<String>) -> Timed {
     struct Reads<'a>(&'a HashSet<String>, bool);
     impl Visitor for Reads<'_> {
@@ -724,8 +725,172 @@ pub fn timed(cxl: &str, known: &HashSet<String>) -> Timed {
         reads.visit_expr(expr);
         reads.1
     }
-    fn follow(statements: &[Statement], known: &mut HashSet<String>, found: &mut Timed) {
+    /// Whether the time of the run itself is turned into another type, in
+    /// steps that are the same in every run. That goes well always or never.
+    fn steady(expr: &Expr, known: &HashSet<String>) -> bool {
+        match expr {
+            Expr::Now { .. } => true,
+            Expr::PipelineAccess { field, .. } => &**field == "start_time",
+            Expr::SourceAccess { field, .. } | Expr::QualifiedSourceAccess { field, .. } => {
+                &**field == "ingestion_timestamp"
+            }
+            Expr::MethodCall {
+                receiver,
+                method,
+                args,
+                ..
+            } => {
+                &**method != "to_bool"
+                    && !args.iter().any(|a| reads(a, known))
+                    && steady(receiver, known)
+            }
+            _ => false,
+        }
+    }
+    let converts = |method: &str| method.starts_with("to_") && method != "to_string";
+    /// Whether an expression can fail, whatever it reads.
+    struct Fails<'a>(&'a dyn Fn(&str) -> bool, bool);
+    impl Visitor for Fails<'_> {
+        fn visit_expr(&mut self, expr: &Expr) {
+            self.1 |= match expr {
+                Expr::Binary {
+                    op: BinOp::Div | BinOp::Mod,
+                    rhs,
+                    ..
+                } => match &**rhs {
+                    Expr::Literal { value, .. } => match value {
+                        LiteralValue::Int(n) => *n == 0,
+                        LiteralValue::Float(n) => *n == 0.0,
+                        _ => true,
+                    },
+                    _ => true,
+                },
+                Expr::MethodCall { method, .. } => (self.0)(method) || &**method == "format_date",
+                Expr::AggCall { name, .. } => &**name == "weighted_avg",
+                Expr::MapLiteral { entries, .. } => {
+                    (entries.iter()).any(|e| matches!(e.key, MapKey::Computed(_)))
+                }
+                _ => false,
+            };
+            walk_expr(self, expr);
+        }
+    }
+    /// Whether such a value decides that an expression fails, by what it is
+    /// given or by whether it is worked out at all.
+    struct Settles<'a> {
+        known: &'a HashSet<String>,
+        converts: &'a dyn Fn(&str) -> bool,
+        found: bool,
+    }
+    impl Settles<'_> {
+        fn reads(&self, expr: &Expr) -> bool {
+            reads(expr, self.known)
+        }
+        fn fails(&self, expr: &Expr) -> bool {
+            let mut fails = Fails(self.converts, false);
+            fails.visit_expr(expr);
+            fails.1
+        }
+    }
+    impl Visitor for Settles<'_> {
+        fn visit_expr(&mut self, expr: &Expr) {
+            self.found |= match expr {
+                Expr::Binary {
+                    op: BinOp::Div | BinOp::Mod,
+                    rhs,
+                    ..
+                } => self.reads(rhs),
+                Expr::Binary {
+                    op: BinOp::And | BinOp::Or,
+                    lhs,
+                    rhs,
+                    ..
+                }
+                | Expr::Coalesce { lhs, rhs, .. } => self.reads(lhs) && self.fails(rhs),
+                Expr::MethodCall {
+                    receiver,
+                    method,
+                    args,
+                    ..
+                } => {
+                    let given = args.iter().any(|a| self.reads(a));
+                    let closures = args.iter().filter(|a| matches!(a, Expr::Closure { .. }));
+                    let mut closures = closures.peekable();
+                    let each = closures.peek().is_some();
+                    let late = given || self.reads(receiver);
+                    (late && each && closures.any(|c| self.fails(c)))
+                        || (given && &**method == "format_date")
+                        || (late && (self.converts)(method) && !steady(expr, self.known))
+                }
+                Expr::IfThenElse {
+                    condition,
+                    then_branch,
+                    else_branch,
+                    ..
+                } => {
+                    self.reads(condition)
+                        && (self.fails(then_branch)
+                            || else_branch.as_deref().is_some_and(|e| self.fails(e)))
+                }
+                Expr::Match { subject, arms, .. } => {
+                    (subject.iter().map(|s| &**s))
+                        .chain(arms.iter().map(|a| &a.pattern))
+                        .any(|e| self.reads(e))
+                        && (arms.iter()).any(|a| self.fails(&a.pattern) || self.fails(&a.body))
+                }
+                Expr::ArrayComprehension {
+                    item,
+                    source,
+                    predicate,
+                    ..
+                } => {
+                    let predicate = predicate.as_deref();
+                    let fails = |e: &Expr| self.fails(e);
+                    (self.reads(source) && (fails(item) || predicate.is_some_and(fails)))
+                        || (predicate.is_some_and(|p| self.reads(p)) && fails(item))
+                }
+                Expr::AggCall { name, args, .. } => {
+                    &**name == "weighted_avg" && args.iter().any(|a| self.reads(a))
+                }
+                Expr::MapLiteral { entries, .. } => entries
+                    .iter()
+                    .any(|e| matches!(&e.key, MapKey::Computed(key) if self.reads(key))),
+                _ => false,
+            };
+            walk_expr(self, expr);
+        }
+    }
+    let settles = |expr: &Expr, known: &HashSet<String>| {
+        let mut settles = Settles {
+            known,
+            converts: &converts,
+            found: false,
+        };
+        settles.visit_expr(expr);
+        settles.found
+    };
+    fn follow(
+        statements: &[Statement],
+        known: &mut HashSet<String>,
+        found: &mut Timed,
+        settles: &dyn Fn(&Expr, &HashSet<String>) -> bool,
+    ) {
         for statement in statements {
+            found.decides |= match statement {
+                Statement::Let { expr, .. }
+                | Statement::Emit { expr, .. }
+                | Statement::ExprStmt { expr, .. }
+                | Statement::EmitEach { source: expr, .. }
+                | Statement::ExplodeOuter { source: expr, .. } => settles(expr, known),
+                Statement::Trace { guard, message, .. } => {
+                    let guard = guard.as_deref();
+                    settles(message, known) || guard.is_some_and(|g| settles(g, known))
+                }
+                // It decides which records stay in any case.
+                Statement::Filter { .. }
+                | Statement::Distinct { .. }
+                | Statement::UseStmt { .. } => false,
+            };
             match statement {
                 Statement::Let { name, expr, .. } => {
                     if reads(expr, known) {
@@ -772,7 +937,7 @@ pub fn timed(cxl: &str, known: &HashSet<String>) -> Timed {
                         found.decides = true;
                         known.insert(binding.to_string());
                     }
-                    follow(body, known, found);
+                    follow(body, known, found, settles);
                 }
                 Statement::Trace { .. }
                 | Statement::UseStmt { .. }
@@ -782,7 +947,12 @@ pub fn timed(cxl: &str, known: &HashSet<String>) -> Timed {
     }
     let mut found = Timed::default();
     match parse_clean(cxl) {
-        Some(program) => follow(&program.statements, &mut known.clone(), &mut found),
+        Some(program) => follow(
+            &program.statements,
+            &mut known.clone(),
+            &mut found,
+            &settles,
+        ),
         None => found.decides = true,
     }
     let Timed { sets, clears, .. } = &mut found;
@@ -1630,6 +1800,46 @@ mod tests {
                 decides,
             };
             assert_eq!(timed(cxl, &known), expected, "{cxl}");
+        }
+        // Whether a record fails can go by the time as well.
+        for (cxl, decides) in [
+            ("emit a = 1 / (now.second() % 2)", true),
+            ("emit a = v % at", true),
+            ("let t = now.second()\nlet u = v / t", true),
+            ("emit a = now.second() / 2", false),
+            ("emit a = at + v * 2", false),
+            ("emit a = at.to_int()", true),
+            ("emit a = at.to_string()", false),
+            ("emit a = $pipeline.execution_id.left(1).to_int()", true),
+            // The time itself always converts, or never does.
+            (
+                "emit a = $pipeline.start_time.substring(0, 10).to_date()",
+                false,
+            ),
+            ("emit a = now.format_date(\"%Y%m%d\").to_int()", false),
+            ("emit a = now.second().to_string().to_bool()", true),
+            ("emit a = now.format_date(at)", true),
+            // Or it decides whether something that can fail is worked out.
+            ("emit a = if now > v then 10 / n else 0", true),
+            ("emit a = if now > v then n / 100 else 0", false),
+            ("emit a = if now > v then n / 0 else 0", true),
+            ("emit a = if v > 1 then 10 / n else 0", false),
+            ("emit a = v > now and 10 / n > 1", true),
+            ("emit a = 10 / n > 1 and v > now", false),
+            ("emit a = at ?? v.to_int()", true),
+            ("emit a = match at { 1 => v.to_int(), _ => 0 }", true),
+            ("emit a = match v { 1 => v.to_int(), _ => 0 }", false),
+            ("emit a = [10 / x for x in [now.second()]]", true),
+            ("emit a = [10 / x for x in v if now > w]", true),
+            ("emit a = [x for x in v if now > w]", false),
+            ("emit a = [at].map(it => 10 / it)", true),
+            ("emit a = [at].map(it => it)", false),
+            ("emit a = weighted_avg(v, at)", true),
+            ("emit a = sum(at)", false),
+            ("emit a = 10 / n", false),
+        ] {
+            assert!(parse_clean(cxl).is_some(), "{cxl}");
+            assert_eq!(timed(cxl, &known).decides, decides, "{cxl}");
         }
         // Nothing holds the time here, so repeats do not go by it.
         assert!(!timed("distinct", &HashSet::new()).decides);

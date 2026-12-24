@@ -80,7 +80,7 @@ export type Counted = {
 };
 
 /** Why two runs over the same data can differ, if they can. */
-export type Varies = "total" | "order" | null;
+export type Varies = "total" | "order" | "time" | null;
 export type Totals = {
   stages: Counted[];
   failure: string | null;

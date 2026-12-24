@@ -187,6 +187,9 @@ enum Varies {
     Total,
     /// It goes by the order of its records, which is not fixed.
     Order,
+    /// Something goes by a value that is new in every run. Only said of a
+    /// whole run. A stage has `by_time` instead, because its counts are right.
+    Time,
 }
 
 pub(super) struct Capture {
@@ -492,7 +495,8 @@ impl Capture {
             spots: HashMap::new(),
             files: report.files,
             together: report.together,
-            varies: report.varies.then_some(Varies::Order),
+            varies: (report.varies.then_some(Varies::Order))
+                .or(report.by_time.then_some(Varies::Time)),
             failure: report.failure,
         };
         // A draft that fails for it fails every time.
@@ -1715,6 +1719,10 @@ impl Capture {
     /// What differs, stage by stage, between two runs over the same inputs.
     pub(super) fn compare(&self, draft: &Self) -> Value {
         let mut all = vec![];
+        // A run that fails stops its stages wherever they are. If it may as
+        // well finish, how far they got is not an effect of the change.
+        let cut = |run: &Self| run.failure.is_some() && run.varies.is_some();
+        let cut = cut(self) || cut(draft);
         for level in &draft.levels {
             let name = &level.stage.name;
             let Some(old) = self.find(name).map(|i| &self.levels[i]) else {
@@ -1772,6 +1780,10 @@ impl Capture {
                 )
                 .count();
             let same = differ == 0 && old.events.len() == level.events.len();
+            if cut && !same {
+                all.push(json!({"stage": name, "change": "unknown"}));
+                continue;
+            }
             let mut effect = if same {
                 json!({"stage": name, "change": "time"})
             } else {

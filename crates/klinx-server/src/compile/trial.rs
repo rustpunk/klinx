@@ -30,7 +30,7 @@ use clinker_exec::{
 use clinker_plan::{
     config::{
         ConfigError, DlqConfig, DlqGranularity, IfExistsPolicy, MergeMode, NodeInput, NullOrder,
-        SortFieldSpec, SourceConfig, SplitOversizeGroupPolicy,
+        SinkConfig, SortFieldSpec, SourceConfig, SplitOversizeGroupPolicy,
         path_template::{TemplateContext, resolve_output_path_templates_in_place},
         pipeline_node::{MatchMode, OnMiss},
     },
@@ -219,6 +219,9 @@ pub(crate) struct Report {
     /// because something goes by an order that is not fixed.
     #[serde(default)]
     pub varies: bool,
+    /// The same, because something goes by a value that is new in every run.
+    #[serde(default)]
+    pub by_time: bool,
     pub failure: Option<String>,
 }
 
@@ -246,7 +249,7 @@ pub(crate) enum Refusal {
     /// A stage gives a value that the attached outputs cannot write.
     Unwritable,
     /// The draft failed in one run and not in another, because it goes by an
-    /// order that is not fixed.
+    /// order that is not fixed or by a value that is new in every run.
     Varies,
 }
 
@@ -295,11 +298,17 @@ pub(crate) fn conduct(
         };
         // An unfinished list says nothing about the records missing from it.
         if listed.failure.is_some() && report.failure.is_none() {
-            return Ok(Err(if report.varies {
+            return Ok(Err(if report.varies || report.by_time {
                 Refusal::Varies
             } else {
                 Refusal::Engine
             }));
+        }
+        // Records failed in the first run, which then left out whole groups,
+        // and none failed in this one.
+        if (report.varies || report.by_time) && listed.stops.is_empty() && !report.stops.is_empty()
+        {
+            return Ok(Err(Refusal::Varies));
         }
         report.stops = listed.stops;
         report.columns = listed.columns;
@@ -319,7 +328,7 @@ pub(crate) fn conduct(
     {
         return Ok(Err(if why.contains(NOT_JSON) {
             Refusal::Unwritable
-        } else if report.varies {
+        } else if report.varies || report.by_time {
             Refusal::Varies
         } else {
             Refusal::Engine
@@ -460,6 +469,7 @@ fn run(most: u64, pass: Pass, request: &Request, root: &Path) -> Outcome {
     settle_ports(&mut stages);
     trace(&config, &mut stages);
     let varies = varies(&config, &stages);
+    let by_time = stages.iter().any(|s| s.by_time);
     let written = compile(&config)?;
     let data = Data {
         most,
@@ -538,6 +548,7 @@ fn run(most: u64, pass: Pass, request: &Request, root: &Path) -> Outcome {
                 written,
                 together: false,
                 varies,
+                by_time,
                 failure,
             },
         },
@@ -1041,18 +1052,7 @@ fn stage(node: &PipelineNode) -> Stage {
         }
         PipelineNode::Sink { header, config } => {
             result.kind = Kind::Sink;
-            result.sorts = config
-                .sink
-                .sort_order
-                .iter()
-                .flatten()
-                .filter_map(|sort| match sort {
-                    SortFieldSpec::Full(sort) if sort.null_order == Some(NullOrder::Drop) => {
-                        Some(sort.field.clone())
-                    }
-                    _ => None,
-                })
-                .collect();
+            result.sorts = drops(&config.sink);
             result.inputs = vec![read(&header.input.value, false)];
             result.outputs.clear();
         }
@@ -1193,11 +1193,14 @@ fn by_time<'a>(
             all.decides = holds(&config.partition_by);
             for rule in &config.rules {
                 all.decides |= decides(&rule.when.source, arriving);
+                all.decides |= (rule.synthesize.iter().flat_map(|s| s.overrides.values()))
+                    .chain(rule.mutate.iter().flat_map(|m| m.set.values()))
+                    .any(|c| value(&c.source, arriving).decides);
                 let set = rule.mutate.iter().flat_map(|m| &m.set);
                 let made = rule.synthesize.iter().flat_map(|s| &s.overrides);
                 let late = set
                     .chain(made)
-                    .filter(|(_, c)| decides(&c.source, arriving));
+                    .filter(|(_, c)| !value(&c.source, arriving).sets.is_empty());
                 all.sets.extend(late.map(|(field, _)| field.clone()));
             }
         }
@@ -1207,20 +1210,48 @@ fn by_time<'a>(
         }
         PipelineNode::Envelope { config, .. } => {
             for (section, fields) in config.header.iter().chain(&config.footer) {
-                let late = fields.iter().filter(|(_, c)| decides(&c.source, arriving));
+                let mut values = fields.values();
+                all.decides |= values.any(|c| value(&c.source, arriving).decides);
+                let late =
+                    (fields.iter()).filter(|(_, c)| !value(&c.source, arriving).sets.is_empty());
                 all.sets
                     .extend(late.map(|(field, _)| format!("$doc.{section}.{field}")));
             }
         }
         PipelineNode::Source { .. }
         | PipelineNode::Merge { .. }
-        | PipelineNode::Sink { .. }
         | PipelineNode::Composition { .. } => {}
+        PipelineNode::Sink { config, .. } => {
+            // A record without a value to sort by can be left out, and a group
+            // that is too large can end the run.
+            let split = config.sink.split.as_ref();
+            let grouped = split.filter(|s| s.oversize_group == SplitOversizeGroupPolicy::Error);
+            let key = grouped.and_then(|s| s.group_key.as_ref());
+            all.decides = holds(&drops(&config.sink)) || key.is_some_and(|k| arriving.contains(k));
+        }
     }
     all
 }
 
-/// Whether the result of a single condition or value goes by them.
+/// What a single value makes of them, as a field of its own.
+fn value(cxl: &str, known: &HashSet<String>) -> Timed {
+    timed(&format!("emit value = {cxl}"), known)
+}
+
+/// The fields an output sorts by that leave out records without a value.
+fn drops(sink: &SinkConfig) -> Vec<String> {
+    let sorts = sink.sort_order.iter().flatten();
+    sorts
+        .filter_map(|sort| match sort {
+            SortFieldSpec::Full(sort) if sort.null_order == Some(NullOrder::Drop) => {
+                Some(sort.field.clone())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether the result of a single condition goes by them.
 fn decides(cxl: &str, known: &HashSet<String>) -> bool {
     timed(&format!("filter {cxl}"), known).decides
 }

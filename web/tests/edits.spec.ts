@@ -314,6 +314,8 @@ test("a block of text in a CRLF file has no extra first line", () => {
   const last = at(parse(open), "a") as Scalar;
   expect(setLiteral(open, last, "one\ntwo\nthree")).toBe("a: |\r\n  one\r\n  two\r\n  three");
   expect(setLiteral(open, last, "one")).toBe("a: |\r\n  one");
+  // Only spaces make a line blank.
+  for (const line of ["\u2028", "\t"]) expect(setLiteral(text, block, `one\n${line}\ntwo`)).toBe(`a: |\r\n  one\r\n  ${line}\r\n  two\r\nb: 1\r\n`);
 });
 
 test("text that starts with a space keeps it", () => {

@@ -78,6 +78,7 @@ function ErrorList({ host, opened, pipeline, trial, gone, onFilter, wide, stale 
   const sources = new Set(data.rows.map((r) => r.origin)).size > 1 || pipeline.stages.filter((s) => s.kind === "source").length > 1;
   const mixed = kind === null && data.kinds.length > 1;
   const values = data.rows.some((r) => r.value);
+  const reads = (name: string | null) => pipeline.stages.some((s) => s.name === name && s.kind === "source");
   if (!data.all)
     return (
       <Heading title="No errors">
@@ -100,7 +101,7 @@ function ErrorList({ host, opened, pipeline, trial, gone, onFilter, wide, stale 
         {data.kinds.map((k) => (
           <button key={k.id} aria-pressed={kind === k.id} onClick={() => choose(k.id)}>
             <span className="grow">
-              <strong className="code">{k.stage ?? "a split"}</strong> <span>{sayKind(k)}</span>
+              <strong className="code">{k.stage ?? "a split"}</strong> <span>{sayKind(k, reads(k.stage))}</span>
             </span>
             <span className="code number">{count(k.count)}</span>
           </button>
@@ -152,7 +153,7 @@ function ErrorList({ host, opened, pipeline, trial, gone, onFilter, wide, stale 
                 </td>
                 {mixed && (
                   <td className="why">
-                    {r.stage ?? "a split"}: {sayKind(r)}
+                    {r.stage ?? "a split"}: {sayKind(r, !!r.value)}
                   </td>
                 )}
                 {values && <td className={r.value ? "" : "quiet"}>{r.value || "–"}</td>}
@@ -187,8 +188,8 @@ function Heading({ title, children }: { title: string; children: React.ReactNode
   );
 }
 
-const sayKind = (k: { reason: string; field: string; own: boolean }) =>
-  k.own || k.reason === "correlated" || k.reason === "document_rejected" ? rejection(k.reason, k.field) : "was used by a record that failed";
+const sayKind = (k: { reason: string; field: string; own: boolean }, converted: boolean) =>
+  k.own || k.reason === "correlated" || k.reason === "document_rejected" ? rejection(k.reason, k.field, converted) : "was used by a record that failed";
 
 /** What the pipeline does with a record that fails. */
 function Handling({ pipeline, text, editable, onEdit }: Props) {
@@ -241,7 +242,7 @@ function Rules({ pipeline, totals, onFilter, onStage, dim }: Props & { totals: T
     const inside = stage.kind === "aggregate" && rule;
     if (inside || (rule && (!c.traced || !c.seen || totals.failure))) unknown.push(stage.name);
   }
-  const varies = [...held, ...splits].map((h) => counted.get(h.stage.name)!.varies).find(Boolean);
+  const unsure = [...held, ...splits].map((h) => counted.get(h.stage.name)!).find((c) => c.varies || c.by_time);
   const total = held.reduce((n, h) => n + h.outcome.total, 0);
   if (!held.length && !splits.length && !unknown.length) return null;
   const follow = (stage: Stage, o: Outcome, label: string) => onFilter({ id: `${stage.name} ${o.key}`, label, clause: { stage: stage.name, outcome: o.key } });
@@ -256,7 +257,7 @@ function Rules({ pipeline, totals, onFilter, onStage, dim }: Props & { totals: T
       <Heading title={total ? `${records(total)} held back by rules` : unknown.length ? "Held back by rules" : "No records held back by rules"}>
         These did not fail. The pipeline's own rules left them out, so they are not in the errors file.
       </Heading>
-      {varies && <p className="hint">{doubt({ seen: false, varies, by_time: false })}</p>}
+      {unsure && <p className="hint">{doubt({ ...unsure, seen: true })}</p>}
       {held.length > 0 && (
         <ul className="ruled">
           {held.map(({ stage, outcome }) => (

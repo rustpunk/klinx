@@ -423,6 +423,7 @@ fn records_that_share_no_fields_cannot_use_up_memory() {
             written: None,
             together: false,
             varies: false,
+            by_time: false,
             failure: None,
         };
         Capture::within(4 << 20, report, rows.as_bytes()).err()
@@ -1069,6 +1070,20 @@ fn a_run_that_did_not_finish_is_never_read_as_an_empty_one() {
         )
     });
     assert!(matches!(refused.unwrap().err(), Some(Refusal::Engine)));
+    // With a rule that goes by the time, records can fail in one run only.
+    let late = |zero: u8| {
+        let rule = format!("(now.year() - now.year() + {zero})");
+        text.replace("weight.to_int()", &format!("1 / {rule}"))
+    };
+    for (failing, refuses) in [(Pass::Stages, true), (Pass::Rejected, false)] {
+        let answer = conduct(|pass| real(&late(u8::from(pass != failing)), pass)).unwrap();
+        assert_eq!(
+            matches!(answer, Err(Refusal::Varies)),
+            refuses,
+            "{failing:?}"
+        );
+        assert!(answer.is_err() || answer.unwrap().0.together);
+    }
 }
 
 /// Scans where a failed record rejects its parcel and a limit fails the run.
@@ -2184,6 +2199,92 @@ fn values_from_the_time_of_the_run_are_not_called_an_effect_of_a_change() {
         .map(|s| s["by_time"].clone())
         .collect();
     assert_eq!(by_time, [false, false, true, true]);
+}
+
+/// Which records fail, and whether the run does, can go by the time as well.
+#[test]
+fn failures_that_go_by_the_time_of_the_run_are_not_certain() {
+    let text = |cxl: &str, strategy: &str| {
+        pipeline(
+            &[
+                source("a", &[("id", "string"), ("v", "int")]),
+                step("next", "a", cxl),
+                sink("out", "next"),
+            ]
+            .concat(),
+        )
+        .replace("strategy: continue", strategy)
+    };
+    let run = |text: &str, inputs: &[_]| attempt(text, inputs).unwrap();
+    let inputs = [("a", "id,v\n1,5\n2,6\n")];
+    // A divisor that is zero in every run, so that the test does not vary.
+    let zero = "(now.year() - now.year())";
+    let fails = format!("emit x = v / {zero}");
+    let may = format!("emit x = v / ({zero} + 1)");
+    let carry_on = "strategy: continue";
+    let stop = "strategy: fail_fast";
+    for (cxl, strategy, varies) in [
+        (fails.as_str(), stop, json!("time")),
+        (fails.as_str(), carry_on, json!("time")),
+        (may.as_str(), stop, json!("time")),
+        ("filter now.year() > v", stop, json!("time")),
+        ("emit x = v / 2\n        emit at = now", stop, Value::Null),
+    ] {
+        let capture = run(&text(cxl, strategy), &inputs);
+        let summary = capture.summary(&[]).unwrap();
+        assert_eq!(summary["varies"], varies, "{cxl}");
+        assert_eq!(
+            capture.errors(None, 0, 9).unwrap()["varies"],
+            varies,
+            "{cxl}"
+        );
+        assert_eq!(summary["stages"][1]["by_time"], !varies.is_null(), "{cxl}");
+        // The counts of this run are right all the same.
+        assert_eq!(summary["stages"][1]["varies"], Value::Null, "{cxl}");
+    }
+    // An unchanged draft never counts as changed.
+    let (old, new) = (
+        run(&text(&fails, carry_on), &inputs),
+        run(&text(&fails, carry_on), &inputs),
+    );
+    let unknown = |stage: &str| json!({"stage": stage, "change": "unknown"});
+    assert_eq!(old.compare(&new), json!([unknown("next"), unknown("out")]));
+    // Nor does how far the other steps got before such a run failed.
+    let envelope = |name: &str, from: &str, head: &str| {
+        format!("  - type: envelope\n    name: {name}\n    body: {from}\n    {head}\n")
+    };
+    let beside = |cxl: &str| {
+        let nodes = [
+            source("b", &[("id", "string")]),
+            source("a", &[("id", "string"), ("v", "int")]),
+            step("next", "a", cxl),
+            envelope(
+                "titled",
+                "a",
+                "config: { strategy: preserve, header: { head: { x: '1' } } }",
+            ),
+            step("title", "titled", "filter id == \"1\""),
+            // This ends the run when every record of its body has failed.
+            envelope(
+                "framed",
+                "next",
+                "header: title\n    config: { strategy: preserve }",
+            ),
+            sink("out", "framed"),
+            step("later", "b", "emit w = id"),
+            sink("other", "later"),
+        ];
+        run(
+            &pipeline(&nodes.concat()),
+            &[("a", "id,v\n1,5\n2,6\n"), ("b", "id\n1\n2\n")],
+        )
+    };
+    let (failed, finished) = (beside(&fails), beside(&may));
+    assert!(failed.failure.is_some() && finished.failure.is_none());
+    let effects = failed.compare(&finished);
+    for effect in effects.as_array().unwrap() {
+        assert_eq!(effect["change"], "unknown", "{effects}");
+    }
 }
 
 /// Every other kind of stage that can go by a time or carry it on.

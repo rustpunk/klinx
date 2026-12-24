@@ -231,6 +231,9 @@ export function setScalar(text: string, node: Scalar, value: string, asText = fa
   return replace(text, node, next);
 }
 
+/** To YAML only spaces make a line blank, not every character that looks so. */
+const filled = (line: string) => /[^ ]/.test(line);
+
 /** Replace only the lines that differ, so the others keep their bytes. */
 export function setLiteral(text: string, node: Scalar, value: string) {
   const { mark } = node.block!;
@@ -255,12 +258,12 @@ export function setLiteral(text: string, node: Scalar, value: string) {
     tail++;
   const middle = next
     .slice(head, next.length - tail)
-    .map((l) => ({ text: l.trim() ? depth + l : "", end: eol }));
+    .map((l) => ({ text: filled(l) ? depth + l : "", end: eol }));
   const lines = [...kept.slice(0, head), ...middle, ...kept.slice(old.length - tail)];
   const written = replace(text, node, lines.map((l, i) => l.text + (i === lines.length - 1 ? last : l.end)).join(""));
   // YAML measures the indentation on the first line. When that line starts
   // with a space of its own, the mark has to state it.
-  if (stated || !next.find((l) => l.trim())?.startsWith(" ")) return written;
+  if (stated || !next.find(filled)?.startsWith(" ")) return written;
   const by = from === undefined ? 0 : depth.length - from;
   if (by < 1 || by > 9)
     // It cannot be stated here. Quotes keep the space as well.

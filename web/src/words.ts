@@ -109,7 +109,7 @@ export function driver(stage: Stage) {
 
 const CATEGORIES: { [key: string]: string } = {
   missing_required_field: "has no value",
-  type_coercion_failure: "could not be converted",
+  type_coercion_failure: "could not be worked out",
   required_field_conversion_failure: "could not be converted",
   nan_in_output_field: "is not a number",
   aggregate_type_error: "could not be totalled",
@@ -126,9 +126,12 @@ const CATEGORIES: { [key: string]: string } = {
   multi_value_join_collision: "contains the character that separates its values",
 };
 
-/** Why the engine rejected a record, naming the field when it did. */
-export function rejection(category?: string, field?: string) {
-  const why = CATEGORIES[category ?? ""] ?? category?.replaceAll("_", " ") ?? "error";
+/**
+ * Why the engine rejected a record, naming the field when it did. It has one
+ * reason for a value that a source cannot convert and any fault in a rule.
+ */
+export function rejection(category?: string, field?: string, converted = false) {
+  const why = converted && category === "type_coercion_failure" ? "could not be converted" : (CATEGORIES[category ?? ""] ?? category?.replaceAll("_", " ") ?? "error");
   return field ? `${field} ${why}` : why;
 }
 
@@ -157,7 +160,7 @@ export function outcome(o: Outcome, kind: string): string {
               ? "left out, no value to sort by"
               : "left out";
     case "stopped":
-      return `stopped: ${rejection(o.category, o.field)}`;
+      return `stopped: ${rejection(o.category, o.field, kind === "source")}`;
   }
   return kind === "cull" ? "kept" : "passed";
 }
@@ -178,9 +181,11 @@ export const doubt = (c: Pick<Counted, "seen" | "varies" | "by_time">) =>
 export const again = (varies: Varies) =>
   varies === "order"
     ? "Another run can end differently, because something here goes by the order of the records, and that order is not fixed."
-    : varies
-      ? "Another run can end differently, because a total could not be worked out."
-      : "";
+    : varies === "time"
+      ? "A later run can end differently, because something here goes by a value that is new in every run, such as the time."
+      : varies
+        ? "Another run can end differently, because a total could not be worked out."
+        : "";
 
 /** That a draft fails, said no more firmly than is known. */
 export const fails = (varies: Varies) => (varies ? "This run failed" : "This run would fail");

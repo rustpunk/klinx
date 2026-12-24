@@ -152,7 +152,7 @@ test("your own file replaces the test data and nothing else", async ({ page, dem
   await expect(page.locator(".run")).toContainText("60 from orders");
   await expect(page.locator("header")).toContainText("Saved");
   await button(page, "Steps").click();
-  await expect(row(page, "normalize_fields")).toContainText("1 stopped: order_date_parsed could not be converted");
+  await expect(row(page, "normalize_fields")).toContainText("1 stopped: order_date_parsed could not be worked out");
   await button(page, "1 stage has a problem").click();
   await expect(details(page)).toContainText("1 of 60 records stopped");
   await button(page, "Next").click();
@@ -1140,6 +1140,42 @@ test("a result that can change between runs is not stated as certain", async ({ 
     await expect(page.locator(".run")).toContainText("This run failed.");
     await expect(page.locator(".run")).toContainText(why);
   }, grouped("fail_fast"));
+});
+
+test("a result that goes by the time of the run is not stated as certain", async ({ page }) => {
+  const late = (strategy: string) => `pipeline: { name: late }
+nodes:
+  - type: source
+    name: scans
+    config: { name: scans, type: csv, path: ./scans.csv, schema: [{ name: n, type: int }] }
+  - type: transform
+    name: shares
+    input: scans
+    config:
+      cxl: |
+        emit share = 100 / (n * (now.year() - now.year()))
+  - type: sink
+    name: out
+    input: shares
+    config: { name: out, type: csv, path: ./out.csv }
+error_handling: { strategy: ${strategy} }
+`;
+  const why = "A later run can end differently, because something here goes by a value that is new in every run, such as the time.";
+  for (const strategy of ["fail_fast", "continue, dlq: { path: ./errors.csv }"])
+    await workspace(async (at) => {
+      await signIn(page, at);
+      await button(page, "Choose a file").first().click();
+      await row(page, "scans").locator("input[type=file]").setInputFiles({ name: "scans.csv", mimeType: "text/csv", buffer: Buffer.from("n\n1\n2\n") });
+      await expect(page.locator(".run")).toContainText(why);
+      if (strategy === "fail_fast") {
+        await expect(page.locator(".run")).toContainText("This run failed.");
+        return;
+      }
+      await expect(row(page, "shares")).toContainText("2 stopped: share could not be worked out");
+      await button(page, "Rejected").click();
+      await expect(details(page)).toContainText("This test listed 2 in errors.csv.");
+      await expect(details(page)).toContainText(why);
+    }, late(strategy));
 });
 
 test("a server that is stopped during a test leaves no files behind", async () => {
