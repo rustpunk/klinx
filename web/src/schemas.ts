@@ -51,20 +51,45 @@ export const naming = (folder: string | undefined, path: string) =>
 
 const lineStart = (text: string, from: number) => text.lastIndexOf("\n", from - 1) + 1;
 
+/** The names after `&` or `*` in a text, and where each stands. */
+const marks = (text: string, sign: "&" | "*") =>
+  [...text.matchAll(/(?<=^|[\s,[{:])([&*])([^\s,[\]{}]+)/g)].flatMap((m) => (m[1] === sign ? [{ name: m[2], at: m.index }] : []));
+
 /** Whether a part of a file repeats a value that is defined outside it. */
-const borrows = (part: string) => [...part.matchAll(/(?:^|[\s,[{:])\*([^\s,[\]{}]+)/g)].some(([, name]) => !part.includes(`&${name}`));
+function borrows(part: string) {
+  const own = marks(part, "&");
+  return marks(part, "*").some(({ name, at }) => !own.some((o) => o.name === name && o.at < at));
+}
+
+/** Where a list starts, with the lines of comments right above it. */
+function above(text: string, list: Sequence) {
+  let start = lineStart(text, list.from);
+  if (text.slice(start, list.from).trim()) return list.from;
+  while (start) {
+    const line = lineStart(text, start - 1);
+    if (!text.slice(line, start).trimStart().startsWith("#")) break;
+    start = line;
+  }
+  return start;
+}
 
 /** The fields of a step as the text of a file. Comments among them stay. */
 export function takeOut(text: string, schema: Sequence) {
   const end = contentEnd(text, schema);
-  if (schema.flow) return borrows(text.slice(schema.from, end)) ? undefined : `${text.slice(schema.from, end)}\n`;
-  const start = lineStart(text, schema.from);
-  const depth = schema.from - start;
-  const lines = text.slice(start, end).split("\n");
-  // A list that starts after its key on one line has no lines of its own.
-  if (text.slice(start, schema.from).trim()) return;
+  const start = above(text, schema);
   if (borrows(text.slice(start, end))) return;
+  // A list that starts after its key on one line has no lines of its own.
+  if (start === schema.from && start !== lineStart(text, start)) return schema.flow ? `${text.slice(start, end)}\n` : undefined;
+  const depth = schema.from - lineStart(text, schema.from);
+  const lines = text.slice(start, end).split("\n");
   return `${lines.map((l) => (l.slice(0, depth).trim() ? l.trimStart() : l.slice(depth))).join("\n")}\n`;
+}
+
+/** What stands between `schema:` and its value: nothing or comments. Undefined
+ * for anything else, such as a name that the value can be repeated by. */
+function notes(text: string, colon: number, to: number) {
+  const all = text.slice(colon + 1, to).trim();
+  return all.split("\n").every((l) => !l.trim() || l.trim().startsWith("#")) ? all && ` ${all}` : undefined;
 }
 
 /** Name a file in place of the fields that a step lists itself. Not where
@@ -73,18 +98,29 @@ export function nameFile(text: string, config: Mapping, named: string): Edit {
   const schema = pair(config, "schema");
   if (schema?.value?.kind !== "seq" || repeated(text, schema.value)) return;
   const colon = text.indexOf(":", schema.from);
-  return `${text.slice(0, colon + 1)} ${scalar(named, true)}${text.slice(contentEnd(text, schema.value))}`;
+  const kept = notes(text, colon, above(text, schema.value));
+  if (kept === undefined) return;
+  return `${text.slice(0, colon + 1)} ${scalar(named, true)}${kept}${text.slice(contentEnd(text, schema.value))}`;
 }
 
-/** List the fields of a file in the step itself, so that it can differ. */
+/** List the fields of a file in the step itself, so that it can differ. Not
+ * where the pipeline would then repeat a value of theirs instead of its own. */
 export function putIn(text: string, config: Mapping, fields: string): Edit {
   const schema = pair(config, "schema");
   if (schema?.value?.kind !== "scalar" || schema.value.style === "literal" || config.flow || parse(fields)?.kind !== "seq") return;
+  const used = new Set(marks(text, "*").map((m) => m.name));
+  if (marks(fields, "&").some((m) => used.has(m.name))) return;
   const eol = text.includes("\r\n") ? "\r\n" : "\n";
   const pad = " ".repeat(schema.from - lineStart(text, schema.from) + 2);
   const lines = fields.trimEnd().split(/\r?\n/).filter((l) => l !== "---");
   const colon = text.indexOf(":", schema.from);
-  return text.slice(0, colon + 1) + eol + lines.map((l) => (l ? pad + l : l)).join(eol) + text.slice(contentEnd(text, schema.value));
+  const before = notes(text, colon, schema.value.from);
+  const end = contentEnd(text, schema.value);
+  const after = notes(text, schema.value.to - 1, end);
+  if (before === undefined || after === undefined) return;
+  // Two comments cannot share a line.
+  const kept = before && after ? `${before}${eol}${pad}${after.trim()}` : before + after;
+  return text.slice(0, colon + 1) + kept + eol + lines.map((l) => (l ? pad + l : l)).join(eol) + text.slice(end);
 }
 
 /** Read the files that these versions of a pipeline name. Undefined until all

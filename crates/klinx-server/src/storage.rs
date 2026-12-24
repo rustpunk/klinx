@@ -12,7 +12,7 @@ use klinx_api::{
     WriteRequest,
 };
 use rustix::fs::{
-    AtFlags, CWD, FileType, Mode, OFlags, RenameFlags, ResolveFlags, fchmod, mkdirat, openat2,
+    AtFlags, CWD, Dir, FileType, Mode, OFlags, RenameFlags, ResolveFlags, fchmod, mkdirat, openat2,
     renameat_with, statat, unlinkat,
 };
 use rustix::io::Errno;
@@ -256,7 +256,9 @@ impl Storage {
     }
 
     /// Make a folder in another one, which is made as well if it is missing.
-    /// A folder that exists is a conflict, because it can hold other files.
+    /// A folder that exists is a conflict, because it can hold other files. So is
+    /// one whose name differs in the case of a letter, which is the same folder
+    /// where the files are checked out on Windows.
     pub(crate) fn folder(&self, parent: &str, name: &str) -> Result<(), WorkspaceError> {
         // The mask of the server decides who else can read it.
         let mode = Mode::RWXU | Mode::RWXG | Mode::RWXO;
@@ -271,6 +273,12 @@ impl Storage {
             }
             found => found.map_err(error)?,
         };
+        for entry in Dir::read_from(&parent).map_err(error)? {
+            let known = entry.map_err(error)?;
+            if known.file_name().to_string_lossy().to_lowercase() == name.to_lowercase() {
+                return Err(WorkspaceError::Conflict { current: None });
+            }
+        }
         match mkdirat(&parent, name, mode) {
             Err(Errno::EXIST) => Err(WorkspaceError::Conflict { current: None }),
             made => made.map_err(error),

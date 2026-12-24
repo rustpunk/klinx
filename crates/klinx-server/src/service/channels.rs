@@ -1228,10 +1228,13 @@ pub(super) fn create(
             .unwrap_or_default(),
     )
     .ok_or(Error::InvalidPath)?;
-    if table(&settings, "channels").contains_key(id) {
+    let folder = format!("{place}/{id}");
+    // Windows takes two names for one if only the case of a letter differs.
+    let same = |one: &str, other: &str| one.to_lowercase() == other.to_lowercase();
+    let taken = |(known, at): (&String, &String)| same(known, id) || same(at, &folder);
+    if table(&settings, "channels").iter().any(taken) {
         return Err(Error::Conflict { current: None });
     }
-    let folder = format!("{place}/{id}");
     let next = listed(&text, id, &folder).ok_or(Error::InvalidRequest)?;
     // JSON strings are YAML strings, whatever they hold.
     let mut manifest = format!(
@@ -2046,19 +2049,30 @@ mod tests {
 
         let again = create(&few.checkout, "tenant.north-1", &[], &sheets);
         assert!(matches!(again, Err(Error::Conflict { .. })), "{again:?}");
+        // On Windows both would be one folder.
+        let again = create(&few.checkout, "Tenant.North-1", &[], &sheets);
+        assert!(matches!(again, Err(Error::Conflict { .. })), "{again:?}");
         for wrong in ["", "a b", "a..b", "../b", "a/b"] {
             let refused = create(&few.checkout, wrong, &[], &sheets);
             assert_eq!(refused, Err(Error::InvalidRequest), "{wrong}");
         }
         // A folder that nobody listed can hold the work of someone.
         fs::create_dir(few.root.join("etl/channel/lost")).unwrap();
-        let lost = create(&few.checkout, "lost", &[], &sheets);
-        assert!(matches!(lost, Err(Error::Conflict { .. })), "{lost:?}");
+        for name in ["lost", "Lost"] {
+            let lost = create(&few.checkout, name, &[], &sheets);
+            assert!(matches!(lost, Err(Error::Conflict { .. })), "{lost:?}");
+        }
         assert_eq!(
             fs::read_to_string(few.root.join("etl/clinker.toml")).unwrap(),
             after
         );
         assert!(few.root.join("etl/channel/lost").exists());
+        // Listed under another name.
+        let moved = after.replace("\"tenant.north-1\" =", "\"other\" =");
+        few.write("clinker.toml", &moved);
+        fs::remove_dir_all(few.root.join("etl/channel/tenant.north-1")).unwrap();
+        let taken = create(&few.checkout, "TENANT.north-1", &[], &sheets);
+        assert!(matches!(taken, Err(Error::Conflict { .. })), "{taken:?}");
     }
 
     #[test]

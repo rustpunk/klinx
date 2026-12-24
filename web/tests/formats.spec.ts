@@ -50,10 +50,14 @@ const direct: [name: string, content: Sent, records: number, lines: string[]][] 
   ["codes.xml", "<all>" + [["A12", "a", "007", "yes", "9223372036854775808"], ["100", "true", "012", "TRUE", "9223372036854775809"], ["1e5", "b", "7", "no", "x"]].map((r) => `<r>${r.map((v, i) => `<c${i}>${v}</c${i}>`).join("")}</r>`).join("") + "</all>", 3, [
     "{ name: c0, type: any }", "{ name: c1, type: any }", "{ name: c2, type: any } # Clinker reads 007 in XML as 7", "{ name: c3, type: string }", "{ name: c4, type: string }",
   ]],
+  // Spaces stay in attributes and CDATA, and anything between two texts parts them.
+  ["spaces.xml", '<all><r id="1" w="12 " xml:lang="en"><a>x<![CDATA[ y]]></a><b>1<!-- c -->2</b><c> 7 </c><d>&#32;3</d><e><![CDATA[ 4]]></e></r><r id="2" w="7"><a>z</a><b>3</b><c>8</c><d>4</d><e>5</e></r></all>', 2, [
+    '{ name: id, source_name: "@id", type: int }', '{ name: w, source_name: "@w", type: any }', '{ name: xml_lang, source_name: "@xml:lang", type: { nullable: string } }', "{ name: a, type: string, multiple: true }", "{ name: b, type: int, multiple: true }", "{ name: c, type: int }", "{ name: d, type: any }", "{ name: e, type: any }",
+  ]],
   ["old.csv", Buffer.from("city;n\nMalm\xf6;1\n", "latin1"), 1, ["encoding: iso-8859-1", 'delimiter: ";"']],
   ["order.x12", `${ISA}GS*PO*SENDER*RECEIVER*20240101*1200*1*X*004010~ST*850*0001~BEG*00*NE*PO12345**20240101~PO1*1*10*EA*9.99~SE*4*0001~GE*1*1~IEA*1*000000001~`, 3, ["type: x12", "{ name: e05, type: { nullable: string } }", "path: ./result.csv"]],
   ["order.edi", "UNB+UNOA:1+SENDER+RECEIVER+240101:1200+REF1'UNH+M1+ORDERS:D:96A:UN'BGM+220+12?+345'NAD+BY+ACME'UNT+4+M1'UNZ+1+REF1'", 3, ["type: edifact", "{ name: e02, type: { nullable: string } }"]],
-  ["admit.hl7", "MSH|^~\\&|ADMIT|HOSP|REG|HOSP|20240101120000||ADT^A01|ADT0001|P|2.5\rEVN|A01|20240101120000\rPID|1||PATID123", 3, ["type: hl7", "{ name: f11, type: { nullable: string } }"]],
+  ["admit.hl7", "MSH|^~\\&|ADMIT|HOSP|REG|HOSP|20240101120000||ADT^A01|ADT0001|P|2.5\rEVN|A01|20240101120000\r\nPID|1||PATID123", 3, ["type: hl7", "{ name: f11, type: { nullable: string } }"]],
   ["pay.fin", "{1:F01BANKBEBBAXXX0000000000}{2:I103BANKDEFFXXXXN}{4:\r\n:20:REFERENCE12345\r\n:23B:CRED\r\n:32A:240101USD1000,00\r\n-}{5:{CHK:1234567890AB}}", 3, ["type: swift", "{ name: value, type: string }"]],
 ];
 for (const [name, content, records, lines] of direct)
@@ -74,6 +78,9 @@ const mixes: [string, unknown[], string][] = [
   ["", [{ id: 1, a: [[1], [2]] }, { id: 2, a: 5 }], "{ name: a, type: any }"],
   ["", [{ id: 1, a: { x: 1 } }, { id: 2, a: 5 }], "{ name: a_x, "],
   ["", [{ id: 1, a: [1, 2] }, { id: 2, a: 5 }], "{ name: a, type: int, multiple: true }"],
+  // Clinker knows both by one name.
+  ["", [{ id: 1, a: { b: 1 }, "a.b": 2 }, { id: 2, a: { b: 3 } }], '{ name: a_b, source_name: "a.b", type: int, multiple: true }'],
+  ["", [{ id: 1, a: { b: [1, 2] }, "a.b": 3 }, { id: 2, "a.b": 4 }], '{ name: a_b, source_name: "a.b", type: any, multiple: true }'],
 ];
 for (const [reading, records, line] of mixes)
   test(`${reading || "all"} of ${JSON.stringify(records)} loses nothing`, async ({ page, demo }) => {
@@ -162,6 +169,7 @@ test("a file that cannot be read says why", async ({ page, demo }) => {
     ["a.xml", "<a><b></a>", "a.xml is not complete XML."],
     ["a.xml", '<?xml version="1.0" encoding="windows-1252"?><a><b><c>1</c></b></a>', "Clinker reads XML in UTF-8 only."],
     ["a.json", Buffer.from('[{"a":"\xe9"}]', "latin1"), "Clinker reads JSON in UTF-8 only."],
+    ["a.hl7", "MSH|^~\\&|A|B\nEVN|A01\nPID|1", "a.hl7 starts new lines without a carriage return."],
     ["a.txt", "\n\n", "a.txt does not hold any rows of text."],
   ];
   for (const [name, content, why] of cases) {

@@ -110,6 +110,7 @@ export function SourceFields({
     const path = located(folder, schema.value);
     const fields = schemas?.[schema.value];
     const known = path && shared?.files.includes(path);
+    const listed = config && fields !== undefined ? putIn(text, config, fields) : undefined;
     return (
       <div className="stack">
         <h3>Fields</h3>
@@ -123,8 +124,9 @@ export function SourceFields({
         )}
         <div className="row">
           {known && <button onClick={() => shared!.open(path)}>Open {schema.value}</button>}
-          {fields !== undefined && config && <button onClick={() => onEdit(putIn(text, config, fields))}>List the fields here instead</button>}
+          {listed !== undefined && <button onClick={() => onEdit(listed)}>List the fields here instead</button>}
         </div>
+        {fields !== undefined && listed === undefined && <p className="hint">These fields cannot be listed here by a button. Copy them in the YAML view.</p>}
         {shared && shared.files.length > 1 && (
           <OtherList shared={shared} folder={folder} now={path} onPick={(named) => onEdit(setScalar(text, schema, named, true))} />
         )}

@@ -11,8 +11,9 @@ export type Found = {
   lines?: Lines;
 };
 
-/** `nested` holds what no field can hold by itself, such as a list of records. */
-type Leaves = Map<string, { values: unknown[]; list: boolean; nested?: boolean }>;
+/** `nested` holds what no field can hold by itself, such as a list of records.
+ * `twice` comes from two places that Clinker gives the same name. */
+type Leaves = Map<string, { values: unknown[]; list: boolean; nested?: boolean; twice?: boolean }>;
 
 const isObject = (v: unknown): v is { [key: string]: unknown } => typeof v === "object" && v !== null && !Array.isArray(v);
 const holdsObjects = (v: unknown): v is unknown[] => Array.isArray(v) && v.some(isObject);
@@ -21,10 +22,11 @@ const under = (path: string, name: string) => (path ? `${path}.${name}` : name);
 /** Fields that hold the values of all records. */
 function columnsOf(records: Leaves[], forms: (value: unknown) => string[], noteOn?: (value: unknown) => string | undefined): Column[] {
   const seen = new Map<string, { filled: number; empty: boolean; list: boolean; fits?: string[]; note?: string }>();
-  const nested = new Set(records.flatMap((r) => [...r].flatMap(([path, leaf]) => (leaf.nested ? [path] : []))));
+  const having = (what: "nested" | "twice") => new Set(records.flatMap((r) => [...r].flatMap(([path, leaf]) => (leaf[what] ? [path] : []))));
+  const [nested, twice] = [having("nested"), having("twice")];
   for (const record of records)
     for (const [path, { values, list, nested: odd }] of record) {
-      if (odd) continue;
+      if (odd && !twice.has(path)) continue;
       const field = seen.get(path) ?? { filled: 0, empty: false, list: false };
       seen.set(path, field);
       field.filled++;
@@ -39,12 +41,12 @@ function columnsOf(records: Leaves[], forms: (value: unknown) => string[], noteO
       }
     }
   // Lists of records alone are read by their entries, and not as a field.
-  for (const [path, { fits }] of seen) if (nested.has(path) && !fits) seen.delete(path);
+  for (const [path, { fits }] of seen) if (nested.has(path) && !fits && !twice.has(path)) seen.delete(path);
   const names = unlike([...seen.keys()]);
   return [...seen].map(([path, field], i): Column => {
     // The same field is a list of records elsewhere, and only a field of any
     // kind takes both.
-    if (nested.has(path)) return { name: names[i], source_name: names[i] === path ? undefined : path, type: "any", empty: false };
+    if (nested.has(path)) return { name: names[i], source_name: names[i] === path ? undefined : path, type: "any", empty: false, list: twice.has(path) || undefined };
     // Values of several kinds, or none to tell the kind from.
     const type = field.fits?.[0] ?? "any";
     const empty = type !== "any" && (field.empty || field.filled < records.length);
@@ -76,6 +78,13 @@ const zeros = (v: unknown) => (whole(v as string) && /^[+-]?0\d/.test(v as strin
 
 function jsonLeaves(record: unknown, split: string | undefined, entry: unknown): Leaves {
   const out: Leaves = new Map();
+  const put = (path: string, values: unknown[], list: boolean, nested = false) => {
+    const known = out.get(path);
+    if (!known) return void out.set(path, { values, list, nested });
+    // Clinker keeps a list from either place as one value among the others.
+    const odd = nested || list || known.nested || (known.list && !known.twice);
+    out.set(path, { values: odd ? [] : known.values.concat(values), list: true, nested: odd, twice: true });
+  };
   const walk = (value: { [key: string]: unknown }, path: string) => {
     for (const [key, own] of Object.entries(value)) {
       const at = under(path, key);
@@ -83,8 +92,8 @@ function jsonLeaves(record: unknown, split: string | undefined, entry: unknown):
       if (isObject(v)) walk(v, at);
       else if (Array.isArray(v)) {
         const nested = v.some((e) => isObject(e) || Array.isArray(e));
-        out.set(at, { values: nested ? [] : v, list: !nested, nested });
-      } else if (v !== undefined) out.set(at, { values: [v], list: false });
+        put(at, nested ? [] : v, !nested, nested);
+      } else if (v !== undefined) put(at, [v], false);
     }
   };
   if (isObject(record)) walk(record, "");
@@ -178,13 +187,25 @@ function readJson(file: string, text: string): Found {
 }
 
 const kids = (e: Element) => [...e.children];
-/** Texts of an element, which its child elements separate. */
+/** Stands for a space that is written as a reference, which Clinker keeps. */
+const KEPT_SPACE = "\uE000";
+/** Texts of an element. Clinker ends one at everything that is not text, also at
+ * a comment, and takes a CDATA section as it is. */
 const texts = (e: Element) => {
-  const parts = [""];
+  const parts: string[] = [];
+  let run = "";
+  const end = () => {
+    parts.push(run.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, ""));
+    run = "";
+  };
   for (const node of e.childNodes)
-    if (node.nodeType === Node.ELEMENT_NODE) parts.push("");
-    else if (node.nodeType === Node.TEXT_NODE || node.nodeType === Node.CDATA_SECTION_NODE) parts[parts.length - 1] += node.nodeValue;
-  return parts.map((p) => p.trim()).filter(Boolean);
+    if (node.nodeType === Node.TEXT_NODE) run += node.nodeValue;
+    else {
+      end();
+      if (node.nodeType === Node.CDATA_SECTION_NODE) parts.push(node.nodeValue!);
+    }
+  end();
+  return parts.filter(Boolean);
 };
 const attributes = (e: Element) => [...e.attributes].filter((a) => a.name !== "xmlns" && a.prefix !== "xmlns");
 const holdsFields = (e: Element) => e.childElementCount > 0 || attributes(e).length > 0;
@@ -197,7 +218,8 @@ function xmlLeaves(record: Element, split: string | undefined, entry: Element | 
     else out.set(path, { values: [value], list: false });
   };
   const walk = (e: Element, path: string) => {
-    for (const a of attributes(e)) put(under(path, `@${a.localName}`), a.value.trim() || null);
+    // Clinker keeps the spaces around these, and the prefix of their names.
+    for (const a of attributes(e)) put(under(path, `@${a.name}`), a.value || null);
     for (const child of kids(e)) {
       const at = under(path, child.localName);
       if (at === split && child !== entry) continue;
@@ -236,7 +258,7 @@ function repeated(from: Element[], join: string) {
 function readXml(file: string, text: string): Found {
   const declared = /^\uFEFF?<\?xml[^>]*encoding\s*=\s*["']([^"']+)/.exec(text)?.[1];
   if (declared && !/^utf-?8$/i.test(declared)) throw new Error(`${file} says it is written in ${declared}. Clinker reads XML in UTF-8 only. Save it as UTF-8 first.`);
-  const document = new DOMParser().parseFromString(text.replace(/^\uFEFF/, ""), "application/xml");
+  const document = new DOMParser().parseFromString(text.replace(/^\uFEFF/, "").replace(/&#(x0*(20|9|a|d)|0*(32|9|10|13));/gi, KEPT_SPACE), "application/xml");
   if (document.querySelector("parsererror") || !document.documentElement) throw new Error(`${file} is not complete XML.`);
   const root = document.documentElement;
   const outer = repeated([root], "/").map(([path, all]) => [`${root.localName}/${path}`, all] as [string, Element[]]);
@@ -376,6 +398,15 @@ function linesOf(file: string, text: string): Lines {
 
 const reading = (layout: Layout, each: string, records: number): Found => ({ readings: [{ each, records, layout: () => layout }] });
 
+/** The segments of an HL7 file, which only a carriage return ends. */
+function hl7Segments(file: string, text: string) {
+  const segments = text.split(/\r[\r\n]*/);
+  const joined = (line: string) => /^[A-Z][A-Z0-9]{2}$/.test(line.slice(0, 3)) && line[3] === text[3];
+  if (segments.some((s) => s.split("\n").slice(1).some(joined)))
+    throw new Error(`${file} starts new lines without a carriage return. Clinker would read all of it as one segment. Save the file with CR or CRLF line endings.`);
+  return segments.map((s) => s.split(text[3]));
+}
+
 /** Read a file by what is in it. Its name only settles what the content leaves open. */
 export function recognise(file: string, text: string, latin1 = false): Found {
   if (file.includes("${")) throw new Error(inVariable(file));
@@ -396,7 +427,7 @@ export function recognise(file: string, text: string, latin1 = false): Found {
     const segments = cut(start.replace(/^UNA.{6}/s, ""), service[5], service[3]).map((s) => cut(s.trim(), service[1], service[3]));
     return readSegments("edifact", segments, /^(UNB|UNZ|UNG|UNE|UNT)$/);
   }
-  if (/^(MSH|FHS|BHS)[^A-Za-z0-9\s]/.test(start)) return readSegments("hl7", start.split(/[\r\n]+/).map((s) => s.split(start[3])), /^(FHS|FTS|BHS|BTS)$/);
+  if (/^(MSH|FHS|BHS)[^A-Za-z0-9\s]/.test(start)) return readSegments("hl7", hl7Segments(file, start), /^(FHS|FTS|BHS|BTS)$/);
   if (/^\{1:/.test(start)) {
     const columns = ["block", "tag", "value"].map((name) => ({ name, type: "string", empty: false }));
     const fields = [...start.matchAll(/\{4:([^]*?)[\r\n]-\}/g)].flatMap((m) => m[1].match(/^:\w+:/gm) ?? []);

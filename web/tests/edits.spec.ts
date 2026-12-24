@@ -921,9 +921,9 @@ test("the fields of a step move to a file and back without a change to them", ()
     { name: "city", type: "string" },
   ]);
   const named = nameFile(text, config(text), "s/a.schema.yaml")!;
-  expect(named).toBe("nodes:\n  - type: source\n    name: a\n    config:\n      schema: s/a.schema.yaml\n      path: a.csv\n");
+  expect(named).toBe("nodes:\n  - type: source\n    name: a\n    config:\n      schema: s/a.schema.yaml # what it holds\n      path: a.csv\n");
   const back = putIn(named, config(named), own)!;
-  expect(back).toBe(text.replace(" # what it holds", ""));
+  expect(back).toBe(text);
   expect(putIn(named.replaceAll("\n", "\r\n"), config(named.replaceAll("\n", "\r\n")), own)).toBe(back.replaceAll("\n", "\r\n"));
   // A list on one line, and one that is not a list of fields.
   const flat = "nodes: [{ type: source, name: a, config: { schema: [{ name: id, type: int }], path: a.csv } }]\n";
@@ -938,6 +938,40 @@ test("the fields of a step move to a file and back without a change to them", ()
   expect(takeOut(inner, at(config(inner), "schema") as Sequence)).toContain("*kind");
   const lends = `x: &kind string\n${text.replace("nullable: string", "nullable: *kind")}`;
   expect(takeOut(lends, at(config(lends), "schema") as Sequence)).toBeUndefined();
+  // A name that only starts the same is another one.
+  const near = lends.replace("type: int }", "type: &kinds int }");
+  expect(takeOut(near, at(config(near), "schema") as Sequence)).toBeUndefined();
+});
+
+test("comments beside the fields stay when these move", () => {
+  const config = (t: string) => read(t)!.stages[0].config!;
+  const step = (schema: string) => `nodes:\n  - type: source\n    name: a\n    config:\n      schema:${schema}\n      path: a.csv\n`;
+  const list = "- { name: id, type: int }";
+  for (const eol of ["\n", "\r\n"]) {
+    const with_ = (t: string) => t.replaceAll("\n", eol);
+    for (const [before, after] of [
+      [" s.schema.yaml # shared", ` # shared\n        ${list}`],
+      [" # one\n        # two\n        s.schema.yaml # three", ` # one\n        # two\n        # three\n        ${list}`],
+    ]) {
+      const text = with_(step(before));
+      expect(putIn(text, config(text), `${list}\n`)).toBe(with_(step(after)));
+    }
+    const text = with_(step(` # mine\n        # The key.\n        ${list}`));
+    expect(takeOut(text, at(config(text), "schema") as Sequence)!.replaceAll("\r", "")).toBe(`# The key.\n${list}\n`);
+    expect(nameFile(text, config(text), "s.schema.yaml")).toBe(with_(step(" s.schema.yaml # mine")));
+  }
+  const flow = step(" # mine\n        # The key.\n        [{ name: id, type: int }] # last");
+  expect(takeOut(flow, at(config(flow), "schema") as Sequence)).toBe("# The key.\n[{ name: id, type: int }] # last\n");
+  expect(nameFile(flow, config(flow), "s.schema.yaml")).toBe(step(" s.schema.yaml # mine"));
+});
+
+test("fields are not listed where a name of theirs would take the place of another", () => {
+  const config = (t: string) => read(t)!.stages[0].config!;
+  const text = "x: &t ./real.csv\nnodes:\n  - type: source\n    name: a\n    config:\n      schema: s.schema.yaml\n      path: a.csv\ny: *t\n";
+  const fields = "- { name: id, type: &t int }\n- { name: n, type: *t }\n";
+  expect(putIn(text, config(text), fields)).toBeUndefined();
+  expect(putIn(text, config(text), fields.replaceAll("t int", "tt int").replace("*t ", "*tt "))).toContain("type: &tt int");
+  expect(putIn(text.replace("y: *t\n", ""), config(text), fields)).toContain("type: &t int");
 });
 
 test("whether a field can be empty is changed in place", () => {
