@@ -2227,6 +2227,8 @@ fn the_time_of_the_run_is_followed_through_every_kind_of_stage() {
     assert_eq!(last(&join(same, "emit v = l.v"), "s"), (None, None));
     let recent = "b.id == l.id and not l.at.is_null()";
     assert_eq!(last(&join(recent, "emit v = l.v"), "s"), unknown());
+    let list = join(same, "").replace("match: first", "match: collect");
+    assert_eq!(last(&list, "s"), time());
     let route = |rule: &str| {
         format!(
             "  - type: route\n    name: s\n    input: stamped\n    config: {{ mode: exclusive, conditions: {{ new: '{rule}' }}, default: rest }}\n"
@@ -2255,4 +2257,64 @@ fn the_time_of_the_run_is_followed_through_every_kind_of_stage() {
         time()
     );
     assert_eq!(last(&reshape("not at.is_null()", "v + 1"), "s"), unknown());
+    // One envelope gives the documents of another their header.
+    let framed = |body: &str, at: &str, cxl: &str| {
+        let head = format!(
+            "  - type: envelope\n    name: dated\n    body: stamped\n    config: {{ strategy: preserve, header: {{ head: {{ at: '{at}' }} }} }}\n"
+        );
+        let second = format!(
+            "  - type: envelope\n    name: framed\n    body: {body}\n    header: one\n    config: {{ strategy: preserve }}\n"
+        );
+        [
+            head,
+            step("one", "dated", "filter v == 5"),
+            second,
+            step("s", "framed", cxl),
+        ]
+        .concat()
+    };
+    assert_eq!(
+        last(&framed("a", "now", "emit y = $doc.head.at"), "s"),
+        time()
+    );
+    assert_eq!(
+        last(
+            &framed("a", "now", "filter not $doc.head.at.is_null()"),
+            "s"
+        ),
+        unknown()
+    );
+    assert_eq!(
+        last(&framed("a", "1", "emit y = $doc.head.at"), "s"),
+        (None, None)
+    );
+    // The other fields of a header record do not go on.
+    assert_eq!(last(&framed("a", "now", "emit y = v"), "s"), (None, None));
+}
+
+/// A step that is read but not listed could be removed under its reader.
+#[test]
+fn every_step_that_another_reads_is_listed() {
+    let text = pipeline(
+        &[
+            source("a", &[("id", "string")]),
+            step("one", "a", "filter id == \"1\""),
+            "  - type: envelope\n    name: framed\n    body: a\n    header: one\n    config: { strategy: preserve }\n".into(),
+            sink("out", "framed"),
+        ]
+        .concat(),
+    );
+    let capture = run(&text, &[("a", "id\n1\n2\n")]);
+    let summary = capture.summary(&[]).unwrap();
+    let framed = summary["stages"].as_array().unwrap().iter();
+    let framed = framed.clone().find(|s| s["name"] == "framed").unwrap();
+    assert_eq!(
+        framed["inputs"],
+        json!([
+            {"stage": "a", "port": null, "lookup": false},
+            {"stage": "one", "port": null, "lookup": true}
+        ])
+    );
+    // The header record is not one of its records.
+    assert_eq!(framed["received"], 2);
 }

@@ -85,7 +85,7 @@ export function does(stage: Stage): string {
     case "cull":
       return `Can remove every record of one ${list(strings(stage.config, "partition_by")) || "group"}`;
     case "envelope":
-      return "Wraps the records with a header and footer";
+      return stage.inputs[1] ? `Wraps the records with the header from ${stage.inputs[1].stage}` : "Wraps the records with a header and footer";
     case "composition":
       return `Runs the shared steps in ${file(string(stage.node, "use")) ?? "another file"}`;
   }

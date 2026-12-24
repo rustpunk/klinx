@@ -368,6 +368,25 @@ test("a step is not removed while something unnamed may read it", () => {
   expect(remove(shared, two, two.stages[1])).not.toContain("name: b");
 });
 
+test("a step that is read for a header, or named elsewhere, is not removed", () => {
+  const start = "nodes:\n  - type: source\n    name: a\n    config: { name: a }\n  - type: source\n    name: spare\n    config: { name: spare }\n";
+  const step = (name: string) => `  - type: transform\n    name: ${name}\n    input: a\n    config: { cxl: filter x }\n`;
+  const text = `${start}${step("body")}${step("head")}  - type: envelope\n    name: framed\n    body: body\n    header: head # the date\n    config: { strategy: preserve }\n  - type: sink\n    name: out\n    input: framed\n    config: { name: out }\n`;
+  const by = (t: string, name: string) => read(t)!.stages.find((s) => s.name === name)!;
+  const inputs = (t: string, name: string) => by(t, name).inputs.map((i) => i.stage);
+  expect(inputs(text, "framed")).toEqual(["body", "head"]);
+  // Its reader takes what it read instead.
+  expect(inputs(remove(text, read(text)!, by(text, "head"))!, "framed")).toEqual(["body", "a"]);
+  const more = insert(text, read(text)!, by(text, "head"), undefined, { name: "late", kind: "transform", body: "cxl: filter y" })!;
+  expect(inputs(more, "framed")).toEqual(["body", "late"]);
+  expect(more).toContain("header: late # the date");
+  expect(inputs(remove(text, read(text)!, by(text, "framed"))!, "out")).toEqual(["body"]);
+
+  expect(removable(read(text)!, by(text, "spare"))).toBe(true);
+  for (const use of ["error_handling: { dlq: { per_source: { spare: { max_rate: 0.1 } } } }\n", `${step("w").replace("cxl: filter x", "analytic_window: { source: spare }, cxl: filter x")}`])
+    expect(removable(read(text + use)!, by(text + use, "spare")), use).toBe(false);
+});
+
 test("a value that the rest of the file repeats is not removed", () => {
   const list = (text: string) => at(parse(text), "schema") as Sequence;
   const twice = "schema:\n  - { name: id, type: &k string }\n  - { name: g, type: &k int }\n  - { name: v, type: *k }\n";

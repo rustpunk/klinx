@@ -60,9 +60,12 @@ function reference(node: Yaml | null | undefined, role?: string): Input[] {
   ];
 }
 
+/** Where a step says what it reads. The records of the first go on. */
+const READS = ["input", "body", "inputs", "header", "trailer"];
+
 function inputs(node: Mapping): Input[] {
   const found: Input[] = [];
-  for (const key of ["input", "body", "inputs"]) {
+  for (const key of READS) {
     const value = pair(node, key)?.value;
     if (value?.kind === "seq") found.push(...value.items.flatMap((i) => reference(i.value)));
     else if (value?.kind === "map")
@@ -107,7 +110,7 @@ export function read(text: string): Pipeline | undefined {
       node,
       config: map,
       inputs: inputs(node),
-      hidden: ["input", "body", "inputs"].some((key) => {
+      hidden: READS.some((key) => {
         const value = pair(node, key)?.value;
         const parts = value?.kind === "seq" ? value.items : value?.kind === "map" ? value.pairs : [{ value }];
         return parts.some((p) => p.value?.kind === "other");

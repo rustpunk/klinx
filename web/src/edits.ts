@@ -1,6 +1,6 @@
 // Changes to a pipeline, each returning the whole new text. A change that
 // cannot be made without guessing returns undefined.
-import { insertItem, insertPair, pair, removeItem, scalar, setKey, setScalar } from "./yaml";
+import { at, insertItem, insertPair, pair, removeItem, scalar, setKey, setScalar, string } from "./yaml";
 import type { Mapping, Scalar } from "./yaml";
 import { read } from "./pipeline";
 import type { Input, Pipeline, Setting, Stage } from "./pipeline";
@@ -117,11 +117,15 @@ export function insertBefore(text: string, pipeline: Pipeline, stage: Stage, ste
 
 /** The input whose records go on when the step is gone. */
 const main = (stage: Stage) =>
-  stage.inputs.length === 1 ? stage.inputs[0] : stage.kind === "combine" ? driver(stage) : undefined;
+  stage.inputs.length === 1 || stage.kind === "envelope" ? stage.inputs[0] : stage.kind === "combine" ? driver(stage) : undefined;
+
+/** Whether the pipeline names a source in other places than an input. */
+const named = (pipeline: Pipeline, { name, kind }: Stage) =>
+  kind === "source" && (!!pair(at(pipeline.root, "error_handling", "dlq", "per_source"), name) || pipeline.stages.some((s) => string(s.config, "analytic_window", "source") === name));
 
 export function removable(pipeline: Pipeline, stage: Stage) {
   // A step that reads something unnamed may read this one.
-  if (pipeline.stages.some((s) => s.hidden)) return false;
+  if (pipeline.stages.some((s) => s.hidden) || named(pipeline, stage)) return false;
   const read = pipeline.stages.some((s) => s.inputs.some((i) => i.stage === stage.name));
   if (!read) return true;
   return !!main(stage) && !stage.ports.length;

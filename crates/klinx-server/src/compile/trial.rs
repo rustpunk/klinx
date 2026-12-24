@@ -120,7 +120,8 @@ pub(crate) enum Leaves {
 pub(crate) struct Input {
     pub stage: String,
     pub port: Option<String>,
-    /// Read only to look records up, so its rows do not continue.
+    /// Read only to look records up, or for the header of a document, so its
+    /// rows do not continue.
     pub lookup: bool,
 }
 
@@ -1078,7 +1079,11 @@ fn stage(node: &PipelineNode) -> Stage {
         }
         PipelineNode::Envelope { header, .. } => {
             result.kind = Kind::Envelope;
-            result.inputs = vec![read(&header.body.value, false)];
+            let body = read(&header.body.value, false);
+            let framing = header.header.iter().chain(&header.trailer);
+            result.inputs = std::iter::once(body)
+                .chain(framing.map(|i| read(&i.value, true)))
+                .collect();
         }
         // Refused earlier: a call needs the files it refers to.
         PipelineNode::Composition { .. } => {}
@@ -1107,10 +1112,16 @@ fn trace(config: &PipelineConfig, stages: &mut [Stage]) {
             let before = |i: &Input| &known[&i.stage];
             // A looked-up record counts as well: it decides what matches.
             let any = |of: fn(&Leaving) -> bool| stage.inputs.iter().any(|i| of(before(i)));
-            let loose = any(|l| l.loose);
+            // A document has one header at most, in whatever order they arrive.
+            let framed = |i: &Input| stage.kind == Kind::Envelope && i.lookup;
+            let loose = stage.inputs.iter().any(|i| !framed(i) && before(i).loose);
             let picks = stage.picks && stage.inputs.iter().any(|i| i.lookup && before(i).loose);
             stage.varies = any(|l| l.varies) || (loose && stage.relies) || picks;
-            let arriving = stage.inputs.iter().flat_map(|i| &before(i).timed);
+            // Of a header record, only what it says of its document goes on.
+            let arriving = stage.inputs.iter().flat_map(|i| {
+                let fields = before(i).timed.iter();
+                fields.filter(move |f| !framed(i) || f.starts_with("$doc."))
+            });
             let arriving: HashSet<String> = arriving.cloned().collect();
             let own = by_time(&node.value, &arriving, |name| {
                 known.get(name).map(|l| &l.timed)
@@ -1170,6 +1181,12 @@ fn by_time<'a>(
                 }
             }
             all = timed(&config.cxl.source, &known);
+            if config.match_mode == MatchMode::Collect {
+                // Whole records become a list, in a field named after their input.
+                let lists = header.input.keys();
+                let late = lists.filter(|name| known.contains(&format!("{name}.*")));
+                all.sets.extend(late.cloned());
+            }
             all.decides |= decides(&config.where_expr.source, &known);
         }
         PipelineNode::Reshape { config, .. } => {
