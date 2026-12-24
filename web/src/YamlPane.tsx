@@ -9,7 +9,7 @@ import type { DecorationSet } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
 import type { Counted } from "./api";
 import type { Pipeline } from "./pipeline";
-import { count, isProblem, outcome } from "./words";
+import { count, doubt, isProblem, outcome } from "./words";
 
 export type Problem = { from: number; to: number; message: string };
 type Notes = { selected: string; pipeline?: Pipeline; counted: Map<string, Counted>; stale: boolean; problems: Problem[] };
@@ -20,7 +20,7 @@ class CountsWidget extends WidgetType {
     super();
   }
   private get key() {
-    return `${this.stale}${this.stage.outcomes.map((o) => `${o.key}${o.shown}/${o.total}`).join()}`;
+    return `${this.stale}${doubt(this.stage)}${this.stage.outcomes.map((o) => `${o.key}${o.shown}/${o.total}`).join()}`;
   }
   eq(other: CountsWidget) {
     return other.key === this.key;
@@ -36,6 +36,8 @@ class CountsWidget extends WidgetType {
       part.append(n, ` ${outcome(o, this.stage.kind)}`);
       row.append(part);
     }
+    const why = doubt(this.stage);
+    if (why) row.append(why);
     return row;
   }
 }

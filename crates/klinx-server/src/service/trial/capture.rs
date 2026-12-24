@@ -169,6 +169,8 @@ struct Level {
     traced: bool,
     /// Records could be counted here at all.
     seen: bool,
+    /// Another run over the same data could give other records here.
+    varies: bool,
     received: u64,
     /// Which rejected record an event is.
     stops: HashMap<u32, u32>,
@@ -496,7 +498,15 @@ impl Capture {
                 {
                     continue;
                 }
-                let level = capture.level(stage, &built, &names, stops.get(stage.name.as_str()));
+                let mut level =
+                    capture.level(stage, &built, &names, stops.get(stage.name.as_str()));
+                // A looked-up row counts as well: it decides what matches.
+                level.varies = capture.unsettled(stops.get(stage.name.as_str()))
+                    || stage
+                        .inputs
+                        .iter()
+                        .any(|i| built[names[&i.stage]].as_ref().is_some_and(|l| l.varies));
+                level.seen &= !level.varies;
                 left = left.checked_sub(level.weight()).ok_or(Problem::TooLarge)?;
                 built[at] = Some(level);
             }
@@ -525,6 +535,17 @@ impl Capture {
             }
         }
         Ok(capture)
+    }
+
+    /// Whether a total could not be worked out. The engine then drops that
+    /// group and any it had not finished yet, in no fixed order, and names
+    /// none of them.
+    fn unsettled(&self, stops: Rejected<'_>) -> bool {
+        stops
+            .into_iter()
+            .flat_map(HashMap::values)
+            .flatten()
+            .any(|s| self.stops[*s as usize].reason == "aggregate_finalize")
     }
 
     fn number(&self, cell: u32) -> Option<u64> {
@@ -601,6 +622,7 @@ impl Capture {
             joined: HashMap::new(),
             traced: true,
             seen: known,
+            varies: false,
             received: arrived.len() as u64,
             stops: HashMap::new(),
         };
@@ -741,14 +763,7 @@ impl Capture {
         if grouping {
             let groups = level.events.len();
             let clear = self.endings(&mut level, &arrived, built, stops, &by_row, false);
-            // A total that could not be worked out leaves no group behind, and
-            // the engine does not say which.
-            level.seen &= clear
-                && !stops
-                    .into_iter()
-                    .flat_map(HashMap::values)
-                    .flatten()
-                    .any(|s| self.stops[*s as usize].reason == "aggregate_finalize");
+            level.seen &= clear;
             let ended: HashSet<_> = level.events[groups..]
                 .iter()
                 .map(|e| (e.parent.stage, e.parent.event))
@@ -1385,7 +1400,7 @@ impl Capture {
                     "inputs": level.stage.inputs, "group_by": level.stage.group_by,
                     "received": level.received, "out": out, "outcomes": outcomes,
                     "fields": fields, "selects": level.stage.selects,
-                    "traced": level.traced, "seen": level.seen,
+                    "traced": level.traced, "seen": level.seen, "varies": level.varies,
                     "followed": !lost[at],
                 })
             })
@@ -1681,6 +1696,11 @@ impl Capture {
                 all.push(json!({"stage": name, "change": "added"}));
                 continue;
             };
+            // Two runs of one draft would differ here as well.
+            if old.varies || level.varies {
+                all.push(json!({"stage": name, "change": "unknown"}));
+                continue;
+            }
             let count = |l: &Level| {
                 l.events
                     .iter()

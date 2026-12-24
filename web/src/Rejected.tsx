@@ -9,7 +9,7 @@ import type { Host, Opened } from "./host";
 import { Entry, Line, Pager, Pick } from "./parts";
 import type { Pipeline, Stage } from "./pipeline";
 import { useAnswer } from "./useRuns";
-import { count, does, isDigits, isQuiet, list, namesFile, rejection, sayRoute, show } from "./words";
+import { count, does, doubt, isDigits, isQuiet, list, namesFile, rejection, sayRoute, show } from "./words";
 import { at, string } from "./yaml";
 
 type Props = {
@@ -104,6 +104,9 @@ function ErrorList({ host, opened, pipeline, trial, gone, onFilter, wide, stale 
           </button>
         ))}
       </div>
+      {data.rows.some((r) => r.reason === "aggregate_finalize") && (
+        <p className="hint">When a total cannot be worked out, Clinker does not say for which group. The record listed for it can belong to another group, and other groups can be missing as well.</p>
+      )}
       <div className={`table ${stale || !answer.current ? "stale" : ""}`} tabIndex={0} role="region" aria-label="Records with errors">
         <table>
           <thead>
@@ -250,6 +253,9 @@ function Rules({ pipeline, totals, onFilter, onStage, dim }: Props & { totals: T
       <Heading title={total ? `${records(total)} held back by rules` : unknown.length ? "Held back by rules" : "No records held back by rules"}>
         These did not fail. The pipeline's own rules left them out, so they are not in the errors file.
       </Heading>
+      {[...held.map((h) => h.stage.name), ...splits.map((s) => s.stage.name)].some((name) => counted.get(name)!.varies) && (
+        <p className="hint">{doubt({ seen: true, varies: true })}</p>
+      )}
       {held.length > 0 && (
         <ul className="ruled">
           {held.map(({ stage, outcome }) => (

@@ -110,6 +110,7 @@ header > :focus-visible, header h1 :focus-visible { outline-color: var(--on-head
 .rail circle.reached { stroke: var(--text); }
 .rail circle.on { stroke: var(--text); fill: var(--text); }
 .stage-body { flex: 1; min-width: 0; }
+.stage-body > .hint { margin: 0 16px 12px 4px; }
 .stage-head { display: flex; align-items: flex-start; }
 .stage-name {
   flex: 0 1 220px; min-width: 130px; min-height: 0; padding: 12px 12px 12px 4px; border: 0; background: none; font-weight: 400;

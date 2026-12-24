@@ -37,6 +37,14 @@ function unquote(raw: string): string | undefined {
   }
 }
 
+/** The indentation that a number in a block's mark, as in "|2", counts from:
+ * the column of the key, or of the dash, that the block belongs to. */
+function base(text: string, mark: number) {
+  const [, dashes, rest] = /^( *(?:- +)*)(.*)$/.exec(text.slice(lineStart(text, mark), mark))!;
+  if (/:\s/.test(rest)) return dashes.length;
+  return dashes.includes("-") ? dashes.lastIndexOf("-") : undefined;
+}
+
 /** The document's root, or undefined while the text is not valid YAML. */
 export function parse(text: string): Yaml | undefined {
   const tree = parser.parse(text);
@@ -83,18 +91,21 @@ export function parse(text: string): Yaml | undefined {
       case "BlockLiteral": {
         const header = node.getChild("BlockLiteralHeader");
         const content = node.getChild("BlockLiteralContent");
-        if (!header || !content || !/^\|[+-]?$/.test(read(header).trim()))
+        if (!header || !content || !/^\|(\d?[+-]?|[+-]\d)$/.test(read(header).trim()))
           return other(node);
         // Include the indentation of the first line, so each line of the
         // block can be measured the same way.
         const from = text.indexOf("\n", header.to) + 1;
         const body = text.slice(from, content.to);
-        const depth = Math.min(
+        const least = Math.min(
           ...body
             .split("\n")
             .filter((l) => l.trim())
             .map((l) => l.length - l.trimStart().length),
         );
+        const stated = /\d/.exec(read(header))?.[0];
+        const depth = stated ? (base(text, node.from) ?? NaN) + Number(stated) : least;
+        if (!(depth <= least)) return other(node);
         const value = body
           .split("\n")
           .map((l) => l.slice(depth).replace(/\r$/, ""))
@@ -222,12 +233,15 @@ export function setScalar(text: string, node: Scalar, value: string, asText = fa
 
 /** Replace only the lines that differ, so the others keep their bytes. */
 export function setLiteral(text: string, node: Scalar, value: string) {
+  const { mark } = node.block!;
+  const stated = /\d/.exec(text.slice(mark.from, mark.to))?.[0];
+  const from = base(text, mark.from);
   const eol = newline(text);
   const raw = text.slice(node.from, node.to).split("\n");
   // The last line has no break of its own here, only what precedes one.
   const last = raw.at(-1)!.endsWith("\r") ? "\r" : "";
   const kept = raw.map((line, i) => ({ text: line.replace(/\r$/, ""), end: i === raw.length - 1 ? eol : line.endsWith("\r") ? "\r\n" : "\n" }));
-  const depth = raw.find((l) => l.trim())?.match(/^ */)?.[0] ?? "        ";
+  const depth = stated ? " ".repeat(from! + Number(stated)) : (raw.find((l) => l.trim())?.match(/^ */)?.[0] ?? "        ");
   const old = node.value.split("\n");
   const next = value.split("\n");
   let head = 0;
@@ -243,7 +257,15 @@ export function setLiteral(text: string, node: Scalar, value: string) {
     .slice(head, next.length - tail)
     .map((l) => ({ text: l.trim() ? depth + l : "", end: eol }));
   const lines = [...kept.slice(0, head), ...middle, ...kept.slice(old.length - tail)];
-  return replace(text, node, lines.map((l, i) => l.text + (i === lines.length - 1 ? last : l.end)).join(""));
+  const written = replace(text, node, lines.map((l, i) => l.text + (i === lines.length - 1 ? last : l.end)).join(""));
+  // YAML measures the indentation on the first line. When that line starts
+  // with a space of its own, the mark has to state it.
+  if (stated || !next.find((l) => l.trim())?.startsWith(" ")) return written;
+  const by = from === undefined ? 0 : depth.length - from;
+  if (by < 1 || by > 9)
+    // It cannot be stated here. Quotes keep the space as well.
+    return replace(text, { from: mark.from, to: node.to }, JSON.stringify(text.slice(mark.from, mark.to).includes("-") ? value : `${value}\n`) + last);
+  return written.slice(0, mark.from + 1) + by + written.slice(mark.from + 1);
 }
 
 /** Change a key's value, or add the key when the file does not state it. */

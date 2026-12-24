@@ -890,6 +890,49 @@ test("rules inside a grouping or a look-up are not passed over", async ({ page }
   }, `${start}${read("scans")}${read("depots")}  - type: combine\n    name: placed\n    input: { s: scans, d: depots }\n    config:\n      where: s.depot == d.depot\n      match: first\n      on_miss: error\n      cxl: |\n        emit depot = s.depot\n      propagate_ck: driver\n${write("placed")}`);
 });
 
+test("counts after a total that cannot be worked out are not vouched for", async ({ page }) => {
+  const text = `pipeline: { name: t }
+error_handling: { strategy: continue }
+nodes:
+  - type: source
+    name: scans
+    config: { name: scans, type: csv, path: ./scans.csv, options: { has_header: true }, schema: [{ name: depot, type: string }, { name: load, type: int }, { name: share, type: int }] }
+  - type: aggregate
+    name: average
+    input: scans
+    config:
+      group_by: [depot]
+      cxl: |
+        emit mean = weighted_avg(load, share)
+  - type: sink
+    name: out
+    input: average
+    config: { name: out, type: csv, path: ./out.csv }
+`;
+  await workspace(async (at) => {
+    await signIn(page, at);
+    await button(page, "Choose a file").first().click();
+    const rows = Array.from({ length: 10 }, (_, i) => `D${i},${i},${i === 4 ? 0 : 1}`);
+    await row(page, "scans").locator("input[type=file]").setInputFiles({ name: "scans.csv", mimeType: "text/csv", buffer: Buffer.from(["depot,load,share", ...rows].join("\n")) });
+    await tested(page);
+    const doubt = "These counts can differ in a real run, because a total could not be worked out.";
+    await button(page, "Steps").click();
+    await expect(row(page, "scans")).not.toContainText(doubt);
+    await expect(row(page, "average")).toContainText(doubt);
+    await expect(row(page, "out")).toContainText(doubt);
+    await row(page, "out").locator(".stage-name").click();
+    await expect(details(page)).toContainText(doubt);
+    await button(page, "Rejected").click();
+    await expect(details(page)).toContainText("Clinker does not say for which group");
+    await typeInYaml(page, "emit mean", " # the same");
+    await expect(page.locator(".cm-counts", { hasText: doubt })).toHaveCount(2);
+    await button(page, "Review 1 line and save").click();
+    const effect = details(page).getByRole("listitem");
+    await expect(effect).toHaveCount(2);
+    await expect(effect.filter({ hasText: "out" }).first()).toContainText("Cannot be compared, because a total could not be worked out");
+  }, text);
+});
+
 test("typing on the last line of a step changes the draft", async ({ page }) => {
   await workspace(async (at) => {
     await signIn(page, at);

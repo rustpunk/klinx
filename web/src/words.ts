@@ -162,6 +162,14 @@ export function outcome(o: Outcome, kind: string): string {
   return kind === "cull" ? "kept" : "passed";
 }
 
+/** Why the counts of a stage are not the whole story, if they are not. */
+export const doubt = (c: { seen: boolean; varies: boolean }) =>
+  c.varies
+    ? "These counts can differ in a real run, because a total could not be worked out."
+    : c.seen
+      ? undefined
+      : "Some records could not be counted here.";
+
 /** Outcomes that mean something went wrong, not that a rule was applied. */
 export const isProblem = (o: Outcome) =>
   o.total > 0 && (o.kind === "stopped" || o.kind === "unmatched");

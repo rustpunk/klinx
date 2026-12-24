@@ -70,6 +70,8 @@ export type Counted = {
   traced: boolean;
   /** Everything this stage does could be counted. */
   seen: boolean;
+  /** Another run over the same data could give other counts here. */
+  varies: boolean;
   /** False when the conditions asked for cannot be answered at this stage. */
   followed?: boolean;
 };
@@ -131,7 +133,7 @@ export type Record_ = {
 };
 export type Effect = {
   stage: string;
-  change: "added" | "removed" | "count" | "values";
+  change: "added" | "removed" | "count" | "values" | "unknown";
   before?: number;
   after?: number;
   differ?: number;

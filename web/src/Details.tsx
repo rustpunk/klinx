@@ -6,7 +6,7 @@ import { Pager, Pick } from "./parts";
 import { statements, unread } from "./pipeline";
 import type { Stage } from "./pipeline";
 import { useAnswer } from "./useRuns";
-import { count, driver, isDigits, isProblem, isQuiet, outcome, share, show, unit } from "./words";
+import { count, doubt, driver, isDigits, isProblem, isQuiet, outcome, share, show, unit } from "./words";
 import { string } from "./yaml";
 
 export type Filter = { id: string; label: string; clause: Clause };
@@ -101,6 +101,7 @@ export function Records(props: Shared & { wide: boolean; onFix: () => void; onEr
           </p>
         )}
       </div>
+      {doubt(counted) && <p className="hint">{doubt(counted)}</p>}
       {effect && (
         <div className="notice">
           <span>{effect}</span>
@@ -479,9 +480,11 @@ export function Changes({
                   ? "New step"
                   : e.change === "removed"
                     ? "Removed"
-                    : e.change === "count"
-                      ? `${count(e.before!)} → ${count(e.after!)} out`
-                      : `${count(e.differ!)} of ${count(e.after!)} have different values`}
+                    : e.change === "unknown"
+                      ? "Cannot be compared, because a total could not be worked out"
+                      : e.change === "count"
+                        ? `${count(e.before!)} → ${count(e.after!)} out`
+                        : `${count(e.differ!)} of ${count(e.after!)} have different values`}
               </span>
             </li>
           ))}

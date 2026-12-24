@@ -1688,3 +1688,82 @@ fn a_fault_of_the_engine_is_named_as_one() {
     let data = [("loans", "isbn,card\n1,7\n1,7\n"), ("members", "card\n7\n")];
     assert!(matches!(attempt(&text, &data).err(), Some(Refusal::Engine)));
 }
+
+/// A weighted average whose weights add up to nothing cannot be worked out.
+/// The engine then leaves out other groups too, a different number each time.
+#[test]
+fn counts_after_a_total_that_cannot_be_worked_out_are_not_vouched_for() {
+    let data: String = std::iter::once("shop,amount,weight\n".into())
+        .chain((0..10).map(|i| format!("s{i},{i},{}\n", u8::from(i != 4))))
+        .collect();
+    let nodes = [
+        source(
+            "sales",
+            &[("shop", "string"), ("amount", "int"), ("weight", "int")],
+        ),
+        source("shops", &[("shop", "string")]),
+        "  - type: aggregate\n    name: totals\n    input: sales\n    config:\n      group_by: [shop]\n      cxl: |\n        emit mean = weighted_avg(amount, weight)\n".into(),
+        step("after", "totals", "emit shop = shop\n        emit mean = mean"),
+        "  - type: combine\n    name: joined\n    input: { shops: shops, totals: totals }\n    config:\n      where: 'shops.shop == totals.shop'\n      match: first\n      on_miss: skip\n      cxl: |\n        emit shop = shops.shop\n      propagate_ck: driver\n".into(),
+        sink("out", "after"),
+        sink("known", "joined"),
+        sink("raw", "sales"),
+    ]
+    .concat();
+    let draft = |note: &str| listed(&pipeline(&nodes.replace("emit mean = mean", note)));
+    let inputs = [("sales", data.as_str()), ("shops", "shop\ns1\ns2\n")];
+    let saved = run(&draft("emit mean = mean"), &inputs);
+    let all = saved.summary(&[]).unwrap();
+    let doubted: Vec<_> = all["stages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s["varies"] == true)
+        .map(|s| {
+            assert_eq!(s["seen"], false, "{s}");
+            s["name"].as_str().unwrap()
+        })
+        .collect();
+    let after = ["totals", "after", "joined", "out", "known"];
+    assert_eq!(doubted, after);
+    is(&all, "raw", &[("written", 10)]);
+    // The same draft again, and one that does change a step.
+    for draft in [draft("emit mean = mean"), draft("emit mean = 1")] {
+        let expected: Vec<_> = after
+            .iter()
+            .map(|stage| json!({"stage": stage, "change": "unknown"}))
+            .collect();
+        assert_eq!(saved.compare(&run(&draft, &inputs)), json!(expected));
+    }
+}
+
+/// What a run had finished when it failed is the same each time.
+#[test]
+fn a_draft_that_fails_does_not_differ_from_itself() {
+    let data: String = std::iter::once("id,n\n".into())
+        .chain((0..3000).map(|i| {
+            format!(
+                "{i},{}\n",
+                if i == 2500 { "x".into() } else { i.to_string() }
+            )
+        }))
+        .collect();
+    let text = pipeline(
+        &[
+            source("a", &[("id", "string"), ("n", "string")]),
+            source("b", &[("id", "string"), ("n", "string")]),
+            "  - type: merge\n    name: both\n    inputs: [a, b]\n".into(),
+            step("whole", "both", "emit id = id\n        emit n = n.to_int()"),
+            step("later", "whole", "emit id = id"),
+            sink("out", "later"),
+        ]
+        .concat(),
+    )
+    .replace("strategy: continue", "strategy: fail_fast");
+    let inputs = [("a", data.as_str()), ("b", data.as_str())];
+    let first = attempt(&text, &inputs).unwrap();
+    assert!(first.failure.is_some());
+    for _ in 0..5 {
+        assert_eq!(first.compare(&attempt(&text, &inputs).unwrap()), json!([]));
+    }
+}

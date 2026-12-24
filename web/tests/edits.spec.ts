@@ -300,6 +300,30 @@ test("a block of text in a CRLF file has no extra first line", () => {
   expect(setLiteral(open, last, "one")).toBe("a: |\r\n  one");
 });
 
+test("text that starts with a space keeps it", () => {
+  for (const [text, now] of [
+    ["a: |\n  one\nb: 1\n", "a: |2\n   lead\n  two\nb: 1\n"],
+    ["l:\n  - a: |- # why\n      one\n", "l:\n  - a: |2- # why\n       lead\n      two\n"],
+    ["a: |\r\n    one\r\n", "a: |4\r\n     lead\r\n    two\r\n"],
+  ]) {
+    const block = (from: string) => {
+      const a = at(parse(from), "a") ?? at(parse(from), "l", 0, "a");
+      return a as Scalar;
+    };
+    const next = setLiteral(text, block(text), " lead\ntwo");
+    expect(next).toBe(now);
+    // The form can still read it, and change it again.
+    expect(block(next).value).toBe(" lead\ntwo");
+    expect(block(setLiteral(next, block(next), "  more\ntwo")).value).toBe("  more\ntwo");
+    expect(block(setLiteral(next, block(next), "one")).value).toBe("one");
+  }
+  // YAML has no way to state an indentation of more than nine.
+  const deep = `a: |\n${" ".repeat(12)}one\n`;
+  expect(setLiteral(deep, at(parse(deep), "a") as Scalar, " lead")).toBe(`a: " lead\\n"\n`);
+  const item = "l:\n- |1\n   x\n";
+  expect(at(parse(item), "l", 0)).toMatchObject({ value: "  x" });
+});
+
 test("text that looks like a number is quoted", () => {
   for (const value of [".5", ".inf", ".NaN"]) expect(scalar(value, true)).toBe(`"${value}"`);
   expect(scalar(".5")).toBe(".5");
