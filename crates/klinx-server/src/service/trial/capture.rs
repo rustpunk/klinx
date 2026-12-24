@@ -355,6 +355,18 @@ impl Builder {
     }
 }
 
+/// The fields that the engine's JSON output wrote as one group. It makes a
+/// group `a` of the fields `a.b` and `a.c`. A field that a step makes can hold
+/// such a value itself, so only one that no step declares is taken apart.
+fn ungroup(name: String, value: Value, grouped: bool) -> Vec<(String, Value)> {
+    match value {
+        Value::Object(parts) if grouped && !parts.is_empty() => (parts.into_iter())
+            .flat_map(|(part, value)| ungroup(format!("{name}.{part}"), value, true))
+            .collect(),
+        value => vec![(name, value)],
+    }
+}
+
 impl Table {
     fn empty() -> Self {
         Self {
@@ -424,12 +436,17 @@ impl Capture {
             bytes = rest;
             let mut result = Table::empty();
             let mut index = HashMap::new();
+            let known: HashSet<_> = report.known.get(at).into_iter().flatten().collect();
             let table = std::str::from_utf8(table).map_err(|_| Problem::Unreadable)?;
             for line in table.lines() {
                 // A run that failed can leave its last line unfinished.
                 let Ok(record) = serde_json::from_str::<serde_json::Map<_, _>>(line) else {
                     break;
                 };
+                let record = record.into_iter().flat_map(|(name, value)| {
+                    let grouped = !known.contains(&name);
+                    ungroup(name, value, grouped)
+                });
                 builder.add(&mut result, &mut index, record)?;
             }
             let source = report

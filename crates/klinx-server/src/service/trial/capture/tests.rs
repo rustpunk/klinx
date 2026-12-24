@@ -417,6 +417,7 @@ fn records_that_share_no_fields_cannot_use_up_memory() {
         let report = Report {
             stages: vec![],
             tables: vec![rows.len() as u64],
+            known: vec![],
             stops: vec![],
             columns: vec![],
             files: vec![],
@@ -1170,6 +1171,62 @@ fn a_lookup_with_its_own_rules_says_which_one_left_a_record_out() {
         is(&either, "routed", &[("matched", 2), ("left_out", 2)]);
         assert_eq!(either["stages"][2]["outcomes"][1]["reason"], "unstated");
     }
+}
+
+/// Nested data has fields named after the path to each value.
+#[test]
+fn a_field_with_a_dot_in_its_name_is_shown_and_used_under_that_name() {
+    let nested = "  - type: source\n    name: people\n    config:\n      name: people\n      type: json\n      path: ./people.json\n      options: { format: ndjson }\n      schema:\n        - { name: id, type: int }\n        - { name: addr.city, type: string }\n";
+    let draft = pipeline(
+        &[
+            nested.to_owned(),
+            step("marked", "people", "emit note = {\"by\": \"us\"}"),
+            sink("sorted", "marked").replace(
+                "type: csv,",
+                "type: csv, exclude: [note], sort_order: [{ field: addr.city, null_order: drop }],",
+            ),
+            "  - type: aggregate\n    name: cities\n    input: people\n    config: { group_by: [addr.city], cxl: emit n = count(*) }\n".to_owned(),
+            sink("out", "cities"),
+        ]
+        .concat(),
+    );
+    // One of them has fields that the schema does not list.
+    let data = [(
+        "people",
+        "{\"id\":1,\"addr\":{\"city\":\"x\",\"geo\":{\"lat\":1}}}\n{\"id\":2,\"addr\":{\"city\":\"x\"}}\n",
+    )];
+    let capture = run(&draft, &data);
+    let all = capture.summary(&[]).unwrap();
+    is(&all, "sorted", &[("written", 2)]);
+    is(&all, "cities", &[("groups", 1)]);
+    for stage in all["stages"].as_array().unwrap() {
+        assert_eq!(
+            (&stage["seen"], &stage["traced"]),
+            (&json!(true), &json!(true))
+        );
+    }
+    let names = |all: &Value, stage: usize| -> Vec<String> {
+        let fields = all["stages"][stage]["fields"].as_array().unwrap();
+        (fields
+            .iter()
+            .map(|f| f["name"].as_str().unwrap().to_owned()))
+        .collect()
+    };
+    assert_eq!(names(&all, 1), ["id", "addr.city", "note", "addr.geo.lat"]);
+    // CSV can have both a field and one that starts like it.
+    let both = |fields: &[(&str, &str)]| {
+        let nodes = [source("s", fields), sink("out", "s")].concat();
+        attempt(&pipeline(&nodes), &[("s", "a.b,a,a\\c\n1,x,3\n2,y,4\n")])
+    };
+    let listed = [("a.b", "int"), ("a", "string"), ("a\\c", "int")];
+    let all = both(&listed).unwrap().summary(&[]).unwrap();
+    is(&all, "out", &[("written", 2)]);
+    assert_eq!(names(&all, 0), ["a.b", "a", "a\\c"]);
+    // The engine cannot write them if the schema does not say so.
+    assert!(matches!(
+        both(&[("a", "string")]).err(),
+        Some(Refusal::Unwritable)
+    ));
 }
 
 /// Trips written in order of a time that some of them lack.

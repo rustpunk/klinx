@@ -57,6 +57,9 @@ use std::{
 const TAP: &str = "klinx_tap_";
 /// How the engine says that a value cannot be written as JSON.
 const NOT_JSON: &str = "no valid JSON representation";
+/// How it says that two fields cannot be written as JSON next to each other,
+/// such as `a` and `a.b`. Only happens to fields that no stage declares.
+const NOT_BESIDE: &str = "colliding JSON field path";
 /// Collects the rejected records that the draft names no file for.
 const UNLISTED: &str = "./klinx_tap_unlisted.csv";
 pub(crate) const ROW: &str = "klinx_tap_row";
@@ -201,6 +204,10 @@ pub(crate) struct Report {
     pub stages: Vec<Stage>,
     /// Byte length of each table, in the order they follow this header.
     pub tables: Vec<u64>,
+    /// The fields that each table is known to have. Any other comes from a
+    /// source that does not list it in its schema.
+    #[serde(default)]
+    pub known: Vec<Vec<String>>,
     pub stops: Vec<Stop>,
     /// The fields of rejected records.
     pub columns: Vec<String>,
@@ -326,7 +333,7 @@ pub(crate) fn conduct(
         && report.failure.is_none()
         && !report.together
     {
-        return Ok(Err(if why.contains(NOT_JSON) {
+        return Ok(Err(if why.contains(NOT_JSON) || why.contains(NOT_BESIDE) {
             Refusal::Unwritable
         } else if report.varies || report.by_time {
             Refusal::Varies
@@ -479,6 +486,7 @@ fn run(most: u64, pass: Pass, request: &Request, root: &Path) -> Outcome {
         root,
     };
     let mut tables: Vec<Shared> = vec![];
+    let mut known = vec![];
     let (wrote, found) = match pass {
         Pass::Written => data.run(&written, &config, &[])?,
         Pass::Rejected => {
@@ -495,6 +503,7 @@ fn run(most: u64, pass: Pass, request: &Request, root: &Path) -> Outcome {
             let mut taps = attachments(&stages);
             for tap in &mut taps {
                 tap.decimals = decimals(&written, &stages[tap.stage].name);
+                tap.fields = fields(&written, &stages[tap.stage].name);
             }
             if attach(&request.text, &config, &stages, &taps)
                 .and_then(|c| c.compile(&context).ok())
@@ -520,6 +529,7 @@ fn run(most: u64, pass: Pass, request: &Request, root: &Path) -> Outcome {
                 Refusal::Invalid("The test outputs could not be attached.".into())
             })?;
             tables = taps.iter().map(|_| Shared::default()).collect();
+            known = taps.into_iter().map(|t| t.fields).collect();
             data.run(&compile(&tapped)?, &tapped, &tables)?
         }
     };
@@ -545,6 +555,7 @@ fn run(most: u64, pass: Pass, request: &Request, root: &Path) -> Outcome {
                 files: errors.files,
                 stages,
                 tables: tables.iter().map(|t| t.len() as u64).collect(),
+                known,
                 written,
                 together: false,
                 varies,
@@ -1304,6 +1315,8 @@ struct Tap {
     from: String,
     /// Fields that can hold infinity.
     decimals: Vec<String>,
+    /// Every field the stage is known to give.
+    fields: Vec<String>,
 }
 
 /// The fields of a stage that can hold infinity or a result that is not a
@@ -1325,6 +1338,33 @@ fn decimals(plan: &clinker_plan::plan::CompiledPlan, stage: &str) -> Vec<String>
         .collect()
 }
 
+/// The fields that the plan knows a stage to give, without the engine's own.
+fn fields(plan: &clinker_plan::plan::CompiledPlan, stage: &str) -> Vec<String> {
+    (plan.output_row(stage).into_iter())
+        .flat_map(|row| row.fields())
+        .map(|(name, _)| name.name.to_string())
+        .filter(|name| !name.starts_with('$'))
+        .collect()
+}
+
+/// List fields for an output so that it writes each name as it is. The JSON
+/// output would make a group `a` with a field `b` of a field `a.b`, and could
+/// not write it next to a field `a`.
+fn whole(fields: &[String]) -> Option<String> {
+    let mut list = String::new();
+    for name in fields {
+        let written = name.replace('\\', r"\\").replace('.', r"\.");
+        let name = serde_json::to_string(name).ok()?;
+        let written = serde_json::to_string(&written).ok()?;
+        list.push_str(&if name == written {
+            format!("        - {name}\n")
+        } else {
+            format!("        - {{ {written}: {name} }}\n")
+        });
+    }
+    Some(list)
+}
+
 fn attachments(stages: &[Stage]) -> Vec<Tap> {
     let mut taps = vec![];
     for (index, stage) in stages.iter().enumerate() {
@@ -1338,6 +1378,7 @@ fn attachments(stages: &[Stage]) -> Vec<Tap> {
                     None => stage.name.clone(),
                 },
                 decimals: vec![],
+                fields: vec![],
             });
         }
         if stage.kind == Kind::Combine {
@@ -1347,6 +1388,7 @@ fn attachments(stages: &[Stage]) -> Vec<Tap> {
                 matched: true,
                 from: format!("{TAP}copy_{index}"),
                 decimals: vec![],
+                fields: vec![],
             });
         }
     }
@@ -1427,8 +1469,21 @@ fn attach(
                 format!("        emit {f} = if {odd} then {f}.to_string() else {f}\n")
             })
             .collect();
+        // Of a copy, only which records are in it matters.
+        let (all, listed) = if tap.matched {
+            (false, whole(&[ROW.into(), ORIGIN.into()])?)
+        } else if tap.fields.iter().any(|f| f.contains(['.', '\\'])) {
+            (true, whole(&tap.fields)?)
+        } else {
+            (true, String::new())
+        };
+        let mapping = if listed.is_empty() {
+            ""
+        } else {
+            "      mapping:\n"
+        };
         extra.push_str(&format!(
-            "  - type: transform\n    name: {TAP}{index}\n    input: {from}\n    config:\n      cxl: |\n{guards}        emit {ROW} = $source.row\n        emit {ORIGIN} = $source.name\n  - type: sink\n    name: {TAP}{index}_out\n    input: {TAP}{index}\n    config:\n      name: {TAP}{index}_out\n      type: json\n      path: ./{TAP}{index}.ndjson\n      include_unmapped: true\n      preserve_nulls: true\n      options: {{ format: ndjson }}\n"
+            "  - type: transform\n    name: {TAP}{index}\n    input: {from}\n    config:\n      cxl: |\n{guards}        emit {ROW} = $source.row\n        emit {ORIGIN} = $source.name\n  - type: sink\n    name: {TAP}{index}_out\n    input: {TAP}{index}\n    config:\n      name: {TAP}{index}_out\n      type: json\n      path: ./{TAP}{index}.ndjson\n      include_unmapped: {all}\n      preserve_nulls: true\n      options: {{ format: ndjson }}\n{mapping}{listed}"
         ));
     }
     let extra: PipelineConfig = clinker_plan::yaml::from_str(&extra).ok()?;

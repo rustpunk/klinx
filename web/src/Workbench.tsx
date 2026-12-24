@@ -75,7 +75,7 @@ function whyRefused(why: Refused["refused"]): [string, string?] {
   if (why === "file_names") return ["This pipeline uses the names of its files, and one source reads several. A test has one file for each source, so its result could be wrong."];
   if (why === "limit") return ["This test needed more time or memory than a test run may use. Test with a smaller file. If the pipeline sets a low memory limit, raise it."];
   if (why === "engine") return ["Clinker met a fault of its own in this test, so there are no records to show. A real run may meet it too, or may finish."];
-  if (why === "unwritable") return ["A step gives a value that a test run cannot show, such as the result of a division by zero inside a list. A real run may finish."];
+  if (why === "unwritable") return ["A step gives a value that a test run cannot show, such as the result of a division by zero inside a list, or a field a next to a field a.b that the schema of its source does not list. A real run may finish."];
   if (why === "varies") return [`This pipeline or some of its records failed in one run of this test and not in another, so there are no records to show. Something in it goes by the order of the records, which is not fixed, or by a value that is new in every run, such as the time.`];
   if (why === "too_large") return ["The test files are too large together. Use less than 32 MB."];
   if ("together" in why) {

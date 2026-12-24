@@ -242,7 +242,7 @@ function Rules({ pipeline, totals, onFilter, onStage, dim }: Props & { totals: T
     const inside = stage.kind === "aggregate" && rule;
     if (inside || (rule && (!c.traced || !c.seen || totals.failure))) unknown.push(stage.name);
   }
-  const unsure = [...held, ...splits].map((h) => counted.get(h.stage.name)!).find((c) => c.varies || c.by_time);
+  const unsure = [...held, ...splits].map((h) => counted.get(h.stage.name)!).find((c) => c.varies || c.by_time || !c.seen);
   const total = held.reduce((n, h) => n + h.outcome.total, 0);
   if (!held.length && !splits.length && !unknown.length) return null;
   const follow = (stage: Stage, o: Outcome, label: string) => onFilter({ id: `${stage.name} ${o.key}`, label, clause: { stage: stage.name, outcome: o.key } });
@@ -257,7 +257,7 @@ function Rules({ pipeline, totals, onFilter, onStage, dim }: Props & { totals: T
       <Heading title={total ? `${records(total)} held back by rules` : unknown.length ? "Held back by rules" : "No records held back by rules"}>
         These did not fail. The pipeline's own rules left them out, so they are not in the errors file.
       </Heading>
-      {unsure && <p className="hint">{doubt({ ...unsure, seen: true })}</p>}
+      {unsure && <p className="hint">{doubt(unsure)}</p>}
       {held.length > 0 && (
         <ul className="ruled">
           {held.map(({ stage, outcome }) => (
