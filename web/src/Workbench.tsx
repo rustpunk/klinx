@@ -73,7 +73,7 @@ function character(text: string, byte: number) {
 
 function whyRefused(why: Refused["refused"]): [string, string?] {
   if (why === "external") return ["This pipeline runs shared steps from another file. Test runs cannot include those yet, so records are not shown."];
-  if (why === "limit") return ["This test needed more time or memory than a test run may use. Test with a smaller file."];
+  if (why === "limit") return ["This test needed more time or memory than a test run may use. Test with a smaller file. If the pipeline sets a low memory limit, raise it."];
   if (why === "too_large") return ["The test files are too large together. Use less than 32 MB."];
   if ("together" in why) {
     const { first, rejected, failure } = why.together;
