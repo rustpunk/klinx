@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { Failed } from "./api";
-import type { Clause, Refused, Unfit } from "./api";
+import type { Along, Clause, Refused, Unfit } from "./api";
 import { Changes, FieldsLens, Records } from "./Details";
 import { Versions } from "./Versions";
 import type { Earlier } from "./Versions";
@@ -112,7 +112,7 @@ function whyRefused(why: Refused["refused"]): [string, string?] {
   return ["The draft has a problem, so it could not be tested.", why.invalid];
 }
 
-export type SaveState = { label: string; busy?: boolean; act: (text: string, inputs: Inputs) => void; note?: ReactNode };
+export type SaveState = { label: string; busy?: boolean; act: (text: string, inputs: Inputs, along?: Along[]) => void; note?: ReactNode };
 
 export function Workbench({
   host,
@@ -125,6 +125,7 @@ export function Workbench({
   onDirty,
   inputs = {},
   fresh = false,
+  step = "",
   shared,
 }: {
   host: Host;
@@ -142,6 +143,8 @@ export function Workbench({
   inputs?: Inputs;
   /** The pipeline is in no file yet. */
   fresh?: boolean;
+  /** The step to show first. */
+  step?: string;
   /** Lists of fields that pipelines share. */
   shared?: Shared;
 }) {
@@ -168,11 +171,11 @@ export function Workbench({
   const compiled = useCompiled(host, opened, text, schemas);
   const { run, shown, stale } = runs;
 
-  const [selected, setSelected] = useState("");
+  const [selected, setSelected] = useState(step);
   const [jump, setJump] = useState(0);
   const [depth, setDepth] = useState<Depth>("steps");
   const [lens, setLens] = useState<Lens>("records");
-  const [pane, setPane] = useState<"stages" | "details">("stages");
+  const [pane, setPane] = useState<"stages" | "details">(step ? "details" : "stages");
   const [wide, setWide] = useState(false);
   const [filters, setFilters] = useState<Filter[]>([]);
   const [find, setFind] = useState({ field: "", op: "is", value: "" });

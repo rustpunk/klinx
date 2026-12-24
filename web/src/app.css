@@ -207,6 +207,10 @@ table.record tr.changed :is(th, td:last-child) { font-weight: 600; }
 .link.block { display: block; }
 .effects { list-style: none; }
 .effects li { display: flex; flex-wrap: wrap; gap: 2px 12px; padding: 7px 0; border-top: 1px solid var(--line-2); }
+.effects li > :is(details, .row) { flex-basis: 100%; }
+.effects li > :nth-child(2) { flex: 1 1 220px; }
+.renamed h2 .code { font-size: inherit; }
+.renamed { padding: 12px; border-radius: 4px; background: var(--fill-1); }
 .effects li > :first-child { flex: 0 0 200px; font: 600 13px/20px var(--mono); overflow-wrap: anywhere; }
 .diff { overflow-x: auto; font: 12.5px/19px var(--mono); border: 1px solid var(--line-2); border-radius: 4px; }
 .diff > div { display: flex; gap: 8px; min-width: max-content; padding: 0 10px; white-space: pre; }

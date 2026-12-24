@@ -7,6 +7,8 @@ import type { Mapping, Scalar, Sequence } from "../src/yaml";
 import { lanes } from "../src/lanes";
 import { readCsv, records, source, starter, stepName } from "../src/start";
 import { fieldsIn, located, nameFile, naming, putIn, setEmpty, takeOut } from "../src/schemas";
+import { diff } from "../src/diff";
+import { columns, follow, onlyColumn, renames, setColumn, usedBy } from "../src/renames";
 import { does, reason, share } from "../src/words";
 
 const folder = new URL("../../examples/pipelines/", import.meta.url);
@@ -929,4 +931,107 @@ test("a shared file is found from the folder of the pipelines", () => {
   for (const outside of ["../a.schema.yaml", "/a.schema.yaml", "c:\\a.schema.yaml", ""]) expect(located("jobs", outside)).toBeUndefined();
   expect(naming("jobs", "jobs/s/a.schema.yaml")).toBe("s/a.schema.yaml");
   expect(naming("jobs", "other/a.schema.yaml")).toBeUndefined();
+});
+
+test("a new name for a field in a shared list is told from other changes", () => {
+  const fields = (...names: string[]) => names.map((n) => `- { name: ${n}, type: string }\n`).join("");
+  expect(renames(fields("a", "b", "c"), fields("a", "x", "c"))).toEqual([{ from: "b", to: "x" }]);
+  expect(renames(fields("a", "b"), fields("x", "y"))).toEqual([{ from: "a", to: "x" }, { from: "b", to: "y" }]);
+  expect(renames(fields("a", "b"), fields("a", "x", "new"))).toEqual([{ from: "b", to: "x" }]);
+  // Removed, added and moved fields have no other name.
+  expect(renames(fields("a", "b", "c"), fields("a", "c"))).toEqual([]);
+  expect(renames(fields("a", "b"), fields("a", "b", "c"))).toEqual([]);
+  expect(renames(fields("a", "b", "c"), fields("b", "a", "c"))).toEqual([]);
+
+  // Only the column in the files has another name.
+  const list = "- { name: id, type: string }\n- { name: height, type: int } # in cm\n";
+  expect(onlyColumn(list, { from: "level", to: "height" })).toBe("- { name: id, type: string }\n- { name: level, type: int, source_name: height } # in cm\n");
+  expect(setColumn(list, "height", "level")).toBe("- { name: id, type: string }\n- { name: height, type: int, source_name: level } # in cm\n");
+  expect(setColumn("- name: height\n  type: int\n", "height", "Level 1")).toBe('- name: height\n  type: int\n  source_name: Level 1\n');
+});
+
+test("a field gets its new name wherever a pipeline uses it, and nowhere else", () => {
+  const text = `nodes:
+  - type: source
+    name: rows
+    config: { name: rows, schema: f.schema.yaml, path: ./level.csv, correlation_key: [id, level], sort_order: [level, { field: "level", order: desc }] }
+  - type: source
+    name: other
+    config: { name: other, schema: [{ name: level, type: int }] }
+  - type: transform
+    name: level
+    input: rows
+    config:
+      cxl: |
+        # level stays in a comment
+        filter level > 3 and $vars.level != "the level" # level
+        emit level = level.to_int() * level(2)
+        emit twice = 'level x' ++ "\${level}"
+  - type: route
+    name: split
+    input: level
+    config: { conditions: { high: "level > 9 or twice == \\"x\\"" }, default: low }
+  - type: reshape
+    name: fix
+    input: split.high
+    config:
+      partition_by: [level]
+      rules: [{ name: level, when: level == 1, mutate: { set: { level: level + 1 } } }]
+  - type: combine
+    name: both
+    input: { l: fix, r: other }
+    config:
+      where: l.level == r.level
+      cxl: |
+        emit level = l.level
+        emit theirs = r.level
+  - type: aggregate
+    name: sums
+    input: split.low
+    config: { group_by: [level], cxl: "emit level = level\\nemit n = sum(twice)" }
+  - type: sink
+    name: out
+    input: both
+    config: { name: out, path: ./level.csv, sort_order: [level] }
+  - type: sink
+    name: kept
+    input: sums
+    config: { name: kept, path: ./k.csv, mapping: [level: level, level], exclude: [level] }
+`;
+  const rename = { from: "level", to: "height" };
+  const { text: next } = follow(text, undefined, "f.schema.yaml", [rename]);
+  const lines = diff(text, next!).flatMap((l) => (!l.gap && l.sign === "+" ? [l.text!.trim()] : []));
+  expect(lines).toEqual([
+    'config: { name: rows, schema: f.schema.yaml, path: ./level.csv, correlation_key: [id, height], sort_order: [height, { field: "height", order: desc }] }',
+    'filter height > 3 and $vars.level != "the level" # level',
+    "emit height = height.to_int() * level(2)",
+    "config: { conditions: { high: 'height > 9 or twice == \"x\"' }, default: low }",
+    "partition_by: [height]",
+    "rules: [{ name: level, when: height == 1, mutate: { set: { height: height + 1 } } }]",
+    "where: l.height == r.level",
+    "emit level = l.height",
+    'config: { group_by: [height], cxl: "emit height = height\\nemit n = sum(twice)" }',
+    "config: { name: kept, path: ./k.csv, mapping: [level: height, height], exclude: [height] }",
+  ]);
+  expect(usedBy(text, undefined, "f.schema.yaml", "level")).toEqual(["rows", "level", "split", "fix", "both", "sums", "kept"]);
+  // Another list, or another folder, has other fields.
+  expect(follow(text, undefined, "g.schema.yaml", [rename])).toEqual({ text });
+  expect(follow(text, "jobs", "jobs/f.schema.yaml", [rename])).toEqual({ text: next });
+
+  const step = (config: string) => `nodes:\n  - type: source\n    name: rows\n    config: { schema: f.schema.yaml }\n  - type: transform\n    name: work\n    input: rows\n    config: ${config}\n`;
+  const stuck = (config: string, to = "height") => follow(step(config), undefined, "f.schema.yaml", [{ from: "level", to }]).stuck;
+  // The new name is taken, or the old one can mean something else.
+  expect(stuck("{ cxl: emit height = level }")).toEqual(["work"]);
+  expect(stuck("{ cxl: 'filter level == \"level\"' }")).toEqual(["work"]);
+  expect(stuck("{ cxl: filter true, validations: [{ field: level, check: level }] }")).toEqual(["work"]);
+  expect(stuck("{ cxl: filter level, x: *level }")).toEqual(["work"]);
+  expect(stuck("{ cxl: filter level }", "two words")).toEqual([]);
+  expect(stuck("{ cxl: filter level }")).toBeUndefined();
+
+  const out = (config: string) => columns(`nodes:\n  - type: source\n    name: rows\n    config: { schema: f.schema.yaml }\n  - type: sink\n    name: out\n    input: rows\n    config: ${config}\n`, undefined, "f.schema.yaml", rename);
+  expect(out("{ path: a.csv }")).toEqual(["out"]);
+  expect(out("{ path: a.csv, exclude: [level] }")).toEqual([]);
+  expect(out("{ path: a.csv, mapping: [{ level: level }] }")).toEqual([]);
+  expect(out("{ path: a.csv, mapping: [level], include_unmapped: false }")).toEqual(["out"]);
+  expect(out("{ path: a.csv, mapping: [id], include_unmapped: false }")).toEqual([]);
 });

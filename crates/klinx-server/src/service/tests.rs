@@ -5,7 +5,7 @@ use axum::{
 };
 use klinx_api::{WorkspaceId, WorkspacePath};
 use serde_json::Value;
-use std::{fs, path::PathBuf};
+use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf};
 use tower::ServiceExt;
 
 struct TestHost {
@@ -534,6 +534,62 @@ async fn a_schema_draft_is_checked_only_for_files_of_this_workspace() {
     let mut wrong = draft(file, ids);
     wrong["document"]["workspace"] = json!("second");
     host.post(url, wrong, &cookie, 403).await;
+}
+
+#[tokio::test]
+async fn a_schema_is_saved_with_its_pipelines_or_not_at_all() {
+    let file = "orders.schema.yaml";
+    let host = TestHost::configured(false, &[file, "locked.yaml"]);
+    let root = host.root.join("first");
+    let texts = || {
+        ["pipeline.yaml", file, "locked.yaml", "private.yaml"]
+            .map(|name| fs::read_to_string(root.join(name)).unwrap())
+    };
+    for name in [file, "locked.yaml", "private.yaml"] {
+        fs::write(root.join(name), format!("# {name}\n")).unwrap();
+    }
+    let (cookie, _) = host
+        .post("/api/v1/session", json!({"token":"first"}), "", 200)
+        .await;
+    let doc = json!({"workspace":"first","path":"pipeline.yaml"});
+    let (_, opened) = host
+        .post(
+            "/api/v1/select",
+            json!({"document":doc,"path":file}),
+            &cookie,
+            200,
+        )
+        .await;
+    let doc = opened["document"]["id"].clone();
+    let before = texts();
+    let hash = |text: &str| json!(blake3::hash(text.as_bytes()).to_hex().to_string());
+    let one = |path: &str, was: &str| json!({"path":path,"expected":hash(was),"text":"new\n"});
+    let body = |pipelines: Value| json!({"document":doc,"expected":hash(&before[1]),"text":"list\n","pipelines":pipelines});
+    let url = "/api/v1/schema-save";
+    let first = one("pipeline.yaml", &before[0]);
+    host.post(url, body(json!([first])), "", 401).await;
+    // A file outside the catalog, a list, one given twice, and an old version.
+    for (second, status) in [
+        (one("private.yaml", &before[3]), 403),
+        (one(file, &before[1]), 400),
+        (first.clone(), 400),
+        (one("locked.yaml", "older"), 409),
+    ] {
+        host.post(url, body(json!([first, second])), &cookie, status)
+            .await;
+        assert_eq!(texts(), before);
+    }
+    // One that cannot be written puts back those before it.
+    let locked = root.join("locked.yaml");
+    let with = |mode| fs::set_permissions(&locked, fs::Permissions::from_mode(mode)).unwrap();
+    with(0o400);
+    let both = body(json!([first, one("locked.yaml", &before[2])]));
+    host.post(url, both.clone(), &cookie, 403).await;
+    assert_eq!(texts(), before);
+    with(0o600);
+    let (_, saved) = host.post(url, both, &cookie, 200).await;
+    assert_eq!(saved["hash"], hash("list\n"));
+    assert_eq!(texts(), ["new\n", "list\n", "new\n", "# private.yaml\n"]);
 }
 
 #[tokio::test]

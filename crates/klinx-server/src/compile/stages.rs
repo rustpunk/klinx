@@ -3,15 +3,17 @@ use super::{Job, launch};
 use clinker_core_types::span::FileId;
 use clinker_plan::config::composition::CompositionFile;
 use clinker_plan::config::{CompileContext, PipelineConfig, PipelineNode, SourceSchema};
+use clinker_plan::plan::CompiledPlan;
+use klinx_core::pipeline_view::{PipelineView, StageView, derive_resolved_pipeline_view};
 use klinx_core::snapshot::{include_schemas, needs_beside_files, schema_file};
 use klinx_core::{stage_search, sync};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Component, Path};
 
 /// The most pipelines one answer about schema files names.
-const MAX_USES: usize = 100;
+pub(crate) const MAX_USES: usize = 100;
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Hit {
@@ -170,6 +172,10 @@ pub(crate) struct SchemaCheck {
     /// Every schema file as saved, by its path from the root.
     pub saved: BTreeMap<String, String>,
     pub sources: Vec<String>,
+    /// Drafts of some pipelines that go with the draft, by place in `sources`.
+    pub drafts: BTreeMap<usize, String>,
+    /// Fields that the draft gives another name, as (old, new).
+    pub renames: Vec<(String, String)>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -191,11 +197,70 @@ pub(crate) struct SchemaUse {
     pub now: Option<String>,
     /// It needs more than schema files, so it was not compiled.
     pub unchecked: bool,
+    /// Whether the draft of the pipeline does what the saved one did, apart
+    /// from the new names. Absent unless both compile.
+    pub kept: Option<bool>,
 }
 
 pub(crate) fn check_schema(check: SchemaCheck) -> io::Result<SchemaEffects> {
     let bytes = launch(&Job::SchemaCheck(Box::new(check)))?;
     Ok(serde_json::from_slice(&bytes)?)
+}
+
+/// Whether two plans have the same steps, fields and links between them, when
+/// each step either knows a renamed field by its old name or by its new one.
+fn only_renamed(was: &CompiledPlan, now: &CompiledPlan, renames: &[(String, String)]) -> bool {
+    let (was, now) = (
+        derive_resolved_pipeline_view(was),
+        derive_resolved_pipeline_view(now),
+    );
+    if was.stages.len() != now.stages.len() {
+        return false;
+    }
+    let mut names: Vec<BTreeMap<&str, &str>> = Vec::with_capacity(was.stages.len());
+    for (old, new) in was.stages.iter().zip(&now.stages) {
+        let has = |stage: &StageView, name: &str| stage.fields.iter().any(|f| f.name == name);
+        let mut here = BTreeMap::new();
+        for (from, to) in renames {
+            if has(old, from) && !has(new, from) {
+                // Two fields of one name would become one.
+                if has(old, to) {
+                    return false;
+                }
+                here.insert(from.as_str(), to.as_str());
+            }
+        }
+        let expected = old.fields.iter().map(|f| {
+            (
+                *here.get(f.name.as_str()).unwrap_or(&f.name.as_str()),
+                &f.ty,
+            )
+        });
+        if old.id != new.id
+            || old.kind != new.kind
+            || !(old.branches.iter().map(|b| &b.name)).eq(new.branches.iter().map(|b| &b.name))
+            || !expected.eq(new.fields.iter().map(|f| (f.name.as_str(), &f.ty)))
+        {
+            return false;
+        }
+        names.push(here);
+    }
+    let links = |view: &PipelineView, known: Option<&[BTreeMap<&str, &str>]>| {
+        let name = |node: usize, field: &str| {
+            let new = known.and_then(|all| all[node].get(field).copied());
+            new.unwrap_or(field).to_owned()
+        };
+        let edges = view.field_edges.iter().map(|e| {
+            let from = (e.from_node, name(e.from_node, &e.from_field));
+            (
+                from,
+                (e.to_node, name(e.to_node, &e.to_field)),
+                e.kind as u8,
+            )
+        });
+        edges.collect::<BTreeSet<_>>()
+    };
+    links(&was, Some(&names)) == links(&now, None)
 }
 
 impl SchemaCheck {
@@ -235,27 +300,40 @@ impl SchemaCheck {
                     })
                     .collect()
             };
-            let compile = |draft| -> Result<Option<String>, ()> {
-                let mut config = config.clone();
+            let changed = self.drafts.get(&file);
+            // The plan, or what is wrong with the pipeline.
+            let compile = |draft: bool| -> Result<Result<CompiledPlan, String>, ()> {
+                let (text, mut config) = match changed.filter(|_| draft) {
+                    Some(text) => match reader(text) {
+                        Some(Some(config)) => (text, config),
+                        _ => return Ok(Err("The changed pipeline cannot be read.".into())),
+                    },
+                    None => (text, config.clone()),
+                };
                 if let Err(problem) = include_schemas(&mut config, &given(draft)) {
-                    return Ok(Some(super::schema_message(&problem)));
+                    return Ok(Err(super::schema_message(&problem)));
                 }
                 if needs_beside_files(text, &config).is_some() {
                     return Err(());
                 }
-                let problems = config.compile(&CompileContext::new(root)).err();
-                Ok(problems.map(|all| {
+                let compiled = config.compile(&CompileContext::new(root));
+                Ok(compiled.map_err(|all| {
                     let told = all.iter().map(|d| d.message.as_str());
                     told.collect::<Vec<_>>().join("\n")
                 }))
             };
             let (was, now) = (compile(false), compile(true));
+            let kept = match (&was, &now) {
+                (Ok(Ok(was)), Ok(Ok(now))) => Some(only_renamed(was, now, &self.renames)),
+                _ => None,
+            };
             result.uses.push(SchemaUse {
                 file,
                 steps,
                 unchecked: was.is_err() || now.is_err(),
-                was: was.ok().flatten(),
-                now: now.ok().flatten(),
+                was: was.ok().and_then(Result::err),
+                now: now.ok().and_then(Result::err),
+                kept,
             });
         }
         result
@@ -327,6 +405,8 @@ mod tests {
                 .map(|path| (path.to_owned(), ids.to_owned()))
                 .into(),
             sources,
+            drafts: BTreeMap::new(),
+            renames: Vec::new(),
         };
         let root = std::env::temp_dir();
         let found = check.run(&root);
@@ -355,6 +435,37 @@ mod tests {
         assert!(found.uses.iter().all(|u| u.unchecked || u.now.is_some()));
         check.sources.push("nodes: [".into());
         assert!(check.run(&root).partial);
+    }
+
+    #[test]
+    fn a_changed_pipeline_keeps_what_it_does_apart_from_the_new_names() {
+        let file = |cxl: &str, by: &str| {
+            format!(
+                "pipeline: {{name: p}}\nnodes:\n  - type: source\n    name: a\n    config: {{name: a, type: csv, path: a.csv, schema: a.schema.yaml}}\n  - type: transform\n    name: t\n    input: a\n    config: {{cxl: {cxl}}}\n  - type: aggregate\n    name: g\n    input: t\n    config: {{group_by: [{by}], cxl: emit n = count(*)}}\n  - type: sink\n    name: out\n    input: g\n    config: {{name: out, type: csv, path: out.csv}}\n"
+            )
+        };
+        let list =
+            |a: &str| format!("- {{name: {a}, type: string}}\n- {{name: b, type: string}}\n");
+        let kept = |draft: String| {
+            let check = SchemaCheck {
+                target: "a.schema.yaml".into(),
+                draft: list("id"),
+                saved: [("a.schema.yaml".to_owned(), list("a"))].into(),
+                sources: vec![file("emit x = a", "a")],
+                drafts: [(0, draft)].into(),
+                renames: vec![("a".into(), "id".into())],
+            };
+            let mut found = check.run(&std::env::temp_dir()).uses.remove(0);
+            assert_eq!(found.was, None);
+            (found.now.take().is_none(), found.kept)
+        };
+        assert_eq!(kept(file("emit x = id", "id")), (true, Some(true)));
+        // The value, the grouping, or a field of its own differs.
+        assert_eq!(kept(file("emit x = b", "id")), (true, Some(false)));
+        assert_eq!(kept(file("emit x = id", "b")), (true, Some(false)));
+        assert_eq!(kept(file("emit y = id", "id")), (true, Some(false)));
+        assert_eq!(kept(file("emit x = a", "id")), (false, None));
+        assert_eq!(kept("nodes: [".into()), (false, None));
     }
 
     #[test]

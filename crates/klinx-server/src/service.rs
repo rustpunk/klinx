@@ -190,6 +190,10 @@ impl Host {
             .route("/save", post(save))
             .route("/save-as", post(starters::save_as))
             .route(
+                "/schema-save",
+                post(pipelines::schema_save).layer(DefaultBodyLimit::max(4 * 1024 * 1024)),
+            )
+            .route(
                 "/create",
                 post(starters::create).layer(DefaultBodyLimit::max(8192)),
             );
@@ -252,7 +256,7 @@ impl Host {
             )
             .route(
                 "/schema-check",
-                post(pipelines::schema_check).layer(DefaultBodyLimit::max(1024 * 1024)),
+                post(pipelines::schema_check).layer(DefaultBodyLimit::max(4 * 1024 * 1024)),
             )
             .route("/composition", post(bindings::check))
             .route(

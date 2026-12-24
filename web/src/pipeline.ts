@@ -332,7 +332,7 @@ export const reserved = (name: string) => RESERVED.has(name);
 export type Test = { field: string; op: string; value: string; text: boolean; date?: boolean; decimal?: boolean };
 export type Condition = { tests: Test[]; join: "and" | "or" };
 
-const TEXT = String.raw`"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'`;
+export const TEXT = String.raw`"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'`;
 const TEST = new RegExp(
   String.raw`^\s*([A-Za-z_][\w.]*?)(?:\s*(==|!=|>=|<=|>|<)\s*("-?\d+(?:\.\d+)?"\.to_decimal\(\)|${TEXT}|-?\d+(?:\.\d+)?|#\d{4}-\d{2}-\d{2}#|true|false|\$vars\.\w+)|\.(contains|starts_with)\((${TEXT})\)|\.(is_null|is_empty)\(\))\s*(and\b|or\b|$)`,
 );

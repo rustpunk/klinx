@@ -8,6 +8,7 @@ This file is lightweight architecture/change memory for future agents. It should
 
 - **The client sends schema texts. Workers still read no files.** `useSchemas` in `web/src/schemas.ts` reads the files that the saved, drafted and compared versions name, and sends all of them with each compile and test. `include_schemas` in `klinx-core` puts them into the parsed pipeline before anything else looks at it, as the engine's loader does. A comparison only counts runs made with the same texts.
 - **`parse_yaml` leaves `schema: path` as it is.** Code that looks at the fields of a source must run after `include_schemas`. `attach` in `compile/trial.rs` copies schemas from the prepared pipeline for that reason, because it parses the text again.
+- **A field renamed in a schema can be renamed in its pipelines.** `renames.ts` finds the places from the text and gives up where one could mean something else. The server compiles old and new and compares the resolved views (`only_renamed`), and the client saves only what passes. `schema-save` writes the pipelines first and the list last, and puts back what it wrote if one fails. A linked repository still commits one file at a time.
 - **A schema document is not a pipeline.** `App.tsx` opens it in `SchemaBench.tsx`, which asks `schema-check` what a draft does to each pipeline that names the file.
 - **The engine reads a bare list of fields.** The desktop's `_schema:` form (`NEW_SCHEMA_SCAFFOLD`) is not one, so the server offers `SCHEMA_STARTER` instead.
 

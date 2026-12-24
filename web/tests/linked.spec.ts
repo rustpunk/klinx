@@ -386,9 +386,52 @@ test("pipelines share a list of fields, and a change to it is checked on each of
     await name.press("Enter");
     await expect(run).toContainText("2 pipelines use this list. 2 would stop working.");
     await accessible(page);
+    const details = page.getByRole("complementary", { name: "Details" });
+    await expect(details).toContainText("uses level, which has another name now.");
+
+    // The pipelines can keep the old name for a column with a new one.
+    await press("Only the column in the files was renamed");
+    await expect(run).toContainText("None of them stops working with your draft.");
+    await expect(name).toHaveValue("level");
     await press("Undo");
+
+    // Or get the new name too, and are saved along.
+    await press("Rename it in the 2 pipelines too");
+    await expect(run).toContainText("2 pipelines change with your draft, and none stops working.");
+    await expect(details).toContainText("The data files need a column called height.");
+    await press("The files still call it level");
+    await expect(details).toContainText("The data files keep calling it level.");
+    await page.getByText("Show what changes in daily.yaml").click();
+    await expect(details.locator(".came").first()).toContainText("height");
+    await accessible(page);
+    // Someone else changes one of them meanwhile.
+    await expect(page.getByRole("button", { name: "Save the list and 2 pipelines" })).toBeEnabled();
+    const before = ["readings.schema.yaml", "daily.yaml", "weekly.yaml"].map((f) => readFileSync(join(local, f), "utf8"));
+    writeFileSync(join(local, "weekly.yaml"), `${before[2]}# checked\n`);
+    await press("Save the list and 2 pipelines");
+    await expect(details).toContainText("One of the pipelines changed after it was checked here. Nothing was saved.");
+    expect(readFileSync(join(local, "daily.yaml"), "utf8")).toBe(before[1]);
+    expect(readFileSync(join(local, "readings.schema.yaml"), "utf8")).toBe(before[0]);
+    writeFileSync(join(local, "weekly.yaml"), before[2]);
+    await press("Undo");
+    await press("Redo");
+    await expect(page.getByRole("button", { name: "Save the list and 2 pipelines" })).toBeEnabled();
+    await press("Save the list and 2 pipelines");
+    await expect(page.locator("header")).toContainText("Saved");
     await expect(run).toContainText("2 pipelines use this list.");
     await expect(run).not.toContainText("stop working");
+    expect(readFileSync(join(local, "readings.schema.yaml"), "utf8")).toBe("- { name: sensor, type: string }\n- { name: height, type: int, source_name: level }\n");
+    for (const [i, f] of ["daily.yaml", "weekly.yaml"].entries())
+      expect(readFileSync(join(local, f), "utf8")).toBe(before[i + 1].replace(/\blevel\b/g, "height"));
+
+    // A step that needs a decision is one press away.
+    await press("Remove height");
+    await expect(details).toContainText("uses height, which is no longer in the list.");
+    page.once("dialog", (d) => void d.accept());
+    await details.getByRole("button", { name: "Open high", exact: true }).first().click();
+    await expect(details.getByRole("heading", { name: "high" })).toBeVisible();
+    for (const [i, f] of ["readings.schema.yaml", "daily.yaml", "weekly.yaml"].entries()) writeFileSync(join(local, f), before[i]);
+    await file.selectOption("readings.schema.yaml");
     await page.getByLabel("Type of level").selectOption("float");
     await expect(run).toContainText("None of them stops working with your draft.");
     // Neither filter says what to do with an empty level.

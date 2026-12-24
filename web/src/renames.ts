@@ -1,0 +1,230 @@
+// A field that gets another name in a list that pipelines share, and the same
+// change to the pipelines that use the list. The server compiles the result
+// and compares it, so this only has to find the places, and say so if one is
+// not certain.
+import { located, schemaFile } from "./schemas";
+import { TEXT, read } from "./pipeline";
+import type { Pipeline, Stage } from "./pipeline";
+import { at, insertPair, pair, parse, scalar, setScalar, string } from "./yaml";
+import type { Mapping, Scalar, Yaml } from "./yaml";
+
+export type Rename = { from: string; to: string };
+/** `stuck` names the steps where it cannot be done without a person. */
+export type Renamed = { text: string; stuck?: undefined } | { text?: undefined; stuck: string[] };
+
+const named = (list: Yaml | null | undefined) =>
+  list?.kind !== "seq" ? [] : list.items.flatMap((i) => (i.value?.kind === "map" && string(i.value, "name") ? [{ name: string(i.value, "name")!, node: i.value }] : []));
+
+/** Fields that have another name in the draft of a list. A field is the same
+ * one if it stands between the same neighbours. */
+export function renames(before: string, after: string): Rename[] {
+  const was = named(parse(before)).map((f) => f.name);
+  const now = named(parse(after)).map((f) => f.name);
+  const found: Rename[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < was.length || j < now.length) {
+    const gone: string[] = [];
+    const came: string[] = [];
+    while (i < was.length && !now.includes(was[i])) gone.push(was[i++]);
+    while (j < now.length && !was.includes(now[j])) came.push(now[j++]);
+    if (gone.length <= came.length) found.push(...gone.map((from, n) => ({ from, to: came[n] })));
+    if (!gone.length && !came.length) {
+      // The two have other fields here, or the order is another one.
+      i++;
+      j++;
+    }
+  }
+  return found;
+}
+
+/** What a list says its column is called in the files, if not by its name. */
+export const columnOf = (text: string, name: string) => string(named(parse(text)).find((f) => f.name === name)?.node, "source_name");
+
+/** Say what the column of a field is called in the files, if nothing does yet. */
+export function setColumn(text: string, name: string, column: string): string | undefined {
+  const node = named(parse(text)).find((f) => f.name === name)?.node;
+  return node && !pair(node, "source_name") ? insertPair(text, node, `source_name: ${scalar(column, true)}`) : undefined;
+}
+
+/** Keep the old name in the list, and note the new one as that of the column. */
+export function onlyColumn(text: string, { from, to }: Rename): string | undefined {
+  const name = at(named(parse(text)).find((f) => f.name === to)?.node, "name");
+  if (name?.kind !== "scalar") return;
+  return setColumn(setScalar(text, name, from, true), from, to);
+}
+
+// Settings that hold an expression, or a group of them by name.
+const CXL = new Set(["cxl", "where", "when", "condition", "drop_group_when", "on"]);
+const GROUPS = new Set(["conditions", "header", "footer"]);
+/** Groups of them by the field that each one sets. */
+const BY_FIELD = new Set(["set", "overrides"]);
+/** Settings that hold the names of fields. */
+const FIELDS = new Set(["group_by", "partition_by", "order_by", "sort_by", "sort_order", "correlation_key", "field", "fields", "column"]);
+/** Settings that never do, whatever they say. */
+const OTHER = new Set(["name", "type", "path", "paths", "glob", "regex", "url", "schema", "description", "default", "removed_to", "drive", "source", "message", "strategy", "order", "null_order", "encoding", "delimiter", "format", "match", "on_miss", "copy_from"]);
+
+const word = (name: string) => /^[A-Za-z_]\w*$/.test(name);
+
+type Place = { from: number; to: number; by: string };
+type Found = { places: Place[]; unsure: boolean };
+
+/** The places in an expression that name a field. `targets` says whether a
+ * field that the expression sets by that name is the same field. */
+function inCxl(cxl: string, { from, to }: Rename, roles: { all: string[]; same: string[] }, targets: boolean): Found {
+  const found: Found = { places: [], unsure: !word(from) && cxl.includes(from) };
+  const parts = new RegExp(String.raw`(${TEXT})|#\d[^#\n]*#|#[^\n]*|[A-Za-z_$][\w$]*`, "g");
+  for (const m of cxl.matchAll(parts)) {
+    const at = m.index;
+    if (m[1]) {
+      // Some functions take the name of a field as text.
+      if (m[1].slice(1, -1) === from) found.unsure = true;
+      continue;
+    }
+    if (m[0] !== from && m[0] !== to) continue;
+    const before = cxl.slice(0, at);
+    const after = cxl.slice(at + m[0].length);
+    const role = /([A-Za-z_$][\w$]*)\.$/.exec(before);
+    if (role ? !roles.same.includes(role[1]) || /[.$]$/.test(before.slice(0, role.index)) : before.endsWith(".") && !before.endsWith("..")) continue;
+    // A function, a key of a value in braces, or an input by that name.
+    if (/^\s*(\(|:(?!:))/.test(after) || (!role && roles.all.includes(m[0]) && after.startsWith("."))) continue;
+    const target = !role && /(^|[\s;{])emit\s+$/.test(before) && /^\s*=(?!=)/.test(after);
+    if (target && !targets) continue;
+    if (m[0] === to) found.unsure = true;
+    else found.places.push({ from: at, to: at + from.length, by: to });
+  }
+  return found;
+}
+
+const swap = (text: string, places: Place[]) => [...places].sort((a, b) => b.from - a.from).reduce((t, p) => t.slice(0, p.from) + p.by + t.slice(p.to), text);
+
+/** Whether the records that a step hands on still have the field. */
+function carries(stage: Stage, field: string) {
+  if (stage.kind === "aggregate") {
+    const by = at(stage.config, "group_by");
+    return by?.kind === "seq" && by.items.some((i) => i.value?.kind === "scalar" && i.value.value === field);
+  }
+  return stage.kind !== "combine";
+}
+
+type Reach = { stage: Stage; roles: { all: string[]; same: string[] }; carries: boolean };
+
+/** The steps that the field gets to, from the inputs that name the list. */
+function reached(pipeline: Pipeline, starts: (stage: Stage) => boolean, field: string): Reach[] {
+  const has = new Set<string>();
+  return pipeline.stages.flatMap((stage) => {
+    const inputs = stage.inputs.filter((i) => has.has(i.stage));
+    if (stage.kind === "source" ? !starts(stage) : !inputs.length) return [];
+    const on = carries(stage, field);
+    if (on) has.add(stage.name);
+    const role = (i: (typeof inputs)[number]) => i.role ?? i.stage;
+    return [{ stage, carries: on, roles: { all: stage.inputs.map(role), same: inputs.map(role) } }];
+  });
+}
+
+/** Everything in a step that names the field, and whether some of it could
+ * mean something else. */
+function places(text: string, { stage, roles, carries }: Reach, rename: Rename): Found {
+  const found: Found = { places: [], unsure: stage.locked || stage.hidden || stage.kind === "composition" };
+  const add = (one: Found, offset: number) => {
+    found.places.push(...one.places.map((p) => ({ ...p, from: p.from + offset, to: p.to + offset })));
+    found.unsure ||= one.unsure;
+  };
+  const expression = (node: Scalar) => {
+    if (node.style !== "quoted") return add(inCxl(text.slice(node.from, node.to), rename, roles, carries), node.from);
+    const inner = inCxl(node.value, rename, roles, carries);
+    found.unsure ||= inner.unsure;
+    if (!inner.places.length) return;
+    const next = setScalar(text, node, swap(node.value, inner.places));
+    found.places.push({ from: node.from, to: node.to, by: next.slice(node.from, next.length - (text.length - node.to)) });
+  };
+  const field = (node: Scalar) => {
+    if (node.value === rename.to) found.unsure = true;
+    if (node.value !== rename.from) return;
+    const next = setScalar(text, node, rename.to, true);
+    found.places.push({ from: node.from, to: node.to, by: next.slice(node.from, next.length - (text.length - node.to)) });
+  };
+  const key = (from: number, name: string) => {
+    if (name === rename.to) found.unsure = true;
+    if (name !== rename.from) return;
+    if (text.startsWith(name, from)) found.places.push({ from, to: from + name.length, by: rename.to });
+    else found.unsure = true;
+  };
+  type Sort = "cxl" | "field" | "unknown";
+  const walk = (node: Yaml | null | undefined, sort: Sort) => {
+    if (!node) return;
+    if (node.kind === "scalar") {
+      if (sort === "cxl") expression(node);
+      else if (sort === "field") field(node);
+      else if (node.value === rename.from) found.unsure = true;
+    } else if (node.kind === "seq") node.items.forEach((i) => walk(i.value, sort));
+    else if (node.kind === "map") node.pairs.forEach((p) => settings(p, sort));
+    else if (text.slice(node.from, node.to).includes(rename.from)) found.unsure = true;
+  };
+  const settings = (p: Mapping["pairs"][number], sort: Sort) => {
+    if (sort === "cxl") return walk(p.value, "cxl");
+    if (p.key === "mapping" && stage.kind === "sink") {
+      // On the left is the column that is written. It keeps its name.
+      if (p.value?.kind !== "seq") return walk(p.value, "unknown");
+      for (const { value } of p.value.items) for (const one of value?.kind === "map" ? value.pairs.map((q) => q.value) : [value]) walk(one, "field");
+      return;
+    }
+    if (BY_FIELD.has(p.key) && p.value?.kind === "map") {
+      for (const q of p.value.pairs) {
+        key(q.from, q.key);
+        walk(q.value, "cxl");
+      }
+      return;
+    }
+    if (p.key === "exclude") return walk(p.value, stage.kind === "sink" ? "field" : "unknown");
+    if (OTHER.has(p.key)) return p.value?.kind === "scalar" || p.key === "schema" || p.key === "paths" ? undefined : walk(p.value, "unknown");
+    walk(p.value, CXL.has(p.key) || GROUPS.has(p.key) ? "cxl" : FIELDS.has(p.key) ? "field" : "unknown");
+  };
+  stage.config?.pairs.forEach((p) => settings(p, "unknown"));
+  return found;
+}
+
+const from = (folder: string | undefined, path: string) => (stage: Stage) => {
+  const file = stage.kind === "source" ? schemaFile(stage) : undefined;
+  return !!file && located(folder, file) === path;
+};
+
+/** The steps that name a field of the list in a file. */
+export function usedBy(text: string, folder: string | undefined, path: string, field: string): string[] {
+  const pipeline = read(text);
+  if (!pipeline) return [];
+  // No field can have this name, so nothing is mistaken for the new one.
+  const rename = { from: field, to: "" };
+  return reached(pipeline, from(folder, path), field).flatMap((r) => (places(text, r, rename).places.length ? [r.stage.name] : []));
+}
+
+/** Give fields of the list in a file another name wherever a pipeline uses
+ * them. Every other byte stays. */
+export function follow(text: string, folder: string | undefined, path: string, all: Rename[]): Renamed {
+  let now = text;
+  for (const rename of all) {
+    const pipeline = read(now);
+    if (!pipeline || !word(rename.to)) return { stuck: [] };
+    const found = reached(pipeline, from(folder, path), rename.from).map((r) => ({ name: r.stage.name, ...places(now, r, rename) }));
+    const stuck = found.filter((f) => f.unsure).map((f) => f.name);
+    if (stuck.length) return { stuck };
+    now = swap(now, found.flatMap((f) => f.places));
+  }
+  return { text: now };
+}
+
+/** Outputs that write a renamed field under its new name. */
+export function columns(text: string, folder: string | undefined, path: string, { from: field }: Rename): string[] {
+  const pipeline = read(text);
+  if (!pipeline) return [];
+  return reached(pipeline, from(folder, path), field).flatMap(({ stage }) => {
+    if (stage.kind !== "sink") return [];
+    const left = at(stage.config, "exclude");
+    if (left?.kind === "seq" && left.items.some((i) => i.value?.kind === "scalar" && i.value.value === field)) return [];
+    const mapping = at(stage.config, "mapping");
+    const items = mapping?.kind === "seq" ? mapping.items.map((i) => i.value) : [];
+    if (items.some((i) => i?.kind === "scalar" && i.value === field)) return [stage.name];
+    const placed = items.some((i) => i?.kind === "map" && i.pairs.some((p) => p.value?.kind === "scalar" && p.value.value === field));
+    return placed || string(stage.config, "include_unmapped") === "false" ? [] : [stage.name];
+  });
+}

@@ -263,11 +263,14 @@ fn destination(pool: &Pool, owner: blake3::Hash, origin: &str, user: u64, id: &s
 
 impl Checkout {
     pub(in crate::service) fn audit_target(&self) -> audit::Target {
+        self.audit_target_of(&self.document)
+    }
+
+    /// The target of an operation on another document of this checkout.
+    pub(in crate::service) fn audit_target_of(&self, document: &DocumentId) -> audit::Target {
         match &self.remote {
-            Some(r) => r
-                .account
-                .target(self.owner, &self.document, &r.repository.id),
-            None => audit::Target::new(self.owner, &self.document, None),
+            Some(r) => r.account.target(self.owner, document, &r.repository.id),
+            None => audit::Target::new(self.owner, document, None),
         }
     }
 }

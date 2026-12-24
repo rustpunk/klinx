@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Failed, post } from "./api";
-import type { Id } from "./api";
+import type { Along, Id } from "./api";
 import { explain, host as connect } from "./host";
 import type { Host, Opened } from "./host";
 import { Git } from "./Git";
@@ -210,6 +210,7 @@ function SignIn({ onDone }: { onDone: () => void }) {
   );
 }
 
+const BESIDE = new Error("a file that is saved along has changed");
 const UNKNOWN = new Error("the outcome of a save is not known");
 
 function Workspace() {
@@ -231,7 +232,7 @@ function Workspace() {
   const [lists, setLists] = useState<string[]>([]);
   const [place, setPlace] = useState("");
   /** The test files of a pipeline that was just saved. */
-  const [given, setGiven] = useState<{ path: string; inputs: Inputs }>();
+  const [given, setGiven] = useState<{ path: string; inputs?: Inputs; step?: string }>();
   const host = useMemo(() => connect(false), []);
   /** Open what the session is at, and give its path. */
   const open = useCallback(async () => {
@@ -280,8 +281,10 @@ function Workspace() {
     void post("select", { document: id, git_ref: opened.git_ref ?? undefined, path })
       .then(open)
       .catch((e) => setProblem(explain(e)));
-  const leave = (path: string) => {
-    if (!dirty || confirm("Open another file? Your unsaved draft will be lost.")) pick(path);
+  const leave = (path: string, step?: string) => {
+    if (dirty && !confirm("Open another file? Your unsaved draft will be lost.")) return;
+    setGiven({ path, step });
+    pick(path);
   };
   const shared: Shared = {
     files: files.filter(isSchema),
@@ -440,15 +443,15 @@ function Workspace() {
     save: {
         label: busy ? "Saving…" : "Save to the file",
         busy,
-        act: (text: string) => {
+        act: (text: string, _: Inputs, along: Along[] = []) => {
           setBusy(true);
           setSaving(undefined);
-          post<{ hash: string }>("save", {
-            document: id,
-            expected: { match: opened.document.hash },
-            text,
-            git_ref: opened.git_ref ?? undefined,
-          })
+          const git_ref = opened.git_ref ?? undefined;
+          const { hash } = opened.document;
+          (along.length
+            ? post<{ hash: string }>("schema-save", { document: id, expected: hash, text, git_ref, pipelines: along })
+            : post<{ hash: string }>("save", { document: id, expected: { match: hash }, text, git_ref })
+          )
             .then((reply) => {
               // A reply that was cut short says nothing about the file.
               if (!reply?.hash) throw new Error("unreadable reply");
@@ -461,7 +464,8 @@ function Workspace() {
               const now = await post<Opened>("open").catch(() => undefined);
               if (now?.document.hash && now.document.id.path === id.path) {
                 if (now.document.text === text) return { hash: now.document.hash };
-                if (now.document.hash !== opened.document.hash) throw new Failed(409, undefined);
+                if (now.document.hash !== hash) throw new Failed(409, undefined);
+                if (along.length && e instanceof Failed && e.status === 409) throw BESIDE;
                 throw e;
               }
               if (e instanceof Failed && e.status === 409) throw e;
@@ -473,7 +477,9 @@ function Workspace() {
             )
             .catch((e) =>
               setSaving(
-                e === UNKNOWN
+                e === BESIDE
+                  ? "One of the pipelines changed after it was checked here. Nothing was saved. They have been checked again, so look at the changes and save once more."
+                  : e === UNKNOWN
                   ? "The server did not answer, so the file may or may not have been saved. Your draft is still here. Save again when the connection is back."
                   : e instanceof Failed && e.status === 409
                   ? (
@@ -512,7 +518,7 @@ function Workspace() {
   return isSchema(id.path) ? (
     <SchemaBench key={visit} {...common} onOpen={leave} />
   ) : (
-    <Workbench key={visit} {...common} shared={shared} inputs={given?.path === id.path ? given.inputs : undefined} />
+    <Workbench key={visit} {...common} shared={shared} {...(given?.path === id.path ? { inputs: given.inputs, step: given.step } : {})} />
   );
 }
 

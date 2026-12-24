@@ -35,7 +35,9 @@ export type Host = {
   compile: (from: Opened, text: string, schemas: Schemas, signal: AbortSignal) => Promise<Compiled>;
   /** The text of a shared list of fields, or null if there is none here. */
   schema: (from: Opened, path: string) => Promise<string | null>;
-  check: (from: Opened, text: string, signal: AbortSignal) => Promise<SchemaCheck>;
+  /** What a draft of a list does to each pipeline that uses it, with drafts of
+   * some of those, and the new names of fields. */
+  check: (from: Opened, draft: { text: string; pipelines: { path: string; text: string }[]; renames: [string, string][] }, signal: AbortSignal) => Promise<SchemaCheck>;
   start: (
     id: Id,
     text: string,
@@ -75,7 +77,7 @@ export function host(demo: boolean): Host {
       const { documents } = await post<{ documents: Document[] }>("schemas", { document: from.document.id, git_ref: from.git_ref ?? undefined, paths: [path] });
       return documents[0]?.text ?? null;
     },
-    check: ({ document, git_ref }, text, signal) => post("schema-check", { document: document.id, git_ref: git_ref ?? undefined, path: document.id.path, text }, signal),
+    check: ({ document, git_ref }, draft, signal) => post("schema-check", { document: document.id, git_ref: git_ref ?? undefined, path: document.id.path, ...draft }, signal),
     start: (document, text, inputs, schemas, signal) =>
       post(`${at}trial/start`, { document, text, inputs, schemas }, signal),
     versions: (document) => post<{ details: Version[] }>("git/history", { document }).then((r) => r.details),

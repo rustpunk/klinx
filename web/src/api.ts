@@ -165,7 +165,14 @@ export type SchemaUse = {
   now: string | null;
   /** It needs other files too, so neither was found out. */
   unchecked: boolean;
+  /** As saved. */
+  text: string;
+  hash: string;
+  /** The draft of it does the same, apart from the new names of fields. */
+  kept: boolean | null;
 };
+/** A pipeline that is to be saved along with the list. */
+export type Along = { path: string; expected: string; text: string };
 export type SchemaCheck = { problem: string | null; uses: SchemaUse[]; partial: boolean };
 
 export type Diagnostic = {
