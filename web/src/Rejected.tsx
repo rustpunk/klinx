@@ -10,7 +10,7 @@ import { Entry, Line, Pager, Pick } from "./parts";
 import type { Pipeline, Stage } from "./pipeline";
 import { useAnswer } from "./useRuns";
 import { again, count, does, doubt, fails, isDigits, isQuiet, list, namesFile, rejection, sayRoute, show } from "./words";
-import { at, string } from "./yaml";
+import { at, stated, string } from "./yaml";
 
 type Props = {
   host: Host;
@@ -65,7 +65,7 @@ function ErrorList({ host, opened, pipeline, trial, gone, onFilter, wide, stale 
   const page = Math.floor(from / size);
   const answer = useAnswer<Errors>(host, opened, trial, { errors: { kind, offset: page * size, limit: size } }, [], gone);
   const data = answer.value;
-  const stops = string(pipeline.root, "error_handling", "strategy") !== "continue";
+  const stops = strategy(pipeline) === "fail_fast";
   if (!trial) return <Heading title="Errors">Errors appear here after a test run.</Heading>;
   if (!data) return <Heading title="Errors">{answer.current ? "The errors could not be loaded." : "Loading…"}</Heading>;
   const choose = (id: number) => {
@@ -191,18 +191,19 @@ function Heading({ title, children }: { title: string; children: React.ReactNode
 const sayKind = (k: { reason: string; field: string; own: boolean }, converted: boolean) =>
   k.own || k.reason === "correlated" || k.reason === "document_rejected" ? rejection(k.reason, k.field, converted) : "was used by a record that failed";
 
+const strategy = (pipeline: Pipeline) => stated(pipeline.root, "fail_fast", "error_handling", "strategy");
+
 /** What the pipeline does with a record that fails. */
 function Handling({ pipeline, text, editable, onEdit }: Props) {
-  const settings = at(pipeline.root, "error_handling");
-  const strategy = string(settings, "strategy") ?? "fail_fast";
-  const path = string(settings, "dlq", "path") ?? "";
+  const now = strategy(pipeline);
+  const path = stated(pipeline.root, "", "error_handling", "dlq", "path");
   if (!editable) return null;
   return (
     <div className="handling">
       <Line label="When a record fails">
         <Pick
           label="When a record fails"
-          value={strategy}
+          value={now}
           options={[
             ["continue", "Leave it out and carry on"],
             ["fail_fast", "Stop the run"],
@@ -210,16 +211,20 @@ function Handling({ pipeline, text, editable, onEdit }: Props) {
           onChange={(v) => onEdit(onError(text, pipeline.root, "strategy", v))}
         />
       </Line>
-      {strategy === "continue" && (
+      {now === "continue" && (
         <Line label="List it in">
-          <Entry
-            label="File that lists errors"
-            code
-            value={path}
-            placeholder="./output/errors.csv"
-            check={(v) => (namesFile(v) ? undefined : "Name a file, not only a folder.")}
-            onApply={(v) => onEdit(onError(text, pipeline.root, "path", v.trim()))}
-          />
+          {path === undefined ? (
+            <span className="hint">Set in the YAML</span>
+          ) : (
+            <Entry
+              label="File that lists errors"
+              code
+              value={path}
+              placeholder="./output/errors.csv"
+              check={(v) => (namesFile(v) ? undefined : "Name a file, not only a folder.")}
+              onApply={(v) => onEdit(onError(text, pipeline.root, "path", v.trim()))}
+            />
+          )}
         </Line>
       )}
     </div>
@@ -237,7 +242,7 @@ function Rules({ pipeline, totals, onFilter, onStage, dim }: Props & { totals: T
     if (stage.kind === "route") splits.push({ stage, counted: c });
     for (const outcome of c.outcomes)
       if (outcome.total && (outcome.kind === "left_out" || (stage.kind === "cull" && outcome.kind === "to"))) held.push({ stage, outcome });
-    const rule = c.selects || (stage.kind === "combine" && string(stage.config, "on_miss") === "skip");
+    const rule = c.selects || (stage.kind === "combine" && ["skip", undefined].includes(stated(stage.node, "null_fields", "config", "on_miss")));
     // The engine groups what a filter keeps, without saying what it left out.
     const inside = stage.kind === "aggregate" && rule;
     if (inside || (rule && (!c.traced || !c.seen || totals.failure))) unknown.push(stage.name);

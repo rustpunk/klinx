@@ -345,7 +345,9 @@ export function FieldsLens({ stage, counted, compiled, fieldsOf, onSelect }: { s
   const view = compiled?.outcome.view;
   const at = view?.stages.findIndex((s) => s.id === stage.name) ?? -1;
   const made = new Map(statements(string(stage.config, "cxl") ?? "").flatMap((s) => (s.word === "emit" && s.name ? [[s.name, s.body] as const] : [])));
-  const names = counted?.fields.map((f) => f.name) ?? view?.stages[at]?.fields?.map((f) => f.name).filter((f) => !f.startsWith("$")) ?? [];
+  // Where nothing went on, the counts hold the fields of what came in.
+  const passed = counted?.outcomes.some((o) => !o.ends && o.total);
+  const names = (passed ? counted?.fields.map((f) => f.name) : undefined) ?? view?.stages[at]?.fields?.map((f) => f.name).filter((f) => !f.startsWith("$")) ?? [];
   const types = new Map(view?.stages[at]?.fields?.map((f) => [f.name, f.ty]) ?? []);
   const label = (i: number) => view!.stages[i].id;
   // A field is copied from one input, worked out from an expression, or handed on.

@@ -1088,6 +1088,74 @@ test("errors and records held back by rules are listed apart, with where they go
   }, visits);
 });
 
+test("records that all end at one step still show their values", async ({ page }) => {
+  await workspace(async (at) => {
+    await signIn(page, at);
+    await button(page, "Choose a file").first().click();
+    await page.locator("input[type=file]").first().setInputFiles({ name: "people.csv", mimeType: "text/csv", buffer: Buffer.from("name,age\nada,3\nbo,4\n") });
+    await button(page, "Steps").click();
+    await tested(page);
+    await row(page, "grown").locator(".stage-name").click();
+    const view = details(page);
+    await button(page, "Records").click();
+    const table = view.getByRole("region", { name: /^Records/ }).getByRole("table");
+    await expect(table.getByRole("row")).toHaveCount(3);
+    await expect(table).toContainText("ada");
+    await table.getByRole("row").nth(1).getByRole("button").click();
+    await expect(view.getByRole("heading")).toContainText("Record 1 at grown");
+    await expect(view.getByRole("table").getByRole("row").nth(1)).toHaveText("nameadaada");
+  }, `pipeline: { name: t }
+nodes:
+  - type: source
+    name: people
+    config: { name: people, type: csv, path: ./people.csv, options: { has_header: true }, schema: [{ name: name, type: string }, { name: age, type: int }] }
+  - type: transform
+    name: grown
+    input: people
+    config: { cxl: "filter age > 17" }
+  - type: sink
+    name: out
+    input: grown
+    config: { name: out, type: csv, path: ./out.csv }
+`);
+});
+
+test("a setting that the form cannot read is not shown as the usual one", async ({ page }) => {
+  await workspace(async (at) => {
+    await signIn(page, at);
+    await button(page, "Rejected").click();
+    await expect(details(page).getByLabel("When a record fails")).toHaveValue("");
+    await expect(details(page).getByLabel("When a record fails").locator("option:checked")).toHaveText("Set in the YAML");
+    await row(page, "totals").locator(".stage-name").click();
+    await button(page, "Form").click();
+    await expect(row(page, "totals")).toContainText("Groups records");
+    await expect(page.locator(".form")).toContainText("“One group for each” is written in a way that the form cannot change");
+    await row(page, "sure").locator(".stage-name").click();
+    await expect(row(page, "sure")).toContainText("Has settings that only the YAML shows");
+    await expect(page.locator(".form")).toContainText("The settings of this step are written in a way that the form cannot change");
+  }, `pipeline: { name: t }
+error_handling: &errors { strategy: continue }
+nodes:
+  - type: source
+    name: scans
+    config: { name: scans, type: csv, path: ./scans.csv, options: { has_header: true }, schema: [{ name: depot, type: string }] }
+  - type: transform
+    name: sure
+    input: scans
+    config: &sure { cxl: "emit depot = depot" }
+  - type: aggregate
+    name: totals
+    input: sure
+    config:
+      group_by: &by [depot]
+      cxl: emit n = count(*)
+  - type: sink
+    name: out
+    input: totals
+    config: { name: out, type: csv, path: ./out.csv }
+`);
+});
+
 test("rules inside a grouping or a look-up are not passed over", async ({ page }) => {
   const start = "pipeline: { name: t }\nerror_handling: { strategy: continue }\nnodes:\n";
   const read = (name: string) => `  - type: source\n    name: ${name}\n    config: { name: ${name}, type: csv, path: ./${name}.csv, options: { has_header: true }, schema: [{ name: depot, type: string }, { name: weight, type: int }] }\n`;

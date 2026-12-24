@@ -1145,6 +1145,16 @@ impl Capture {
         fields
     }
 
+    /// The fields to show for a stage. If it passed nothing on, those of the
+    /// records it left out or stopped, as they arrived.
+    fn shown(&self, level: &Level) -> Vec<String> {
+        if level.fields.is_empty() {
+            self.fields(&level.events)
+        } else {
+            level.fields.clone()
+        }
+    }
+
     fn cell(&self, event: &Event, field: &str) -> Option<&Cell> {
         let column = self.tables[event.table as usize]
             .columns
@@ -1432,8 +1442,8 @@ impl Capture {
                     .filter_map(|i| Some(&self.levels[self.find(&i.stage)?].fields))
                     .flatten()
                     .collect();
-                let fields: Vec<_> = level
-                    .fields
+                let fields: Vec<_> = self
+                    .shown(level)
                     .iter()
                     .map(|f| {
                         json!({"name": f, "new": level.stage.kind != Kind::Source && !before.contains(f)})
@@ -1591,15 +1601,14 @@ impl Capture {
                 (if turn { values.reverse() } else { values }).then(a.cmp(b))
             });
         }
+        let fields = self.shown(level);
         let page: Vec<_> = rows
             .iter()
             .skip(offset)
             .take(limit.min(PAGE))
-            .map(|id| self.wire(level, *id, &level.fields))
+            .map(|id| self.wire(level, *id, &fields))
             .collect();
-        Some(
-            json!({"total": rows.len(), "of": level.events.len(), "fields": level.fields, "rows": page}),
-        )
+        Some(json!({"total": rows.len(), "of": level.events.len(), "fields": fields, "rows": page}))
     }
 
     /// Approximate memory held, for the limit over all test runs.
@@ -1624,13 +1633,12 @@ impl Capture {
     /// one value, or almost as many values as records, explain nothing.
     fn telling(&self, level: &Level, rows: &[u32]) -> Option<String> {
         let sample = &rows[..rows.len().min(2000)];
-        level
-            .fields
-            .iter()
+        self.shown(level)
+            .into_iter()
             .filter_map(|field| {
                 let mut values = HashSet::new();
                 for id in sample {
-                    let cell = self.cell(&level.events[*id as usize], field);
+                    let cell = self.cell(&level.events[*id as usize], &field);
                     values.insert(cell.map_or("", Cell::text));
                     if values.len() > 50 {
                         return None;
@@ -1639,7 +1647,7 @@ impl Capture {
                 (values.len() > 1 && values.len() < sample.len()).then_some((values.len(), field))
             })
             .min_by_key(|(count, _)| *count)
-            .map(|(_, field)| field.clone())
+            .map(|(_, field)| field)
     }
 
     pub(super) fn groups(
@@ -1662,7 +1670,7 @@ impl Capture {
             },
         };
         let field = field.as_str();
-        if !level.fields.iter().any(|f| f == field) {
+        if !self.shown(level).iter().any(|f| f == field) {
             return None;
         }
         let mut counts: HashMap<&str, (u64, Value)> = HashMap::new();
@@ -1691,9 +1699,10 @@ impl Capture {
         let at = self.find(stage)?;
         let level = &self.levels[at];
         let event = level.events.get(id as usize)?;
+        let fields = self.shown(level);
         let mut value = json!({
-            "fields": level.fields,
-            "after": self.wire(level, id, &level.fields),
+            "fields": fields,
+            "after": self.wire(level, id, &fields),
         });
         if event.parent != UNKNOWN {
             let from = &self.levels[event.parent.stage as usize];

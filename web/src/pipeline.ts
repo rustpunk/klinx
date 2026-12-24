@@ -21,6 +21,8 @@ export type Stage = {
   index: number;
   node: Mapping;
   config?: Mapping;
+  /** It has settings, but in a form that cannot be read. */
+  locked: boolean;
   inputs: Input[];
   /** It reads something this module cannot name, such as an alias. */
   hidden: boolean;
@@ -109,6 +111,7 @@ export function read(text: string): Pipeline | undefined {
       index,
       node,
       config: map,
+      locked: !!config && !map,
       inputs: inputs(node),
       hidden: READS.some((key) => {
         const value = pair(node, key)?.value;
@@ -248,7 +251,7 @@ export function statements(cxl: string): Statement[] {
 /** Whether a stage has an expression that `statements` cannot take apart. */
 export function unread(stage: Stage) {
   const cxl = string(stage.config, "cxl");
-  return !!at(stage.config, "cxl") && (cxl === undefined || crowded(cxl));
+  return stage.locked || (!!at(stage.config, "cxl") && (cxl === undefined || crowded(cxl)));
 }
 
 export function setStatement(cxl: string, s: Statement, next: string | null) {

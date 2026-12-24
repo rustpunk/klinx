@@ -95,4 +95,4 @@ The demo has the same routes under `demo/`. Conditions sent with a question narr
 - A comparison reports a stage as `uncounted` if either run could not count all of its records (`seen: false`).
 - A reply marks a stage `followed: false` when the conditions sent cannot be answered there, for example past a look-up for conditions on the looked-up records.
 - Anyone who can edit a pipeline can test it. The `open` reply has `tests: true` where that is allowed. A pipeline opened from a linked repository runs only on files the person testing chooses. It cannot use data files assigned on the server, and asking for one is refused. The sample repository of the public demo is the one exception, because its data is part of the demo.
-- Grouping by time and grouping under a retraction key keep complete totals, but the records behind each group are not known. Records too late for their time window are listed as errors under either strategy.
+- Grouping by time keeps complete totals, but the records behind each group are not known, nor which records fall in no window at all. Records too late for their time window are listed as errors under either strategy.

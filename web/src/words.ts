@@ -59,6 +59,7 @@ export function sayCondition(c: Condition) {
 const file = (path?: string) => path?.split("/").filter(Boolean).at(-1);
 
 export function does(stage: Stage): string {
+  if (stage.locked) return "Has settings that only the YAML shows";
   const cxl = statements(string(stage.config, "cxl") ?? "");
   switch (stage.kind) {
     case "source":
@@ -72,6 +73,7 @@ export function does(stage: Stage): string {
     case "aggregate": {
       const by = strings(stage.config, "group_by");
       const groups = at(stage.config, "time_window") ? [...by, "time"] : by;
+      if (at(stage.config, "group_by")?.kind === "other") return "Groups records";
       return groups.length ? `Groups by ${list(groups)}` : "Totals every record";
     }
     case "combine": {

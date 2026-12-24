@@ -9,7 +9,7 @@ import { Entry, Line, Pick } from "./parts";
 import { crowded, following, matches, rename, setStatement, statements } from "./pipeline";
 import type { Pipeline, Setting, Stage, Statement } from "./pipeline";
 import type { Data } from "./host";
-import { addValue, at, dropValue, insertItem, removeItem, scalar, setKey, setLiteral, setScalar, string, strings } from "./yaml";
+import { addValue, at, dropValue, insertItem, removeItem, scalar, setKey, setLiteral, setScalar, stated, string, strings } from "./yaml";
 import type { Scalar, Sequence, Yaml } from "./yaml";
 import { count, driver, list, namesFile } from "./words";
 
@@ -62,6 +62,17 @@ function useCxl({ text, stage, onEdit }: FormProps) {
   };
 }
 
+function Beyond({ what, onYaml }: { what: string; onYaml: () => void }) {
+  return (
+    <p className="hint">
+      {what} written in a way that the form cannot change.{" "}
+      <button className="link" onClick={onYaml}>
+        Edit it in the YAML
+      </button>
+    </p>
+  );
+}
+
 /** A field given the value it already has, with or without its input's name. */
 const copies = (s: Statement) => !!s.name && new RegExp(`^(\\w+\\.)?${s.name.replace(/\W/g, "\\$&")}$`).test(s.body);
 
@@ -78,15 +89,7 @@ function Fields_({ props, group = false }: { props: FormProps; group?: boolean }
   const taken = all.flatMap((s) => s.name ?? []);
   const problem = name ? nameCheck(taken)(name) : undefined;
   const source = group ? (how === "count" ? "count(*)" : of ? `${how}(${of})` : "") : body.trim();
-  if (!block)
-    return at(props.stage.config, "cxl") ? (
-      <p className="hint">
-        The expression of this step is written in a way that the form cannot change.{" "}
-        <button className="link" onClick={props.onYaml}>
-          Edit it in the YAML
-        </button>
-      </p>
-    ) : null;
+  if (!block) return at(props.stage.config, "cxl") ? <Beyond what="The expression of this step is" onYaml={props.onYaml} /> : null;
   return (
     <div className="stack">
       <h3>{group ? "Fields of each group" : "Fields it sets"}</h3>
@@ -196,9 +199,10 @@ function Option({
   usual: string;
 }) {
   const { stage, text, onEdit } = props;
+  if (stage.locked) return null;
   return (
     <Line label={label}>
-      <Pick label={label} value={string(stage.config, name) ?? usual} options={options} onChange={(v) => onEdit(option(text, stage, name, v))} />
+      <Pick label={label} value={stated(stage.config, usual, name)} options={options} onChange={(v) => onEdit(option(text, stage, name, v))} />
     </Line>
   );
 }
@@ -206,7 +210,7 @@ function Option({
 function TextOption({ props, name, label }: { props: FormProps; name: string; label: string }) {
   const { stage, text, onEdit } = props;
   const value = string(stage.config, name);
-  if (value === undefined) return null;
+  if (value === undefined) return at(stage.config, name) ? <Beyond what={`“${label}” is`} onYaml={props.onYaml} /> : null;
   const check = (v: string) => {
     if (!v.trim()) return "This cannot be blank.";
     return name === "path" && !namesFile(v) ? "Name a file, not only a folder." : undefined;
@@ -222,7 +226,7 @@ function TextOption({ props, name, label }: { props: FormProps; name: string; la
 function FieldList({ props, name, label, fields }: { props: FormProps; name: string; label: string; fields: Field[] }) {
   const { stage, text, onEdit } = props;
   const node = at(stage.config, name);
-  if (node?.kind !== "seq") return null;
+  if (node?.kind !== "seq") return node ? <Beyond what={`“${label}” is`} onYaml={props.onYaml} /> : null;
   const chosen = strings(node);
   const free = fields.map((f) => f.name).filter((f) => !chosen.includes(f));
   return (
@@ -352,7 +356,7 @@ function LookUp(props: FormProps) {
   const where = at(stage.config, "where");
   const rule = where?.kind === "scalar" ? matches(where.value) : undefined;
   const missing = counted?.outcomes.find((o) => o.kind === "unmatched" || o.reason === "no_match")?.total ?? 0;
-  const now = string(stage.config, "on_miss") ?? "null_fields";
+  const now = stated(stage.config, "null_fields", "on_miss");
   // A rule of the look-up's own can also leave out records without a match.
   const known = counted?.traced && !counted.outcomes.some((o) => o.kind === "passed" || (o.reason && o.reason !== "no_match"));
   // The engine looks several up one after the other, and this rule is for the last.
@@ -390,6 +394,7 @@ function LookUp(props: FormProps) {
       </div>
       <fieldset>
         <legend>If no match is found</legend>
+        {now === undefined && <Beyond what="This is" onYaml={props.onYaml} />}
         {choices.map(([value, title, more, effect]) => (
           <label key={value} className="choice">
             <input type="radio" name={`miss-${stage.name}`} checked={now === value} onChange={() => onEdit(option(text, stage, "on_miss", value))} />
@@ -531,6 +536,7 @@ export function StageForm(props: FormProps) {
   const hasMore = stage.config?.pairs.some((p) => !OWN[stage.kind]?.includes(p.key));
   return (
     <div className="form">
+      {stage.locked && <Beyond what="The settings of this step are" onYaml={props.onYaml} />}
       {stage.kind === "source" && <Source {...props} />}
       {filter && (
         <div className="stack">
@@ -559,7 +565,7 @@ export function StageForm(props: FormProps) {
           ]}
         />
       )}
-      {stage.kind === "combine" && <LookUp {...props} />}
+      {stage.kind === "combine" && !stage.locked && <LookUp {...props} />}
       {stage.kind === "sink" && (
         <>
           <TextOption props={props} name="path" label="Real runs write" />

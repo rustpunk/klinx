@@ -2379,6 +2379,71 @@ fn what_an_init_step_sets_is_followed_to_every_reader() {
     );
 }
 
+/// Windows can leave gaps between them, and one record can be in several.
+#[test]
+fn a_grouping_by_time_does_not_claim_its_records() {
+    let grouping = |by: &str, window: &str| {
+        let rides = source("rides", &[("k", "string"), ("at", "date_time")]).replace(
+            "      options:",
+            "      watermark: { column: at }\n      options:",
+        );
+        let by_time = format!(
+            "  - type: aggregate\n    name: hours\n    input: rides\n    config:\n      group_by: [{by}]\n      time_window: {{ {window} }}\n      cxl: |\n        emit n = count(*)\n"
+        );
+        pipeline(&[rides, by_time, sink("out", "hours")].concat())
+    };
+    let data = "k,at\na,2026-01-01T00:05:00\na,2026-01-01T00:06:00\na,2026-01-01T00:50:00\n";
+    for (by, window, count) in [
+        ("", "hopping: { size: 10m, slide: 1h }", "2"),
+        ("k", "hopping: { size: 10m, slide: 1h }", "2"),
+        ("k", "tumbling: { size: 1h }", "3"),
+    ] {
+        let capture = run(&grouping(by, window), &[("rides", data)]);
+        let all = capture.summary(&[]).unwrap();
+        is(&all, "hours", &[("groups", 1)]);
+        assert_eq!(all["stages"][1]["traced"], false, "{window}");
+        let record = capture.record("hours", 0).unwrap();
+        assert_eq!(record["members"], Value::Null, "{window}");
+        assert!(record["after"]["cells"].to_string().contains(count));
+    }
+}
+
+/// A step that passes nothing on still shows what came in.
+#[test]
+fn records_that_all_end_at_a_step_keep_their_fields() {
+    let people = source("people", &[("name", "string"), ("age", "int")]);
+    for (nodes, outcome) in [
+        (step("grown", "people", "filter age > 17"), "left_out"),
+        (step("grown", "people", "emit x = 1 / age"), "stopped:"),
+    ] {
+        let text = pipeline(&[people.clone(), nodes, sink("out", "grown")].concat());
+        let capture = run(&text, &[("people", "name,age\nada,0\nbo,0\n")]);
+        let all = capture.summary(&[]).unwrap();
+        let ended = counts(&all, "grown");
+        assert!(
+            ended.iter().any(|(k, n)| k.starts_with(outcome) && *n == 2),
+            "{ended:?}"
+        );
+        let fields: Vec<_> = (all["stages"][1]["fields"].as_array().unwrap().iter())
+            .map(|f| (f["name"].clone(), f["new"].clone()))
+            .collect();
+        assert_eq!(
+            fields,
+            [(json!("name"), json!(false)), (json!("age"), json!(false))]
+        );
+        let rows = capture.rows("grown", &[], None, 0, 9).unwrap();
+        assert_eq!(rows["fields"], json!(["name", "age"]));
+        assert_eq!(rows["rows"][0]["cells"][0], "ada");
+        let record = capture.record("grown", 0).unwrap();
+        assert_eq!(record["after"]["cells"], record["before"]["cells"]);
+        assert!(capture.groups("grown", Some("name"), &[]).is_some());
+        assert_eq!(
+            capture.compare(&run(&text, &[("people", "name,age\nada,0\nbo,0\n")])),
+            json!([])
+        );
+    }
+}
+
 /// The planner takes no output on an init step. The others keep theirs, with
 /// everything they can write.
 #[test]

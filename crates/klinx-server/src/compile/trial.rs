@@ -143,8 +143,8 @@ pub(crate) struct Stage {
     pub outputs: Vec<Output>,
     pub group_by: Vec<String>,
     pub leaves: Leaves,
-    /// A grouping that filters its records first. The engine does not say
-    /// which ones, so the members of a group are not known.
+    /// A grouping that can leave records out. The engine does not say which
+    /// ones, so the members of a group are not known.
     #[serde(default)]
     pub selects: bool,
     /// Records of a lookup that found a match, when unmatched ones continue.
@@ -1021,7 +1021,9 @@ fn stage(node: &PipelineNode) -> Stage {
             if config.time_window.is_none() {
                 result.group_by = config.group_by.clone();
             }
-            result.selects = rule(&config.cxl.source).is_some();
+            // Windows that follow each other with gaps leave out what falls
+            // between them.
+            result.selects = config.time_window.is_some() || rule(&config.cxl.source).is_some();
             // Groups are kept in a hash table. Without any there is one total.
             result.shuffles = !config.group_by.is_empty() || config.time_window.is_some();
             // Whether a record is too late for its window depends on the others.

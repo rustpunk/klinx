@@ -178,6 +178,17 @@ export function string(node: Yaml | null | undefined, ...path: Path) {
   return found?.kind === "scalar" ? found.value : undefined;
 }
 
+/** The plain value of a setting, or `usual` if it is not set. Undefined if it
+ * is there in a form this cannot read, such as with an anchor. */
+export function stated(node: Yaml | null | undefined, usual: string, ...path: string[]) {
+  let here = node ?? undefined;
+  for (const key of path) {
+    if (here && here.kind !== "map") return;
+    here = pair(here, key)?.value ?? undefined;
+  }
+  return !here ? usual : here.kind === "scalar" ? here.value : undefined;
+}
+
 export function strings(node: Yaml | null | undefined, ...path: Path) {
   const found = at(node, ...path);
   if (found?.kind !== "seq") return [];

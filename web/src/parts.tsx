@@ -114,7 +114,8 @@ export function Pick({
   code = false,
 }: {
   label: string;
-  value: string;
+  /** Undefined if the file sets it in a way that cannot be read. */
+  value: string | undefined;
   options: readonly (string | readonly [string, string])[];
   onChange: (value: string) => void;
   code?: boolean;
@@ -125,11 +126,11 @@ export function Pick({
   return (
     <select
       aria-label={label}
-      value={value}
+      value={value ?? ""}
       onChange={(e) => onChange(e.target.value)}
       className={code ? "code" : undefined}
     >
-      {!known && <option value={value}>{value || "Choose"}</option>}
+      {!known && <option value={value ?? ""}>{value === undefined ? "Set in the YAML" : value || "Choose"}</option>}
       {all.map(([v, text]) => (
         <option key={v} value={v}>
           {text}
