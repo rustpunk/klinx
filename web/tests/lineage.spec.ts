@@ -1,0 +1,122 @@
+import { expect, test } from "@playwright/test";
+import { readdirSync, readFileSync } from "node:fs";
+import { CARD, arrange } from "../src/layout";
+import { decided, how, trace } from "../src/lineage";
+import type { View } from "../src/lineage";
+import { read } from "../src/pipeline";
+import type { Pipeline } from "../src/pipeline";
+
+const folder = new URL("../../examples/pipelines/", import.meta.url);
+const examples = readdirSync(folder)
+  .filter((f) => f.endsWith(".yaml"))
+  .map((f) => [f, read(readFileSync(new URL(f, folder), "utf8"))] as const);
+
+const text = `pipeline: { name: t }
+nodes:
+  - type: source
+    name: scans
+    config: { name: scans, type: csv, path: ./scans.csv, schema: [] }
+  - type: transform
+    name: tidy
+    input: scans
+    config:
+      cxl: |
+        filter zone != ""
+        emit load = raw * 2
+        emit size = load
+        emit note = "x"
+  - type: aggregate
+    name: totals
+    input: tidy
+    config:
+      group_by: [zone]
+      cxl: |
+        emit all = sum(load)
+`;
+const stages = read(text).stages;
+const names = ["scans", "tidy", "totals"];
+const edge = (from: string, to: string, kind: string) => {
+  const [a, b] = [from.split("."), to.split(".")];
+  return { from_node: names.indexOf(a[0]), from_field: a[1], to_node: names.indexOf(b[0]), to_field: b[1], kind };
+};
+const fields = (all: string) => all.split(" ").map((name) => ({ name, ty: "string" }));
+const view = {
+  stages: [
+    { id: "scans", fields: fields("raw zone") },
+    { id: "tidy", fields: fields("raw zone load size note") },
+    { id: "totals", fields: fields("zone all") },
+  ],
+  field_edges: [
+    edge("scans.raw", "tidy.raw", "passthrough"),
+    edge("scans.zone", "tidy.zone", "passthrough"),
+    edge("scans.raw", "tidy.load", "derive"),
+    edge("scans.raw", "tidy.size", "derive"),
+    ...["raw", "zone", "load", "size", "note"].map((f) => edge("scans.zone", `tidy.${f}`, "filter")),
+    edge("tidy.zone", "totals.zone", "group_by"),
+    edge("tidy.zone", "totals.all", "group_by"),
+    edge("tidy.load", "totals.all", "derive"),
+  ],
+} as unknown as View;
+
+test("a field is followed back to its files and on to its last use", () => {
+  const path = trace(view, { stage: "tidy", field: "load" })!;
+  expect(Object.fromEntries(path.fields)).toEqual({ scans: ["raw"], tidy: ["load"], totals: ["all"] });
+  expect(how(path, stages[0], "raw")).toBe("read from the file");
+  expect(how(path, stages[1], "load")).toBe("raw * 2");
+  expect(how(path, stages[2], "all")).toBe("sum(load)");
+  // What decided about it on the way here is told. What other fields decide
+  // later on is not about this one.
+  expect(Object.fromEntries(path.deciders)).toEqual({ scans: ["zone"] });
+  expect(decided(path, stages[1])).toEqual(["zone decides which records stay"]);
+  expect(decided(path, stages[2])).toEqual([]);
+});
+
+test("a field that only decides something does not become part of other values", () => {
+  const path = trace(view, { stage: "scans", field: "zone" })!;
+  expect(Object.fromEntries(path.fields)).toEqual({ scans: ["zone"], tidy: ["zone"], totals: ["zone"] });
+  expect(how(path, stages[2], "zone")).toBe("one group for each value");
+  expect(path.decisions).toEqual([
+    { from: "scans", field: "zone", to: "tidy", kind: "filter" },
+    { from: "tidy", field: "zone", to: "totals", kind: "group_by" },
+  ]);
+  expect(path.deciders.size).toBe(0);
+});
+
+test("a field that comes from nowhere and one that does not exist", () => {
+  expect(Object.fromEntries(trace(view, { stage: "tidy", field: "note" })!.fields)).toEqual({ tidy: ["note"] });
+  expect(trace(view, { stage: "tidy", field: "gone" })).toBeUndefined();
+  expect(trace(view, { stage: "gone", field: "raw" })).toBeUndefined();
+  expect(trace(undefined, { stage: "tidy", field: "raw" })).toBeUndefined();
+});
+
+/** Records run down, and no card or passing line covers another card. */
+function sound(pipeline: Pipeline, heights: Map<string, number>) {
+  const { boxes, wires, width, height } = arrange(pipeline, heights);
+  expect(boxes.size).toBe(pipeline.stages.length);
+  const all = [...boxes.values()];
+  for (const [i, a] of all.entries()) {
+    expect(a.x).toBeGreaterThanOrEqual(0);
+    expect(a.x + CARD).toBeLessThanOrEqual(width);
+    expect(a.y + a.height).toBeLessThanOrEqual(height);
+    for (const b of all.slice(i + 1)) expect(a.x + CARD <= b.x || b.x + CARD <= a.x || a.bottom <= b.y || b.bottom <= a.y).toBe(true);
+  }
+  for (const w of wires) {
+    expect(boxes.get(w.from)!.bottom).toBeLessThan(boxes.get(w.to)!.top);
+    for (const p of w.by) for (const b of all) expect(p.x > b.x && p.x < b.x + CARD && p.y >= b.y && p.y <= b.y + b.height).toBe(false);
+  }
+}
+
+test("cards of the graph never overlap and lines go around them", () => {
+  for (const [, pipeline] of examples) sound(pipeline, new Map(pipeline.stages.map((s, i) => [s.name, 56 + (i % 4) * 90])));
+  // Shapes no example has: many readers, long ways past other steps, loose ends.
+  let seed = 7;
+  const random = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+  for (let round = 0; round < 150; round++) {
+    const stages = Array.from({ length: 1 + random(25) }, (_, i) => ({
+      name: `s${i}`,
+      inputs: Array.from({ length: i ? random(4) : 0 }, () => ({ stage: `s${random(i)}` })),
+    }));
+    sound({ stages } as unknown as Pipeline, new Map(stages.map((s) => [s.name, 56 + random(400)])));
+  }
+  expect(arrange({ stages: [] } as unknown as Pipeline, new Map()).boxes.size).toBe(0);
+});

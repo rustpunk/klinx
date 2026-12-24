@@ -222,7 +222,13 @@ for (const scheme of ["light", "dark"] as const)
       await check("records");
       await lens.getByRole("button", { name: "Fields" }).click();
       await check("fields");
+      await details(page).getByRole("button", { name: "line_total", exact: true }).click();
+      await check("the way of a field");
       await part("Pipeline");
+      await check("steps on the way");
+      await button(page, "Graph").click();
+      await page.getByLabel("Fields on every step").check();
+      await check("graph");
       await button(page, "Form").click();
       await page.getByRole("radio", { name: /Leave the record out/ }).check();
       await tested(page);
@@ -1549,4 +1555,72 @@ test("a look-up is not added where it would lose a field that it cannot name", a
     await expect(panel.getByLabel("Field from orders").locator("option")).toHaveText(["k"]);
     await expect(button(page, "Add step")).toBeEnabled();
   }, `pipeline: { name: t }\nnodes:\n${source("orders", "{ name: unit price, type: int }")}${source("names", "{ name: label, type: string }")}  - type: sink\n    name: out\n    input: orders\n    config: { name: out, type: csv, path: ./out.csv }\n  - type: sink\n    name: rest\n    input: names\n    config: { name: rest, type: csv, path: ./rest.csv }\n`);
+});
+
+const card = (page: Page, stage: string) => page.locator(".card", { has: page.locator(".card-head strong", { hasText: new RegExp(`^${stage}$`) }) });
+const field = (page: Page, stage: string, name: string) => card(page, stage).locator(".field", { has: page.locator("span", { hasText: new RegExp(`^${name}$`) }) });
+
+test("a field picked on the graph is followed through every view until it is let go", async ({ page, demo }) => {
+  const problems = await open(page, demo);
+  await button(page, "Graph").click();
+  await expect(card(page, "orders")).toContainText("5 out");
+  await card(page, "normalize_fields").locator(".card-head").click();
+  await field(page, "normalize_fields", "line_total").click();
+  const following = page.locator(".following");
+  await expect(following).toHaveText(/Following line_total of normalize_fields through 6 steps/);
+  await expect(field(page, "orders", "quantity")).toContainText("read from the file");
+  await expect(field(page, "product_lookup", "shipping_cost")).toContainText("line_total * 0.1");
+  await expect(field(page, "priority_report", "is_high_value")).toBeVisible();
+  // Steps the field does not pass are set back, and list nothing.
+  await expect(card(page, "products")).not.toHaveClass(/on-path/);
+  await expect(card(page, "products").locator(".field")).toHaveCount(0);
+  await expect(page.locator(".cable").first()).toHaveAttribute("d", /^M/);
+
+  await button(page, "Steps").click();
+  await expect(row(page, "orders").locator(".passing")).toContainText("quantity read from the file");
+  await expect(row(page, "fulfilled_orders").locator(".passing")).toContainText("line_total unchanged");
+  await expect(row(page, "products").locator(".passing")).toHaveCount(0);
+  await button(page, "Fields").click();
+  const way = details(page).locator(".way > li");
+  await expect(way).toHaveCount(6);
+  await way.last().getByRole("button").click();
+  await expect(details(page)).toContainText("at priority_report");
+  await way.filter({ hasText: "quantity * unit_price" }).getByRole("button").click();
+  await expect(following).toContainText("line_total of normalize_fields");
+
+  // An edit keeps it, and shows the new way.
+  await typeInYaml(page, "emit line_total", " + unit_price");
+  await button(page, "Graph").click();
+  await expect(field(page, "normalize_fields", "line_total")).toContainText("quantity * unit_price + unit_price");
+  await page.keyboard.press("Escape");
+  await expect(following).toHaveCount(0);
+  await expect(page.locator(".cable")).toHaveCount(0);
+  await expect(row(page, "orders").locator(".passing")).toHaveCount(0);
+  expect(problems).toEqual([]);
+});
+
+test("the graph tells a field that decides from one that is passed on", async ({ page, demo }) => {
+  await open(page, demo, "layout_benchmark_order_lifecycle.yaml");
+  await button(page, "Graph").click();
+  await page.getByLabel("Fields on every step").check();
+  await field(page, "product_enriched", "category").click();
+  await expect(card(page, "product_enriched").locator(".note")).toHaveText("Records are matched by product_code");
+  await expect(field(page, "category_totals", "category")).toContainText("one group for each value");
+  await expect(page.locator(".cable.dashed").first()).toBeAttached();
+  // Again lets go.
+  await field(page, "product_enriched", "category").click();
+  await expect(page.locator(".following")).toHaveCount(0);
+});
+
+test("the graph works from the keyboard", async ({ page, demo }) => {
+  await open(page, demo);
+  await button(page, "Graph").click();
+  await card(page, "orders").locator(".card-head").focus();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  await expect(card(page, "normalize_fields").locator(".card-head")).toBeFocused();
+  await expect(card(page, "normalize_fields").locator(".card-head")).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".following")).toContainText("Following order_id");
 });

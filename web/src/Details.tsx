@@ -1,13 +1,15 @@
 import { useMemo, useState } from "react";
-import type { Clause, Compiled, Counted, Effect, Groups, Outcome, Record_, Row, Rows, Totals, Trial } from "./api";
+import type { Clause, Counted, Effect, Groups, Outcome, Record_, Row, Rows, Totals, Trial } from "./api";
 import { diff } from "./diff";
 import type { Host, Opened } from "./host";
 import { Pager, Pick } from "./parts";
-import { driver, rewritten, statements, unread } from "./pipeline";
-import type { Stage } from "./pipeline";
+import { expressions } from "./lineage";
+import type { Path, Pin, View } from "./lineage";
+import { driver, rewritten, unread } from "./pipeline";
+import type { Pipeline, Stage } from "./pipeline";
+import { Passing, passes } from "./Steps";
 import { useAnswer } from "./useRuns";
 import { count, doubt, fails, isDigits, isProblem, isQuiet, list, outcome, share, show, unit } from "./words";
-import { string } from "./yaml";
 
 export type Filter = { id: string; label: string; clause: Clause };
 
@@ -342,10 +344,51 @@ function Origin({ stage, field, name, onSelect }: { stage: string; field: string
   );
 }
 
-export function FieldsLens({ stage, counted, compiled, fieldsOf, onSelect }: { stage: Stage; counted?: Counted; compiled?: Compiled; fieldsOf: (stage: string) => { name: string }[]; onSelect: (stage: string) => void }) {
-  const view = compiled?.outcome.view;
+/** The whole way of the followed field, in the order of the steps. */
+function Way({ pipeline, pin, path, onSelect }: { pipeline: Pipeline; pin: Pin; path: Path; onSelect: (stage: string) => void }) {
+  return (
+    <section className="stack" aria-label="The way of the followed field">
+      <h2>The way of {pin.field}</h2>
+      <ol className="way">
+        {pipeline.stages.map((s) => {
+          if (!passes(path, s)) return;
+          return (
+            <li key={s.name}>
+              <button className="link code" onClick={() => onSelect(s.name)}>
+                {s.name}
+              </button>
+              <Passing path={path} stage={s} />
+            </li>
+          );
+        })}
+      </ol>
+    </section>
+  );
+}
+
+export function FieldsLens({
+  stage,
+  counted,
+  view,
+  fieldsOf,
+  onSelect,
+  pipeline,
+  pin,
+  path,
+  onPin,
+}: {
+  stage: Stage;
+  counted?: Counted;
+  view?: View;
+  fieldsOf: (stage: string) => { name: string }[];
+  onSelect: (stage: string) => void;
+  pipeline: Pipeline;
+  pin?: Pin;
+  path?: Path;
+  onPin: (pin: Pin) => void;
+}) {
   const at = view?.stages.findIndex((s) => s.id === stage.name) ?? -1;
-  const made = new Map(statements(string(stage.config, "cxl") ?? "").flatMap((s) => (s.word === "emit" && s.name ? [[s.name, s.body] as const] : [])));
+  const made = expressions(stage);
   // Where nothing went on, the counts hold the fields of what came in.
   const passed = counted?.outcomes.some((o) => !o.ends && o.total);
   const names = (passed ? counted?.fields.map((f) => f.name) : undefined) ?? view?.stages[at]?.fields?.map((f) => f.name).filter((f) => !f.startsWith("$")) ?? [];
@@ -354,7 +397,7 @@ export function FieldsLens({ stage, counted, compiled, fieldsOf, onSelect }: { s
   // A field is copied from one input, worked out from an expression, or handed on.
   const origin = (name: string): { stage: string; field: string } | { made: string } | undefined => {
     if (unread(stage)) return { made: "See the expression in the YAML" };
-    const body = made.get(name)?.trim();
+    const body = made.get(name);
     const copied = body && /^(?:([\w-]+)\.)?(\w+)$/.exec(body);
     if (body && !copied) return { made: body };
     const [, role, field = name] = copied || [];
@@ -375,11 +418,12 @@ export function FieldsLens({ stage, counted, compiled, fieldsOf, onSelect }: { s
   });
   return (
     <>
+      {pin && path && <Way pipeline={pipeline} pin={pin} path={path} onSelect={onSelect} />}
       <div className="stack tight">
         <h2>
           {count(names.length)} {names.length === 1 ? "field" : "fields"} at {stage.name}
         </h2>
-        <p className="hint">Where each field comes from, and what later steps make from it.</p>
+        <p className="hint">Where each field comes from, and what later steps make from it. Select a field to follow it through the whole pipeline.</p>
       </div>
       <div className="table" tabIndex={0} role="region" aria-label={`Fields at ${stage.name}`}>
         <table className="fields">
@@ -394,7 +438,9 @@ export function FieldsLens({ stage, counted, compiled, fieldsOf, onSelect }: { s
             {rows.map((r) => (
               <tr key={r.name}>
                 <th scope="row">
-                  {r.name}
+                  <button className="link" aria-pressed={pin?.stage === stage.name && pin.field === r.name} onClick={() => onPin({ stage: stage.name, field: r.name })}>
+                    {r.name}
+                  </button>
                   {types.get(r.name) && <small> {types.get(r.name)}</small>}
                 </th>
                 <td>

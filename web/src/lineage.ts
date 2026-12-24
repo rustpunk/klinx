@@ -1,0 +1,117 @@
+// The whole way of one field through a pipeline: what it was made from, what
+// is made from it, and which steps it only decides something at.
+import type { Compiled, FieldEdge } from "./api";
+import { statements } from "./pipeline";
+import type { Stage } from "./pipeline";
+import { list } from "./words";
+import { string } from "./yaml";
+
+export type Pin = { stage: string; field: string };
+export type View = NonNullable<Compiled["outcome"]["view"]>;
+/** `from.field` at one stage is used at another. */
+export type Link = { from: string; field: string; to: string; into: string; kind: string };
+export type Path = {
+  /** The value is copied or worked out along these. */
+  values: Link[];
+  /** The field decides something at a stage, without being part of a value. */
+  decisions: Omit<Link, "into">[];
+  /** Fields on the way of the value, by stage. */
+  fields: Map<string, string[]>;
+  /** Fields that only decide something for it later, by stage. */
+  deciders: Map<string, string[]>;
+};
+
+const DECIDES = new Set(["filter", "join_key", "conditional", "group_by"]);
+// A field that makes the groups is also written with them, under its own name.
+const decides = (e: FieldEdge) => DECIDES.has(e.kind) && !(e.kind === "group_by" && e.from_field === e.to_field);
+
+export function trace(view: View | undefined, pin: Pin): Path | undefined {
+  const start = view?.stages.findIndex((s) => s.id === pin.stage) ?? -1;
+  if (!view || !view.stages[start]?.fields?.some((f) => f.name === pin.field)) return;
+  const key = (stage: number, field: string) => `${stage} ${field}`;
+  const into = new Map<string, FieldEdge[]>();
+  const from = new Map<string, FieldEdge[]>();
+  const put = (all: Map<string, FieldEdge[]>, k: string, e: FieldEdge) => void (all.get(k)?.push(e) ?? all.set(k, [e]));
+  for (const e of view.field_edges) {
+    put(into, key(e.to_node, e.to_field), e);
+    put(from, key(e.from_node, e.from_field), e);
+  }
+
+  const taken = new Set<FieldEdge>();
+  // Only back from the field and only on from it. A field that is made beside
+  // it, or used with it later, is not on its way.
+  const walk = (edges: Map<string, FieldEdge[]>, end: (e: FieldEdge) => string) => {
+    const met = new Set([key(start, pin.field)]);
+    for (const at of met)
+      for (const e of edges.get(at) ?? [])
+        if (!decides(e)) {
+          taken.add(e);
+          met.add(end(e));
+        }
+    return met;
+  };
+  const before = walk(into, (e) => key(e.from_node, e.from_field));
+  const after = walk(from, (e) => key(e.to_node, e.to_field));
+
+  const name = (i: number) => view.stages[i].id;
+  const fields = new Map<string, string[]>();
+  const deciders = new Map<string, string[]>();
+  const add = (all: Map<string, string[]>, stage: string, field: string) => {
+    const here = all.get(stage) ?? all.set(stage, []).get(stage)!;
+    if (!here.includes(field)) here.push(field);
+  };
+  add(fields, pin.stage, pin.field);
+  for (const e of taken) {
+    add(fields, name(e.from_node), e.from_field);
+    add(fields, name(e.to_node), e.to_field);
+  }
+  // A decision is recorded for every field that leaves the stage. Name it once.
+  const decisions = new Map<string, Path["decisions"][number]>();
+  for (const e of view.field_edges)
+    if (decides(e) && (after.has(key(e.from_node, e.from_field)) || before.has(key(e.to_node, e.to_field)))) {
+      const link = { from: name(e.from_node), field: e.from_field, to: name(e.to_node), kind: e.kind };
+      decisions.set(JSON.stringify(link), link);
+      if (!fields.get(link.from)?.includes(link.field)) add(deciders, link.from, link.field);
+    }
+  return {
+    values: [...taken].map((e) => ({ from: name(e.from_node), field: e.from_field, to: name(e.to_node), into: e.to_field, kind: e.kind })),
+    decisions: [...decisions.values()],
+    fields,
+    deciders,
+  };
+}
+
+/** Each output field of a step and the expression that makes it. */
+export const expressions = (stage: Stage) =>
+  new Map(statements(string(stage.config, "cxl") ?? "").flatMap((s) => (s.word === "emit" && s.name ? [[s.name, s.body.trim()] as const] : [])));
+
+/** How a field on the way came to be at a stage. Empty when it is unchanged. */
+export function how(path: Path, stage: Stage, field: string): string {
+  const parts = path.values.filter((l) => l.to === stage.name && l.into === field);
+  if (stage.kind === "source") return "read from the file";
+  if (parts.some((l) => l.kind === "group_by")) return "one group for each value";
+  const made = parts.filter((l) => l.kind === "derive");
+  if (!made.length) return "";
+  const expression = expressions(stage).get(field);
+  if (expression && !/^([\w-]+\.)?\w+$/.test(expression)) return expression;
+  const names = [...new Set(made.map((l) => l.field))];
+  return names.length === 1 && expression ? `was ${names[0]}` : `made from ${list(names)}`;
+}
+
+/** What the fields of a path decide at a stage, in words. */
+export function decided(path: Path, stage: Stage): string[] {
+  const by = new Map<string, string[]>();
+  for (const d of path.decisions)
+    if (d.to === stage.name) {
+      const names = by.get(d.kind) ?? by.set(d.kind, []).get(d.kind)!;
+      if (!names.includes(d.field)) names.push(d.field);
+    }
+  return [...by].map(([kind, fields]) => {
+    const names = list(fields);
+    const one = fields.length === 1;
+    if (kind === "join_key") return `Records are matched by ${names}`;
+    if (kind === "filter") return `${names} ${one ? "decides" : "decide"} which records stay`;
+    if (kind === "group_by") return `Records are grouped by ${names}`;
+    return stage.kind === "route" ? `${names} ${one ? "decides" : "decide"} the branch` : `${names} ${one ? "decides" : "decide"} when a rule applies`;
+  });
+}

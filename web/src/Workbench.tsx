@@ -9,6 +9,9 @@ import type { Filter } from "./Details";
 import type { Edit } from "./edits";
 import { Rejected } from "./Rejected";
 import { StageForm } from "./StageForm";
+import { Graph } from "./Graph";
+import { trace } from "./lineage";
+import type { Pin } from "./lineage";
 import { explain } from "./host";
 import type { Data, Host, Opened } from "./host";
 import { Pick, Tabs } from "./parts";
@@ -23,7 +26,7 @@ import { YamlPane, units } from "./YamlPane";
 import type { Problem } from "./YamlPane";
 import { at, string } from "./yaml";
 
-type Depth = "steps" | "form" | "yaml";
+type Depth = "steps" | "graph" | "form" | "yaml";
 type Lens = "records" | "fields" | "rejected" | "changes";
 
 const FIND = [
@@ -164,6 +167,7 @@ export function Workbench({
   const [filters, setFilters] = useState<Filter[]>([]);
   const [find, setFind] = useState({ field: "", op: "is", value: "" });
   const [said, setSaid] = useState("");
+  const [pin, setPin] = useState<Pin>();
 
   // On a phone the page itself scrolls, so start each part at its top.
   const switcher = useRef<HTMLDivElement>(null);
@@ -270,6 +274,17 @@ export function Workbench({
     [compiled, pipeline, shown],
   );
 
+  // A draft that does not compile keeps the lines of the last one that did.
+  const current = compiled?.result.outcome.view;
+  const known = useRef(current);
+  if (current) known.current = current;
+  const view = current ?? known.current;
+  const path = useMemo(() => (pin ? trace(view, pin) : undefined), [view, pin]);
+  const follow = (next: Pin) => {
+    setPin(pin?.stage === next.stage && pin.field === next.field ? undefined : next);
+    setSelected(next.stage);
+  };
+
   const select = (name: string) => {
     setSelected(name);
     setJump((n) => n + 1);
@@ -298,6 +313,7 @@ export function Workbench({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !(e.target instanceof HTMLElement && e.target.closest("input, select, textarea, dialog, .cm-editor"))) setPin(undefined);
       if (!(e.metaKey || e.ctrlKey)) return;
       const typing = e.target instanceof HTMLElement && !!e.target.closest("input, textarea, .cm-editor");
       const key = e.key.toLowerCase();
@@ -504,6 +520,7 @@ export function Workbench({
                 }}
                 options={[
                   ["steps", "Steps"],
+                  ["graph", "Graph"],
                   ["form", "Form"],
                   ["yaml", "YAML"],
                 ]}
@@ -525,7 +542,39 @@ export function Workbench({
               )}
             </div>
           )}
-          {depth === "yaml" && !wide ? (
+          {pin && (
+            <div className="following" role="status">
+              <span className="wrap">
+                {path ? (
+                  <>
+                    Following <strong className="code">{pin.field}</strong> of <strong className="code">{pin.stage}</strong> through {count(path.fields.size)} {path.fields.size === 1 ? "step" : "steps"}
+                  </>
+                ) : (
+                  <>
+                    <strong className="code">{pin.field}</strong> of <strong className="code">{pin.stage}</strong> {view ? "is not in the pipeline any more" : "can be followed once the pipeline has no problems"}
+                  </>
+                )}
+              </span>
+              <button onClick={() => setPin(undefined)}>Stop following</button>
+            </div>
+          )}
+          {depth === "graph" && !wide && pipeline && stage ? (
+            <Graph
+              pipeline={pipeline}
+              counted={counted}
+              stale={stale && !!shown}
+              selected={stage.name}
+              marks={marks}
+              fieldsOf={fieldsOf}
+              pin={pin}
+              path={path}
+              onSelect={(s) => {
+                setSelected(s.name);
+                if (lens === "changes" || lens === "rejected") setLens("records");
+              }}
+              onPin={follow}
+            />
+          ) : depth === "yaml" && !wide ? (
             <YamlPane
               text={text}
               onChange={(t) => draft.put(t, true)}
@@ -550,6 +599,7 @@ export function Workbench({
               selected={stage.name}
               marks={marks}
               compact={wide}
+              path={path}
               onSelect={(s) => {
                 setSelected(s.name);
                 if (lens === "changes" || lens === "rejected") setLens("records");
@@ -675,7 +725,7 @@ export function Workbench({
                 onEdit={(next) => (broken ? setSaid(elsewhere) : edit(next))}
               />
             ) : lens === "fields" && stage ? (
-              <FieldsLens stage={stage} counted={here} compiled={compiled?.result} fieldsOf={fieldsOf} onSelect={select} />
+              <FieldsLens stage={stage} counted={here} view={view} fieldsOf={fieldsOf} onSelect={select} pipeline={pipeline!} pin={pin} path={path} onPin={follow} />
             ) : here && shown && stage ? (
               <Records
                 key={stage.name}

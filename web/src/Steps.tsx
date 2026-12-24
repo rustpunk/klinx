@@ -3,6 +3,8 @@ import type { KeyboardEvent, ReactNode } from "react";
 import type { Counted } from "./api";
 import { lanes } from "./lanes";
 import type { Rail } from "./lanes";
+import { decided, how } from "./lineage";
+import type { Path } from "./lineage";
 import type { Pipeline, Stage } from "./pipeline";
 import { became, count, does, doubt, isProblem, outcome } from "./words";
 
@@ -78,6 +80,25 @@ export function Outcomes({
   );
 }
 
+/** The field being followed is part of this stage. */
+export const passes = (path: Path, stage: Stage) => path.fields.has(stage.name) || decided(path, stage).length > 0;
+
+/** What the field being followed is, and does, at one stage. */
+export function Passing({ path, stage }: { path: Path; stage: Stage }) {
+  return (
+    <ul className="passing" aria-label={`The followed field at ${stage.name}`}>
+      {path.fields.get(stage.name)?.map((f) => (
+        <li key={f}>
+          <strong className="code">{f}</strong> <span>{how(path, stage, f) || "unchanged"}</span>
+        </li>
+      ))}
+      {decided(path, stage).map((n) => (
+        <li key={n}>{n}</li>
+      ))}
+    </ul>
+  );
+}
+
 export type Mark = { changed?: "changed" | "new"; problem?: string };
 
 export function Steps({
@@ -91,6 +112,7 @@ export function Steps({
   onSelect,
   onOutcome,
   compact,
+  path,
   children,
 }: {
   pipeline: Pipeline;
@@ -103,6 +125,8 @@ export function Steps({
   onSelect: (stage: Stage) => void;
   onOutcome: (stage: Stage, key: string, alone: boolean) => void;
   compact: boolean;
+  /** The way of the field being followed. */
+  path?: Path;
   /** The opened form of the selected stage. */
   children?: ReactNode;
 }) {
@@ -159,6 +183,7 @@ export function Steps({
                 </span>
               </div>
               {c && s.kind === "aggregate" && !!c.out && !filtered && !failed && !compact && <p className="hint">{became(c)}</p>}
+              {path && passes(path, s) && <Passing path={path} stage={s} />}
               {c && doubt(c) && !empty && !compact && <p className="hint">{doubt(c)}</p>}
               {mark?.problem && <p className="stage-problem">{mark.problem}</p>}
               {on && !compact && children}
