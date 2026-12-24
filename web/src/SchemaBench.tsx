@@ -210,7 +210,7 @@ export function SchemaBench({
         return steps.length ? [{ steps, reason: `${list(steps)} ${steps.length === 1 ? "uses" : "use"} ${name}, which ${why}` }] : [];
       });
       const stops = !use.unchecked && !use.was && (!!use.now || draft !== undefined);
-      const left = !following || !stops || !change || !check.current ? undefined : change.text === undefined ? `Klinx cannot tell every place where ${change.stuck.length ? list(change.stuck) : "it"} uses the name, so change this one yourself.` : draft !== undefined ? "With the new name it would not do the same, so change this one yourself." : undefined;
+      const left = !following || !stops || !change || !check.current ? undefined : change.text === undefined ? `Klinx cannot tell every place where ${change.stuck.length ? list(change.stuck) : "it"} uses the name, so change this one yourself.` : "With the new name it would not do the same, so change this one yourself.";
       const steps = change?.stuck?.length ? change.stuck : why.flatMap((w) => w.steps);
       return { use, stops, left, steps: stops || use.now ? [...new Set(steps)] : [], reasons: why.map((w) => w.reason) };
     });
@@ -374,6 +374,11 @@ export function SchemaBench({
               {check.result && !uses.length && <p className="hint">Open a pipeline and choose this list in the form of an input.</p>}
               {check.result?.partial && <p className="hint">Some files could not be read, so more pipelines may use it.</p>}
             </div>
+            {dirty && opened.channels && uses.length > 0 && (
+              <p className="hint">
+                This does not look at channels. One can change a step or an input in a way that no longer fits this list. After you save, open each pipeline and check it for its channels.
+              </p>
+            )}
             {uses.length > 0 && (
               <ul className="effects">
                 {[...effects]

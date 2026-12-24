@@ -6,7 +6,7 @@ import type { Host, Opened } from "./host";
 import type { Edit } from "./edits";
 import { read } from "./pipeline";
 import type { Stage } from "./pipeline";
-import { at, contentEnd, pair, parse, scalar, string } from "./yaml";
+import { at, contentEnd, pair, parse, repeated, scalar, string } from "./yaml";
 import type { Mapping, Sequence, Yaml } from "./yaml";
 
 /** The text of each file, by the name that a step uses for it. */
@@ -51,22 +51,27 @@ export const naming = (folder: string | undefined, path: string) =>
 
 const lineStart = (text: string, from: number) => text.lastIndexOf("\n", from - 1) + 1;
 
+/** Whether a part of a file repeats a value that is defined outside it. */
+const borrows = (part: string) => [...part.matchAll(/(?:^|[\s,[{:])\*([^\s,[\]{}]+)/g)].some(([, name]) => !part.includes(`&${name}`));
+
 /** The fields of a step as the text of a file. Comments among them stay. */
 export function takeOut(text: string, schema: Sequence) {
   const end = contentEnd(text, schema);
-  if (schema.flow) return `${text.slice(schema.from, end)}\n`;
+  if (schema.flow) return borrows(text.slice(schema.from, end)) ? undefined : `${text.slice(schema.from, end)}\n`;
   const start = lineStart(text, schema.from);
   const depth = schema.from - start;
   const lines = text.slice(start, end).split("\n");
   // A list that starts after its key on one line has no lines of its own.
   if (text.slice(start, schema.from).trim()) return;
+  if (borrows(text.slice(start, end))) return;
   return `${lines.map((l) => (l.slice(0, depth).trim() ? l.trimStart() : l.slice(depth))).join("\n")}\n`;
 }
 
-/** Name a file in place of the fields that a step lists itself. */
+/** Name a file in place of the fields that a step lists itself. Not where
+ * another part of the pipeline repeats something from them. */
 export function nameFile(text: string, config: Mapping, named: string): Edit {
   const schema = pair(config, "schema");
-  if (schema?.value?.kind !== "seq") return;
+  if (schema?.value?.kind !== "seq" || repeated(text, schema.value)) return;
   const colon = text.indexOf(":", schema.from);
   return `${text.slice(0, colon + 1)} ${scalar(named, true)}${text.slice(contentEnd(text, schema.value))}`;
 }

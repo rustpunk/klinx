@@ -122,6 +122,8 @@ test("a file that cannot be read says why", async ({ page, demo }) => {
     ["a.json", '{"a":1,\n"b":2}', "a.json holds one record and no list of records."],
     ["a.json", '{"a":1}\n{"a":\n', "a.json is not complete JSON. Check line 2."],
     ["a.json", "[1,2]", "a.json does not hold a list of records."],
+    ["a.json", '[{"id":1,"of":{"${HOME}":2}}]', "${HOME} has ${ in it, which Clinker takes for a value of the machine it runs on."],
+    ["a.json", '{"my.rows":[{"id":1},{"id":2}]}', "a.json keeps its records under my.rows. Clinker cannot find them there, because the name has a dot in it."],
     ["a.xml", "<a><b></a>", "a.xml is not complete XML."],
     ["a.xml", '<?xml version="1.0" encoding="windows-1252"?><a><b><c>1</c></b></a>', "Clinker reads XML in UTF-8 only."],
     ["a.json", Buffer.from('[{"a":"\xe9"}]', "latin1"), "Clinker reads JSON in UTF-8 only."],

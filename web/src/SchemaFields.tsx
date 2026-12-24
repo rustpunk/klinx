@@ -133,18 +133,21 @@ export function SourceFields({
   }
   if (schema?.kind !== "seq" || !config) return null;
   const own = takeOut(text, schema);
+  // Klinx cannot take them away while something else repeats them.
+  const free = nameFile(text, config, "x") !== undefined;
   const places = (shared?.places ?? []).filter((p) => naming(folder, p));
   const to = places.includes(place) ? place : places[0];
   return (
     <div className="stack">
       <h3>Fields</h3>
       <SchemaFields schema={schema} text={text} onEdit={onEdit} />
-      {shared && (shared.files.length > 0 || (to && own)) && (
+      {shared && (shared.files.length > 0 || to) && (
         <details>
           <summary>Share the fields with other pipelines</summary>
           <div className="stack tight">
-            {shared.files.length > 0 && <OtherList shared={shared} folder={folder} onPick={(named) => onEdit(nameFile(text, config, named))} />}
-            {to && own && (
+            {!(free && own) && <p className="hint">These fields share a value with another part of the YAML, by <span className="code">&amp;</span> and <span className="code">*</span>. Write it out in both places first.</p>}
+            {free && shared.files.length > 0 && <OtherList shared={shared} folder={folder} onPick={(named) => onEdit(nameFile(text, config, named))} />}
+            {to && own && free && (
               <div className="row">
                 {places.length > 1 && <Pick label="File for these fields" value={to} options={places} onChange={setPlace} code />}
                 <button

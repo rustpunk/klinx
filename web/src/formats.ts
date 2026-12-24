@@ -1,5 +1,5 @@
 // Finds out how the records of a file are laid out, so that a step can read it.
-import { FORMS, readCsv, unlike } from "./start";
+import { FORMS, inVariable, readCsv, unlike } from "./start";
 import type { Column, Layout } from "./start";
 import { count } from "./words";
 
@@ -79,7 +79,27 @@ function lists(value: unknown, path = "", found = new Map<string, unknown[]>()) 
   return found;
 }
 
-const inside = (value: unknown, path: string[]): unknown => (path.length && isObject(value) ? inside(value[path[0]], path.slice(1)) : path.length ? undefined : value);
+/** The value at a path. A key can have dots of its own. */
+function inside(value: unknown, path: string): unknown {
+  if (!isObject(value)) return;
+  if (path in value) return value[path];
+  for (const key of Object.keys(value)) {
+    const found = path.startsWith(`${key}.`) ? inside(value[key], path.slice(key.length + 1)) : undefined;
+    if (found !== undefined) return found;
+  }
+}
+
+/** A key that Clinker would take for a value of the machine it runs on. */
+function variable(value: unknown): string | undefined {
+  if (Array.isArray(value)) for (const v of value) {
+    const found = variable(v);
+    if (found !== undefined) return found;
+  }
+  if (isObject(value)) for (const [key, v] of Object.entries(value)) {
+    const found = key.includes("${") ? key : variable(v);
+    if (found !== undefined) return found;
+  }
+}
 
 function readJson(file: string, text: string): Found {
   const body = text.replace(/^\uFEFF/, "");
@@ -100,7 +120,12 @@ function readJson(file: string, text: string): Found {
     });
     lined = true;
   }
-  const found = [...lists(whole)];
+  const named = variable(whole);
+  if (named !== undefined) throw new Error(inVariable(named));
+  const all = [...lists(whole)];
+  // The engine takes every dot in this path for a step into another value.
+  const found = all.filter(([path]) => !path || path.split(".").reduce((v, key) => (isObject(v) ? v[key] : undefined), whole) !== undefined);
+  if (all.length && !found.length) throw new Error(`${file} keeps its records under ${all[0][0]}. Clinker cannot find them there, because the name has a dot in it. Use another name in the file.`);
   if (!found.length) {
     if (!isObject(whole)) throw new Error(`${file} does not hold a list of records. Each record must be an object with named values, such as {"id": 1}.`);
     // One line is read as a list of one line.
@@ -120,7 +145,7 @@ function readJson(file: string, text: string): Found {
       reading(path ? `entry of ${path}` : "entry of the list", () => records.map((r) => jsonLeaves(r, undefined, undefined)), records.length),
       ...[...inner].map((split) => {
         const entries = (r: unknown): unknown[] => {
-          const value = inside(r, split.split("."));
+          const value = inside(r, split);
           // A record without entries is still a record.
           return Array.isArray(value) && value.length ? value : [Array.isArray(value) ? undefined : value];
         };
@@ -333,6 +358,7 @@ const reading = (layout: Layout, each: string, records: number): Found => ({ rea
 
 /** Read a file by what is in it. Its name only settles what the content leaves open. */
 export function recognise(file: string, text: string, latin1 = false): Found {
+  if (file.includes("${")) throw new Error(inVariable(file));
   const start = text.replace(/^\uFEFF/, "").trimStart();
   const named = /\.(csv|tsv)$/i.test(file);
   const utf8 = (found: Found, format: string) => {

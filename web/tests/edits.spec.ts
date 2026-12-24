@@ -929,6 +929,15 @@ test("the fields of a step move to a file and back without a change to them", ()
   const flat = "nodes: [{ type: source, name: a, config: { schema: [{ name: id, type: int }], path: a.csv } }]\n";
   expect(nameFile(flat, config(flat), "a.schema.yaml")).toBe("nodes: [{ type: source, name: a, config: { schema: a.schema.yaml, path: a.csv } }]\n");
   expect(putIn(named, config(named), "records: {}\n")).toBeUndefined();
+  // Another step would lose what it repeats from this list, or the list what
+  // it repeats from elsewhere.
+  const lent = `x: 1\n${text.replace("type: int }", "type: &kind int }")}y: *kind\n`;
+  expect(nameFile(lent, config(lent), "a.schema.yaml")).toBeUndefined();
+  const inner = text.replace("type: int }", "type: &kind string }").replace("nullable: string", "nullable: *kind");
+  expect(nameFile(inner, config(inner), "s/a.schema.yaml")).toBe(named);
+  expect(takeOut(inner, at(config(inner), "schema") as Sequence)).toContain("*kind");
+  const lends = `x: &kind string\n${text.replace("nullable: string", "nullable: *kind")}`;
+  expect(takeOut(lends, at(config(lends), "schema") as Sequence)).toBeUndefined();
 });
 
 test("whether a field can be empty is changed in place", () => {
@@ -1043,6 +1052,18 @@ test("a field gets its new name wherever a pipeline uses it, and nowhere else", 
   expect(stuck("{ cxl: filter level, x: *level }")).toEqual(["work"]);
   expect(stuck("{ cxl: filter level }", "two words")).toEqual([]);
   expect(stuck("{ cxl: filter level }")).toBeUndefined();
+
+  // An input takes values apart by the names in its files.
+  const apart = "{ schema: f.schema.yaml, split_to_rows: [level, { field: level, position_column: nth }], split_values: [{ field: level, delimiter: level }] }";
+  const input = `nodes:\n  - type: source\n    name: rows\n    config: ${apart}\n`;
+  const listed = (name: string, column?: string) => `- { name: id, type: int }\n- { name: ${name}, type: string${column ? `, source_name: ${column}` : ""} }\n`;
+  const given = (before: string, after: string) => follow(input, undefined, "f.schema.yaml", renames(before, after)).text;
+  expect(given(listed("level"), listed("height", "level"))).toBe(input);
+  expect(given(listed("x", "level"), listed("y", "level"))).toBe(input);
+  const other = input.replaceAll("[level", "[height").replaceAll("field: level", "field: height");
+  expect(given(listed("level"), listed("height"))).toBe(other);
+  expect(given(listed("x", "level"), listed("y", "height"))).toBe(other);
+  expect(given(listed("nth"), listed("place"))).toBe(input.replace("column: nth", "column: place"));
 
   const out = (config: string) => columns(`nodes:\n  - type: source\n    name: rows\n    config: { schema: f.schema.yaml }\n  - type: sink\n    name: out\n    input: rows\n    config: ${config}\n`, undefined, "f.schema.yaml", rename);
   expect(out("{ path: a.csv }")).toEqual(["out"]);

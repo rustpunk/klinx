@@ -355,7 +355,7 @@ function append(text: string, node: Pair | Item, lines: string) {
 
 /** Whether the rest of the file repeats a value that this part defines. It
  * would then lose that value, or take another one of the same name. */
-function repeated(text: string, { from, to }: Span) {
+export function repeated(text: string, { from, to }: Span) {
   const rest = text.slice(0, from) + text.slice(to);
   return [...text.slice(from, to).matchAll(/&([^\s,[\]{}]+)/g)].some(([, name]) => rest.includes(`*${name}`));
 }

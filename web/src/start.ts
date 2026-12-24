@@ -120,6 +120,8 @@ function isDay(text: string) {
   return !!at && !Number.isNaN(at.getTime()) && at.toISOString().startsWith(text);
 }
 
+export const inVariable = (name: string) => `${name} has \${ in it, which Clinker takes for a value of the machine it runs on. Use another name.`;
+
 /** Only what the engine reads as the same value. A code such as 007 is text. */
 export const FORMS: [string, (cell: string) => boolean][] = [
   ["int", (c) => /^(0|-?[1-9]\d{0,14})$/.test(c)],
@@ -166,7 +168,7 @@ export function readCsv(file: string, text: string): Layout {
   if (twice !== undefined) throw new Error(`${file} has two columns named ${twice}. Every column needs a name of its own.`);
   // Clinker puts a value of the machine in place of such a name.
   const named = [file, ...head].find((name) => name.includes("${"));
-  if (named !== undefined) throw new Error(`${named} has \${ in it, which Clinker takes for a value of the machine it runs on. Use another name in the file.`);
+  if (named !== undefined) throw new Error(inVariable(named));
   const fits = head.map(() => FORMS.map(() => true));
   const seen = head.map(() => ({ empty: false, filled: false }));
   for (const row of all)
