@@ -161,6 +161,18 @@ test("one of thousands of channels is found, and the pipeline tested for it", as
   });
 });
 
+test("an entry of the workspace file that leads nowhere is named", async ({ page }) => {
+  test.setTimeout(90_000);
+  await workspace(page, async ({ file }) => {
+    writeFileSync(file("clinker.toml"), readFileSync(file("clinker.toml"), "utf8").replace("[catalog.channels]", 'weekly = "weekly.yaml"\n[catalog.channels]'));
+    await page.getByRole("button", { name: "Choose a channel", exact: true }).click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toContainText("clinker.toml lists the pipeline weekly, but there is nothing at weekly.yaml. Clinker starts no run in this workspace until");
+    await expect(dialog.getByRole("status")).toHaveText("5,000 channels");
+    await accessible(page, "channels of a workspace that cannot run");
+  });
+});
+
 test("a pipeline is checked for thousands of channels while the user goes on", async ({ page }) => {
   test.setTimeout(240_000);
   await workspace(page, async ({ file }) => {

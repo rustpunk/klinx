@@ -99,9 +99,40 @@ pub(crate) fn sheet(manifest: bool, text: &str) -> Result<Sheet, String> {
     Ok(sheet)
 }
 
-/// Klinx, not the engine, refuses this one.
-pub(super) const SHARED_STEP: &str =
-    "It uses a shared step, which cannot be shown for a channel yet.";
+/// Something that is wrong with a channel, or that keeps Klinx from saying so.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Flaw {
+    pub message: String,
+    /// Whether a run would stop as well. Otherwise only Klinx cannot go on.
+    pub sure: bool,
+}
+
+impl Flaw {
+    pub(crate) fn sure(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            sure: true,
+        }
+    }
+
+    pub(crate) fn unsure(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            sure: false,
+        }
+    }
+}
+
+impl From<Flaw> for Verdict {
+    fn from(flaw: Flaw) -> Self {
+        match flaw.sure {
+            true => Self::Fails(vec![flaw.message]),
+            false => Self::Unsure(flaw.message),
+        }
+    }
+}
+
+const SHARED_STEP: &str = "It uses a shared step, which cannot be shown for a channel yet.";
 /// How long one worker goes on with further channels.
 const TURN: Duration = Duration::from_secs(2);
 
@@ -123,11 +154,13 @@ pub(crate) struct Common {
     /// The workspace file, without its channels.
     pub settings: String,
     pub files: BTreeMap<String, String>,
+    /// What stops every channel, and cannot be seen from the files.
+    pub flaw: Option<Flaw>,
 }
 
 impl Common {
-    /// The engine admits only paths that lead somewhere, so the other channels,
-    /// which a run does not open, are not listed.
+    /// The other channels are not listed, because a run only looks whether they
+    /// are there. Whoever selects a channel does that for the whole list.
     pub(crate) fn with(&self, own: Own) -> Selection {
         let entry = |text: &str| toml::Value::from(text).to_string();
         let entry = format!("{} = {}", entry(&own.id), entry(&own.folder));
@@ -143,6 +176,7 @@ impl Common {
             path: self.path.clone(),
             own: own.own,
             files,
+            flaw: self.flaw.clone(),
         }
     }
 }
@@ -180,7 +214,7 @@ pub(crate) fn check(checks: Checks) -> io::Result<Vec<Verdict>> {
 }
 
 impl Checks {
-    pub(super) fn run(self, root: &Path) -> Vec<Verdict> {
+    pub(crate) fn run(self, root: &Path) -> Vec<Verdict> {
         let started = Instant::now();
         let Self {
             text,
@@ -249,6 +283,9 @@ pub(crate) struct Selection {
     /// The text of files by their path. The pipeline itself is not among them,
     /// because its draft takes its place.
     pub files: BTreeMap<String, String>,
+    /// What stops its runs, and cannot be seen from the files.
+    #[serde(default)]
+    pub flaw: Option<Flaw>,
 }
 
 impl Selection {
@@ -264,7 +301,8 @@ impl Selection {
         hash.update(super::INPUTS.as_bytes());
         let names = [&self.id, &self.pipeline, &self.path];
         let files = self.files.iter().flat_map(|(path, text)| [path, text]);
-        for part in names.into_iter().chain(files) {
+        let flaw = self.flaw.iter().map(|flaw| &flaw.message);
+        for part in names.into_iter().chain(files).chain(flaw) {
             hash.update(&(part.len() as u64).to_le_bytes())
                 .update(part.as_bytes());
         }
@@ -278,24 +316,30 @@ impl Selection {
         root: &Path,
         text: &str,
         config: &mut PipelineConfig,
-    ) -> Result<OverlayResolution, String> {
+    ) -> Result<OverlayResolution, Flaw> {
+        let shared = |config: &PipelineConfig| {
+            let call = |node: &PipelineNode| matches!(node, PipelineNode::Composition { .. });
+            match config.nodes.iter().any(|node| call(&node.value)) {
+                true => Err(Flaw::unsure(SHARED_STEP)),
+                false => Ok(()),
+            }
+        };
+        self.flaw.clone().map_or(Ok(()), Err)?;
+        shared(config)?;
         // The engine reads a workspace from a folder. This one holds nothing of
         // the workspace but the files of the selection.
         let folder = root.join("workspace");
         let resolution = self.resolve(&folder, text);
         let _ = std::fs::remove_dir_all(&folder);
-        let resolution = resolution?;
+        let resolution = resolution.map_err(Flaw::sure)?;
         if let Some(patches) = resolution.source_patches() {
             clinker_plan::config::apply_source_patches(config, patches)
-                .map_err(|error| error.to_string())?;
+                .map_err(|error| Flaw::sure(error.to_string()))?;
         }
         let nodes = std::mem::take(&mut config.nodes);
         config.nodes = clinker_plan::apply_overlay_ops(nodes, resolution.op_stream().to_vec())
-            .map_err(|error| error.to_string())?;
-        if (config.nodes.iter()).any(|node| matches!(node.value, PipelineNode::Composition { .. }))
-        {
-            return Err(SHARED_STEP.into());
-        }
+            .map_err(|error| Flaw::sure(error.to_string()))?;
+        shared(config)?;
         Ok(resolution)
     }
 
@@ -494,6 +538,7 @@ mod tests {
                 path: "daily.yaml".into(),
                 settings: "[catalog.pipelines]\ndaily = \"daily.yaml\"\n".into(),
                 files: BTreeMap::new(),
+                flaw: None,
             },
             channels: vec![
                 own("same", ""),
@@ -619,6 +664,7 @@ mod tests {
                 pipeline: "t".into(),
                 path: "t.yaml".into(),
                 own: Some("channel/north/t.channel.yaml".into()),
+                flaw: None,
                 files: [
                     ("channel/north/t.channel.yaml".into(), vars(&inner)),
                     ("group/g.group.yaml".into(), group.into()),

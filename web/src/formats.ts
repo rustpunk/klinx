@@ -11,7 +11,8 @@ export type Found = {
   lines?: Lines;
 };
 
-type Leaves = Map<string, { values: unknown[]; list: boolean }>;
+/** `nested` holds what no field can hold by itself, such as a list of records. */
+type Leaves = Map<string, { values: unknown[]; list: boolean; nested?: boolean }>;
 
 const isObject = (v: unknown): v is { [key: string]: unknown } => typeof v === "object" && v !== null && !Array.isArray(v);
 const holdsObjects = (v: unknown): v is unknown[] => Array.isArray(v) && v.some(isObject);
@@ -20,8 +21,10 @@ const under = (path: string, name: string) => (path ? `${path}.${name}` : name);
 /** Fields that hold the values of all records. */
 function columnsOf(records: Leaves[], forms: (value: unknown) => string[]): Column[] {
   const seen = new Map<string, { filled: number; empty: boolean; list: boolean; fits?: string[] }>();
+  const nested = new Set(records.flatMap((r) => [...r].flatMap(([path, leaf]) => (leaf.nested ? [path] : []))));
   for (const record of records)
-    for (const [path, { values, list }] of record) {
+    for (const [path, { values, list, nested: odd }] of record) {
+      if (odd) continue;
       const field = seen.get(path) ?? { filled: 0, empty: false, list: false };
       seen.set(path, field);
       field.filled++;
@@ -34,8 +37,13 @@ function columnsOf(records: Leaves[], forms: (value: unknown) => string[]): Colu
         }
       }
     }
+  // Lists of records alone are read by their entries, and not as a field.
+  for (const [path, { fits }] of seen) if (nested.has(path) && !fits) seen.delete(path);
   const names = unlike([...seen.keys()]);
   return [...seen].map(([path, field], i): Column => {
+    // The same field is a list of records elsewhere, and only a field of any
+    // kind takes both.
+    if (nested.has(path)) return { name: names[i], source_name: names[i] === path ? undefined : path, type: "any", empty: false };
     // Values of several kinds, or none to tell the kind from.
     const type = field.fits?.[0] ?? "any";
     const empty = type !== "any" && (field.empty || field.filled < records.length);
@@ -62,8 +70,8 @@ function jsonLeaves(record: unknown, split: string | undefined, entry: unknown):
       const v = at === split ? entry : own;
       if (isObject(v)) walk(v, at);
       else if (Array.isArray(v)) {
-        // Lists of records or of lists are no value of a field.
-        if (v.every((e) => !isObject(e) && !Array.isArray(e))) out.set(at, { values: v, list: true });
+        const nested = v.some((e) => isObject(e) || Array.isArray(e));
+        out.set(at, { values: nested ? [] : v, list: !nested, nested });
       } else if (v !== undefined) out.set(at, { values: [v], list: false });
     }
   };

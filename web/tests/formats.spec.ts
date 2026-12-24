@@ -58,6 +58,27 @@ for (const [name, content, records, lines] of direct)
     for (const line of lines) expect(text).toContain(line);
   });
 
+const mixes: [string, unknown[], string][] = [
+  ["entry of the list", [{ id: 1, a: [{ x: 1 }] }, { id: 2, a: 5 }], "{ name: a, type: any }"],
+  ["entry of the list", [{ id: 1, a: [{ x: 1 }] }, { id: 2, a: [1, 2] }], "{ name: a, type: any }"],
+  ["entry of the list", [{ id: 1, a: [{ x: 1 }] }, { id: 2, a: [] }, { id: 3, a: null }], "{ name: id, type: int }"],
+  ["entry of a", [{ id: 1, a: [{ x: 1 }] }, { id: 2, a: 5 }], "{ name: a_x, "],
+  ["", [{ id: 1, a: [[1], [2]] }, { id: 2, a: 5 }], "{ name: a, type: any }"],
+  ["", [{ id: 1, a: { x: 1 } }, { id: 2, a: 5 }], "{ name: a_x, "],
+  ["", [{ id: 1, a: [1, 2] }, { id: 2, a: 5 }], "{ name: a, type: int, multiple: true }"],
+];
+for (const [reading, records, line] of mixes)
+  test(`${reading || "all"} of ${JSON.stringify(records)} loses nothing`, async ({ page, demo }) => {
+    await begin(page, demo, "mixed.json", JSON.stringify(records));
+    if (reading) {
+      await asks(page).getByRole("radio", { name: new RegExp(`^${reading} \\(`) }).check();
+      await button(page, "Use this file").click();
+    }
+    await expect(row(page, "result")).toContainText(`${records.length} would be written`);
+    expect(await result(page)).toHaveLength(records.length);
+    expect(await written(page)).toContain(line);
+  });
+
 test("a list inside each record can give the records", async ({ page, demo }) => {
   const orders = [{ id: 1, lines: [{ sku: "x", n: 1 }, { sku: "y", n: 2 }] }, { id: 2, lines: [] }, { id: 3 }];
   await begin(page, demo, "orders.json", JSON.stringify({ data: { orders } }));

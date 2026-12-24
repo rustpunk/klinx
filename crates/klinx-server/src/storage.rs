@@ -43,6 +43,14 @@ pub(crate) struct Stamp {
     changed: (i64, i64),
 }
 
+/// What a folder holds.
+#[derive(Default)]
+pub(crate) struct Listing {
+    pub files: Vec<(String, Stamp)>,
+    /// The first link in it. The engine refuses some folders for having one.
+    pub link: Option<String>,
+}
+
 pub(crate) struct Storage {
     root: File,
     id: WorkspaceId,
@@ -130,19 +138,20 @@ impl Storage {
     }
 
     /// The files directly in a folder whose name ends in one of these, with
-    /// what tells whether they changed. A link or a device is left out.
-    pub(crate) fn files(
-        &self,
-        folder: &str,
-        endings: &[&str],
-    ) -> Result<Vec<(String, Stamp)>, WorkspaceError> {
+    /// what tells whether they changed. A device is left out.
+    pub(crate) fn files(&self, folder: &str, endings: &[&str]) -> Result<Listing, WorkspaceError> {
         let dir = openat2(&self.root, folder, DIRECTORY, Mode::empty(), CONFINED).map_err(error)?;
-        let mut found = Vec::new();
+        let mut found = Listing::default();
         for entry in rustix::fs::Dir::read_from(&dir).map_err(error)? {
             let entry = entry.map_err(error)?;
             let Ok(name) = entry.file_name().to_str() else {
                 continue;
             };
+            if entry.file_type() == FileType::Symlink
+                && found.link.as_deref().is_none_or(|link| name < link)
+            {
+                found.link = Some(name.to_owned());
+            }
             if !endings.iter().any(|ending| name.ends_with(ending)) {
                 continue;
             }
@@ -153,22 +162,24 @@ impl Storage {
                     size: meta.st_size,
                     changed: (meta.st_ctime, meta.st_ctime_nsec as i64),
                 };
-                found.push((name.to_owned(), stamp));
+                found.files.push((name.to_owned(), stamp));
             }
         }
-        found.sort_by(|a, b| a.0.cmp(&b.0));
+        found.files.sort_by(|a, b| a.0.cmp(&b.0));
         Ok(found)
     }
 
     /// The files with an ending in a folder and those within it, by their path
-    /// from the root, in the depth the engine looks at.
+    /// from the root, in the depth the engine looks at. Also the first link, if
+    /// there is one.
     pub(crate) fn tree(
         &self,
         folder: &str,
         ending: &str,
         most: usize,
-    ) -> Result<Vec<String>, WorkspaceError> {
+    ) -> Result<(Vec<String>, Option<String>), WorkspaceError> {
         let mut found = Vec::new();
+        let mut link: Option<String> = None;
         let mut folders = vec![(folder.to_owned(), 1)];
         let mut seen = 0;
         while let Some((folder, depth)) = folders.pop() {
@@ -191,6 +202,9 @@ impl Storage {
                 match FileType::from_raw_mode(meta.st_mode) {
                     FileType::Directory if depth < 16 => folders.push((path, depth + 1)),
                     FileType::RegularFile if name.ends_with(ending) => found.push(path),
+                    FileType::Symlink if link.as_ref().is_none_or(|link| path < *link) => {
+                        link = Some(path);
+                    }
                     _ => {}
                 }
                 if found.len() > most {
@@ -199,20 +213,15 @@ impl Storage {
             }
         }
         found.sort();
-        Ok(found)
+        Ok((found, link))
     }
 
-    /// Whether a workspace file is there, without reading it.
-    pub(crate) fn has(&self, path: &str) -> Result<bool, WorkspaceError> {
-        let (dir, name) = path.rsplit_once('/').unwrap_or((".", path));
-        let found = openat2(&self.root, dir, DIRECTORY, Mode::empty(), CONFINED)
-            .map_err(error)
-            .and_then(|dir| entry_handle(&dir.into(), name));
-        match found {
-            Ok(_) => Ok(true),
-            Err(WorkspaceError::NotFound) => Ok(false),
-            Err(error) => Err(error),
-        }
+    /// Whether a path of the workspace leads nowhere. One that this server does
+    /// not follow, such as a link, is not said to.
+    pub(crate) fn lacks(&self, path: &str) -> bool {
+        let flags = OFlags::PATH | OFlags::CLOEXEC;
+        let found = openat2(&self.root, path, flags, Mode::empty(), CONFINED);
+        matches!(found, Err(Errno::NOENT | Errno::NOTDIR))
     }
 
     /// The text of a workspace file that is not opened as a document.

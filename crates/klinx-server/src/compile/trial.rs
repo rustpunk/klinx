@@ -506,12 +506,12 @@ fn run(most: u64, pass: Pass, request: &Request, root: &Path) -> Outcome {
     }
     let mut config = clinker_plan::config::parse_config_without_env(&request.text)
         .map_err(|e| Refusal::Invalid(e.to_string()))?;
+    klinx_core::snapshot::include_schemas(&mut config, &request.schemas)
+        .map_err(Refusal::Schema)?;
     let resolution = (request.channel.as_ref())
         .map(|channel| channel.apply(root, &request.text, &mut config))
         .transpose()
-        .map_err(Refusal::Channel)?;
-    klinx_core::snapshot::include_schemas(&mut config, &request.schemas)
-        .map_err(Refusal::Schema)?;
+        .map_err(|flaw| Refusal::Channel(flaw.message))?;
     super::elsewhere::move_in(&mut config);
     if let Some((stage, needs)) = klinx_core::snapshot::needs_beside_files(&request.text, &config) {
         return Err(Refusal::External {

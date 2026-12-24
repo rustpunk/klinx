@@ -1,23 +1,26 @@
 //! The channels of a workspace, for lists of thousands. One index per checkout
 //! says what each channel changes. Later requests read only what changed since.
 use super::*;
-use crate::compile::channels::{Change, Checks, Common, MANIFEST, Own, Selection, Sheet, Verdict};
+use crate::compile::channels::{
+    Change, Checks, Common, Flaw, MANIFEST, Own, Selection, Sheet, Verdict,
+};
 use crate::storage::Stamp;
 use klinx_api::{SavedDocument, WorkspacePath, WriteCondition};
 use serde::Serialize;
-use std::borrow::Cow;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io;
 
 /// As many as the engine accepts in one workspace file.
 const MAX_CHANNELS: usize = 65_536;
 const MAX_SETTINGS: usize = 8 * 1024 * 1024;
-const MAX_FILE: usize = 256 * 1024;
+/// The same as for all files beside a draft, so the list and a run read alike.
+const MAX_FILE: usize = MAX_TEXT;
 /// The text of all channels that the index may keep.
 const MAX_KEPT: usize = 64 * 1024 * 1024;
 /// What one worker reads.
 const BATCH_FILES: usize = 1_000;
-// JSON can take six bytes for one, and a worker takes 8 MiB of it.
+// JSON can take six bytes for one, and a worker takes 8 MiB of it. One file
+// can fill it.
 const BATCH_BYTES: usize = 1024 * 1024;
 const FRESH: Duration = Duration::from_secs(2);
 const PAGE: usize = 50;
@@ -30,6 +33,7 @@ const MAX_TEXT: usize = 1024 * 1024;
 /// The most channels that one request checks.
 const TURN: usize = 200;
 const TOO_MUCH: &str = "Checking it takes more time or memory than there is here.";
+const BESIDE: &str = "Klinx could not read all the other pipelines that it runs.";
 
 impl Shelf {
     pub(crate) fn new(editable: bool) -> Self {
@@ -57,13 +61,20 @@ struct Index {
     /// When, or none if something was written since.
     checked: Option<Instant>,
     pipelines: BTreeMap<String, String>,
+    /// What else the workspace file lists: its kind, name and path.
+    others: Vec<(&'static str, String, String)>,
+    /// Why the engine refuses the workspace file, whatever the paths lead to.
+    refused: Option<String>,
+    /// Why no run starts in this workspace at all.
+    flaw: Option<Flaw>,
     channels: BTreeMap<String, Channel>,
 }
 
 struct Channel {
+    /// Empty if this server does not open it.
     folder: String,
-    files: Vec<(String, Stamp, std::result::Result<Sheet, String>)>,
-    problem: Option<&'static str>,
+    files: Vec<(String, Stamp, std::result::Result<Sheet, Flaw>)>,
+    problem: Option<Flaw>,
 }
 
 #[derive(Deserialize)]
@@ -105,7 +116,7 @@ struct Row<'a> {
     changes: Vec<&'a Change>,
     total: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
-    problem: Option<Cow<'a, str>>,
+    problem: Option<String>,
 }
 
 /// The workspace file that applies to a document: the nearest one above it.
@@ -123,7 +134,11 @@ fn find(
             return Ok(None);
         }
         let found = checkout.store.files(at, &["clinker.toml"])?;
-        if let Some((_, stamp)) = found.into_iter().find(|(name, _)| name == "clinker.toml") {
+        if let Some((_, stamp)) = found
+            .files
+            .into_iter()
+            .find(|(name, _)| name == "clinker.toml")
+        {
             return Ok(Some((format!("{at}/"), stamp)));
         }
     }
@@ -131,7 +146,10 @@ fn find(
         return Ok(None);
     }
     let found = checkout.store.files(".", &["clinker.toml"])?;
-    let own = found.into_iter().find(|(name, _)| name == "clinker.toml");
+    let own = found
+        .files
+        .into_iter()
+        .find(|(name, _)| name == "clinker.toml");
     Ok(own.map(|(_, stamp)| (String::new(), stamp)))
 }
 
@@ -156,8 +174,63 @@ fn table(settings: &toml::Value, name: &str) -> BTreeMap<String, String> {
         .collect()
 }
 
+/// All paths of the workspace file, by their kind and name.
+fn listed_paths(settings: &toml::Value) -> impl Iterator<Item = (&'static str, &String, &str)> {
+    let kinds = [
+        ("rule", "rules"),
+        ("schema", "schemas"),
+        ("composition", "compositions"),
+        ("pipeline", "pipelines"),
+        ("channel", "channels"),
+        ("file", "resources"),
+    ];
+    let catalog = settings.get("catalog");
+    kinds.into_iter().flat_map(move |(kind, table)| {
+        let table = catalog.and_then(|all| all.get(table));
+        (table.and_then(toml::Value::as_table).into_iter().flatten()).filter_map(
+            move |(id, entry)| {
+                let path = entry.as_str().or_else(|| entry.get("path")?.as_str())?;
+                Some((kind, id, path))
+            },
+        )
+    })
+}
+
+/// Why the engine refuses a workspace file before it looks at any path.
+fn refusal(text: &str, settings: &toml::Value) -> Option<String> {
+    if let Err(problem) = clinker_plan::config::ClinkerToml::parse(text) {
+        return Some(format!("clinker.toml has a problem. {problem}"));
+    }
+    let mut known: HashMap<String, (&str, &String)> = HashMap::new();
+    let mut count = 0;
+    for (kind, id, path) in listed_paths(settings) {
+        count += 1;
+        if let Err(problem) = clinker_plan::resources::LogicalResourceId::parse(id) {
+            return Some(format!("clinker.toml has a problem. {problem}"));
+        }
+        if path.split(['/', '\\']).any(|part| part == "..") {
+            return Some(format!(
+                "clinker.toml gives the {kind} {id} a path with `..` in it, which Clinker refuses."
+            ));
+        }
+        let Some(path) = plain(path) else { continue };
+        if let Some((other, first)) = known.insert(path, (kind, id)) {
+            return Some(format!(
+                "clinker.toml lists the same path for the {other} {first} and the {kind} {id}, which Clinker refuses."
+            ));
+        }
+    }
+    (count > MAX_CHANNELS).then(|| "clinker.toml lists more than Clinker accepts.".into())
+}
+
+fn leads_nowhere(kind: &str, id: &str, path: &str) -> Flaw {
+    Flaw::sure(format!(
+        "clinker.toml lists the {kind} {id}, but there is nothing at {path}. Clinker starts no run in this workspace until the line is removed or the path is right."
+    ))
+}
+
 impl Channel {
-    fn manifest(&self) -> Option<&std::result::Result<Sheet, String>> {
+    fn manifest(&self) -> Option<&std::result::Result<Sheet, Flaw>> {
         self.files
             .iter()
             .find(|(name, ..)| name == MANIFEST)
@@ -234,18 +307,29 @@ impl Channel {
         (free && self.problem.is_none()).then_some(usual)
     }
 
-    fn problem(&self, id: &str) -> Option<Cow<'_, str>> {
-        if let Some(problem) = self.problem {
-            return Some(problem.into());
+    /// What is wrong that its files alone do not tell the engine.
+    fn hidden(&self) -> Option<Flaw> {
+        let unread = || {
+            let flaws = (self.files.iter()).filter_map(|(.., sheet)| sheet.as_ref().err());
+            flaws.into_iter().find(|flaw| !flaw.sure)
+        };
+        self.problem.as_ref().or_else(unread).cloned()
+    }
+
+    fn problem(&self, id: &str) -> Option<Flaw> {
+        if let Some(problem) = self.hidden() {
+            return Some(problem);
         }
         if let Some(problem) = (self.files.iter()).find_map(|(.., sheet)| sheet.as_ref().err()) {
-            return Some(problem.into());
+            return Some(problem.clone());
         }
         let Some(Ok(manifest)) = self.manifest() else {
-            return Some("Its folder has no channel.cfg.yaml.".into());
+            return Some(Flaw::sure("Its folder has no channel.cfg.yaml."));
         };
         if manifest.name.as_deref() != Some(id) {
-            return Some("Its channel.cfg.yaml has another name than the workspace file.".into());
+            return Some(Flaw::sure(
+                "Its channel.cfg.yaml has another name than the workspace file.",
+            ));
         }
         // The engine wants a file for each pipeline, also if it changes nothing.
         let has = |target: &&String| {
@@ -254,7 +338,9 @@ impl Channel {
                 .any(|(.., sheet)| sheet.as_ref().is_ok_and(|own| own.targets.contains(target)))
         };
         let missing = manifest.targets.iter().find(|target| !has(target))?;
-        Some(format!("It has no file for the pipeline {missing}, which Clinker needs.").into())
+        Some(Flaw::sure(format!(
+            "It has no file for the pipeline {missing}, which Clinker needs."
+        )))
     }
 
     fn kept(&self) -> usize {
@@ -266,7 +352,7 @@ impl Channel {
             64 * (sheet.labels.len() + sheet.changes.len()) + labels + changes
         };
         (self.files.iter())
-            .map(|(.., sheet)| sheet.as_ref().map_or_else(String::len, text))
+            .map(|(.., sheet)| sheet.as_ref().map_or_else(|flaw| flaw.message.len(), text))
             .sum()
     }
 }
@@ -281,21 +367,38 @@ impl Index {
         read: &Read,
     ) -> std::result::Result<Self, Error> {
         let mut old = old.filter(|old| old.root == root);
-        let (pipelines, listed) = match &mut old {
+        let (pipelines, others, refused, listed) = match &mut old {
             // The lists of the workspace file are as they were.
             Some(old) if old.settings == settings => {
                 let folders = (old.channels.iter())
                     .map(|(id, channel)| (id.clone(), channel.folder.clone()))
                     .collect();
-                (std::mem::take(&mut old.pipelines), folders)
+                (
+                    std::mem::take(&mut old.pipelines),
+                    std::mem::take(&mut old.others),
+                    old.refused.take(),
+                    folders,
+                )
             }
             _ => {
                 let text = (checkout.store).text(&format!("{root}clinker.toml"), MAX_SETTINGS)?;
                 let settings: toml::Value =
                     toml::from_str(&text).map_err(|_| Error::InvalidRequest)?;
-                (table(&settings, "pipelines"), table(&settings, "channels"))
+                let others = listed_paths(&settings).filter(|(kind, ..)| *kind != "channel");
+                let others = others
+                    .filter_map(|(kind, id, path)| Some((kind, id.clone(), plain(path)?)))
+                    .collect();
+                (
+                    table(&settings, "pipelines"),
+                    others,
+                    refusal(&text, &settings),
+                    table(&settings, "channels"),
+                )
             }
         };
+        let mut missing = (others.iter())
+            .find(|(.., path)| checkout.store.lacks(&format!("{root}{path}")))
+            .map(|(kind, id, path)| leads_nowhere(kind, id, path));
         let mut before = old.map(|old| old.channels).unwrap_or_default();
         let mut channels = BTreeMap::new();
         // What a worker has to read: the channel, its file, and the text.
@@ -309,20 +412,40 @@ impl Index {
             };
             let place = format!("{root}{}", channel.folder);
             let found = match channel.folder.is_empty() {
-                true => Err(Error::InvalidPath),
-                false => checkout.store.files(&place, &[".yaml"]),
+                true => Err(Flaw::unsure(
+                    "Klinx does not open its folder. The path has a part that begins with a dot, or begins at the top of the drive.",
+                )),
+                false => checkout
+                    .store
+                    .files(&place, &[".yaml"])
+                    .map_err(|error| match error {
+                        Error::NotFound => Flaw::sure("Its folder is not there."),
+                        _ => Flaw::unsure("Klinx could not open its folder."),
+                    }),
             };
-            let Ok(found) = found else {
-                channel.problem = Some("Its folder could not be opened.");
-                channels.insert(id, channel);
-                continue;
+            let found = match found {
+                Ok(found) => found,
+                Err(flaw) => {
+                    if flaw.sure && missing.is_none() {
+                        missing = Some(leads_nowhere("channel", &id, &channel.folder));
+                    }
+                    channel.problem = Some(flaw);
+                    channels.insert(id, channel);
+                    continue;
+                }
             };
+            channel.problem = found.link.map(|name| {
+                Flaw::sure(format!(
+                    "Its folder holds the link {name}, and Clinker takes only files there."
+                ))
+            });
             let known = (before.remove(&id))
                 .filter(|known| known.folder == channel.folder)
                 .map(|known| known.files)
                 .unwrap_or_default();
             let mut known = known.into_iter().peekable();
-            for (name, stamp) in found {
+            let mut texts = Vec::new();
+            for (name, stamp) in found.files {
                 while known.next_if(|(old, ..)| *old < name).is_some() {}
                 if let Some(same) = known.next_if(|(old, was, _)| *old == name && *was == stamp) {
                     channel.files.push(same);
@@ -330,18 +453,24 @@ impl Index {
                 }
                 let sheet = match checkout.store.text(&format!("{place}/{name}"), MAX_FILE) {
                     Ok(text) => {
-                        size += text.len();
-                        batch.push((id.clone(), name.clone(), name == MANIFEST, text));
+                        texts.push((name.clone(), text));
                         Ok(Sheet::default())
                     }
-                    Err(_) => Err(format!("{name} could not be read.")),
+                    Err(Error::InvalidRequest) => Err(Flaw::unsure(format!(
+                        "Klinx does not read {name}. It is longer than 1 MiB, or not in UTF-8."
+                    ))),
+                    Err(_) => Err(Flaw::unsure(format!("Klinx could not read {name}."))),
                 };
                 channel.files.push((name, stamp, sheet));
             }
-            channels.insert(id, channel);
-            if batch.len() >= BATCH_FILES || size >= BATCH_BYTES {
-                fill(&mut channels, &mut batch, read)?;
-                size = 0;
+            channels.insert(id.clone(), channel);
+            for (name, text) in texts {
+                if batch.len() >= BATCH_FILES || size + text.len() > BATCH_BYTES {
+                    fill(&mut channels, &mut batch, read)?;
+                    size = 0;
+                }
+                size += text.len();
+                batch.push((id.clone(), name.clone(), name == MANIFEST, text));
             }
         }
         fill(&mut channels, &mut batch, read)?;
@@ -353,6 +482,9 @@ impl Index {
             settings,
             checked: Some(Instant::now()),
             pipelines,
+            others,
+            flaw: refused.clone().map(Flaw::sure).or(missing),
+            refused,
             channels,
         })
     }
@@ -415,7 +547,7 @@ impl Index {
                 labels: channel.labels(),
                 total: changes().count() + left,
                 changes: shown,
-                problem,
+                problem: problem.map(|flaw| flaw.message),
             });
         }
         let (places, hidden) = often(places, MAX_PLACES);
@@ -424,6 +556,7 @@ impl Index {
             "pipeline": pipeline, "total": total, "matched": matched, "problems": problems,
             "channels": rows, "more": more, "places": places, "hidden_places": hidden,
             "values": values, "hidden_values": hidden_values,
+            "stopped": self.flaw.as_ref().map(|flaw| &flaw.message),
         })
     }
 }
@@ -466,7 +599,7 @@ fn fill(
     for ((id, name), sheet) in owners.into_iter().zip(sheets) {
         let file = (channels.get_mut(&id))
             .and_then(|channel| channel.files.iter_mut().find(|(file, ..)| *file == name));
-        file.ok_or(Error::Unavailable)?.2 = sheet;
+        file.ok_or(Error::Unavailable)?.2 = sheet.map_err(Flaw::sure);
     }
     Ok(())
 }
@@ -534,18 +667,21 @@ pub(super) fn about(
         }
         Ok(json!({
             "id": id, "labels": channel.labels(), "changes": changes, "more": more,
-            "problem": channel.problem(id),
+            "problem": channel.problem(id).map(|flaw| flaw.message),
         }))
     })?;
     found.ok_or(Error::NotFound)
 }
 
-/// The part of what a run reads that is the same for every channel. `room` is
-/// what else may go to a worker, as files and text.
+/// The part of what a run reads that is the same for every channel. The engine
+/// reads all pipelines that a channel runs, not only the open one: `beside` are
+/// the others of the channels in question. `room` is what else may go to a
+/// worker, as files and text.
 fn common(
     checkout: &Checkout,
     root: &str,
     pipeline: String,
+    beside: &BTreeSet<String>,
     room: &mut (usize, usize),
 ) -> std::result::Result<Common, Error> {
     let text = (checkout.store).text(&format!("{root}clinker.toml"), MAX_SETTINGS)?;
@@ -554,39 +690,81 @@ fn common(
         let written = settings.get("group").and_then(|group| group.get("root"));
         plain(written.map_or(Some("group"), toml::Value::as_str)?)
     };
-    let groups = group(&settings).ok_or(Error::InvalidRequest)?;
+    let groups = group(&settings);
+    let mut flaw = groups.is_none().then(|| {
+        Flaw::unsure(
+            "Klinx does not open the folder of the groups. The path has a part that begins with a dot, or begins at the top of the drive.",
+        )
+    });
     let steps = table(&settings, "compositions");
     let pipelines = table(&settings, "pipelines");
     let catalog = (settings.get_mut("catalog"))
         .and_then(toml::Value::as_table_mut)
         .ok_or(Error::InvalidRequest)?;
     catalog.retain(|part, _| ["pipelines", "compositions"].contains(&part));
+    // Those that this server does not open are not checked either.
+    for (_, all) in catalog.iter_mut() {
+        if let Some(all) = all.as_table_mut() {
+            all.retain(|_, path| path.as_str().and_then(plain).is_some());
+        }
+    }
     let settings = toml::to_string(&settings).map_err(|_| Error::Unavailable)?;
     let path = (checkout.document.path.as_str().strip_prefix(root))
         .ok_or(Error::NotFound)?
         .to_owned();
     let mut wanted = Vec::new();
-    match checkout
-        .store
-        .tree(&format!("{root}{groups}"), ".group.yaml", MAX_BESIDE)
-    {
-        Ok(found) => wanted
-            .extend((found.iter()).filter_map(|path| Some(path.strip_prefix(root)?.to_owned()))),
-        Err(Error::NotFound) => {}
-        Err(error) => return Err(error),
+    if let Some(groups) = groups {
+        match (checkout.store).tree(&format!("{root}{groups}"), ".group.yaml", MAX_BESIDE) {
+            Ok((found, link)) => {
+                let own = |path: &String| Some(path.strip_prefix(root)?.to_owned());
+                wanted.extend(found.iter().filter_map(own));
+                flaw = (link.as_ref().and_then(own)).map(|link| {
+                    Flaw::sure(format!("The groups cannot be read. {link} is a link, and Clinker takes only files there."))
+                });
+            }
+            Err(Error::NotFound) => {}
+            Err(Error::InvalidPath) => {
+                flaw = Some(Flaw::unsure(
+                    "Klinx could not open the folder of the groups.",
+                ));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    for other in beside {
+        match pipelines.get(other) {
+            Some(path) if path.is_empty() => {
+                flaw = flaw.or_else(|| {
+                    Some(Flaw::unsure(format!(
+                        "It also runs {other}, and Klinx does not open the file of that pipeline."
+                    )))
+                });
+            }
+            Some(one) if *one != path => wanted.push(one.clone()),
+            _ => {}
+        }
     }
     room.1 = (room.1.checked_sub(settings.len())).ok_or(Error::Unavailable)?;
     let mut files = texts(checkout, root, wanted, room)?;
-    // The engine only looks whether these are there. A run opens none of them,
-    // and refuses shared steps for a channel before it would.
+    // The engine also reads the shared steps of those pipelines.
+    let calls = |path: &String| {
+        files
+            .get(path)
+            .is_some_and(|text| text.contains("composition"))
+    };
+    if pipelines.values().any(calls) {
+        let shared = steps.values().filter(|path| !path.is_empty()).cloned();
+        files.extend(texts(checkout, root, shared.collect(), room)?);
+    }
+    // It only looks whether the rest is there.
     let mut others: Vec<_> = steps.into_values().chain(pipelines.into_values()).collect();
-    others.retain(|one| !one.is_empty() && *one != path);
+    others.retain(|one| !one.is_empty() && *one != path && !files.contains_key(one));
     others.sort();
     others.dedup();
     let left = room.0.checked_sub(others.len());
     room.0 = left.ok_or(Error::Unavailable)?;
     for other in others {
-        if checkout.store.has(&format!("{root}{other}"))? {
+        if !checkout.store.lacks(&format!("{root}{other}")) {
             files.insert(other, String::new());
         }
     }
@@ -595,6 +773,7 @@ fn common(
         path,
         settings,
         files,
+        flaw,
     })
 }
 
@@ -630,6 +809,8 @@ struct Named {
     folder: String,
     own: Option<String>,
     files: Vec<String>,
+    /// The other pipelines it runs.
+    beside: Vec<String>,
 }
 
 impl Channel {
@@ -640,6 +821,11 @@ impl Channel {
             folder: self.folder.clone(),
             own: self.own(pipeline).as_ref().map(at),
             files: self.files.iter().map(|(name, ..)| at(name)).collect(),
+            beside: (self.manifest().into_iter().flatten())
+                .flat_map(|sheet| &sheet.targets)
+                .filter(|target| *target != pipeline)
+                .cloned()
+                .collect(),
         }
     }
 }
@@ -666,12 +852,29 @@ pub(super) fn select(
 ) -> std::result::Result<Selection, Error> {
     let found = with(checkout, read, |index, pipeline| {
         let channel = index.channels.get(id).ok_or(Error::NotFound)?;
+        let flaw = index.flaw.clone().or_else(|| channel.hidden());
         let channel = channel.named(id, pipeline);
-        Ok((index.root.clone(), pipeline.to_owned(), channel))
+        Ok((index.root.clone(), pipeline.to_owned(), channel, flaw))
     })?;
-    let (root, pipeline, channel) = found.ok_or(Error::NotFound)?;
-    let mut room = (MAX_BESIDE, MAX_TEXT);
-    let common = common(checkout, &root, pipeline, &mut room)?;
+    let (root, pipeline, mut channel, flaw) = found.ok_or(Error::NotFound)?;
+    let part = |beside: &BTreeSet<String>| {
+        let mut room = (MAX_BESIDE, MAX_TEXT);
+        let common = common(checkout, &root, pipeline.clone(), beside, &mut room)?;
+        Ok((common, room))
+    };
+    // With a flaw none of it is used, and it may be what cannot be read.
+    let beside: BTreeSet<_> = match flaw {
+        Some(_) => BTreeSet::new(),
+        None => channel.beside.drain(..).collect(),
+    };
+    let ((mut common, mut room), flaw) = match part(&beside) {
+        Err(_) if !beside.is_empty() => (part(&BTreeSet::new())?, Some(Flaw::unsure(BESIDE))),
+        found => (found?, flaw),
+    };
+    if flaw.as_ref().is_some_and(|flaw| !flaw.sure) {
+        channel.files.clear();
+    }
+    common.flaw = flaw.or(common.flaw);
     Ok(common.with(own_part(checkout, &root, channel, &mut room)?))
 }
 
@@ -722,7 +925,7 @@ pub(super) fn check(
             total += 1;
             let later = query.after.as_ref().is_none_or(|after| id > after);
             if later && next.len() <= TURN {
-                let problem = channel.problem(id).map(Cow::into_owned);
+                let problem = index.flaw.clone().or_else(|| channel.problem(id));
                 next.push((channel.named(id, pipeline), problem));
             }
         }
@@ -732,14 +935,27 @@ pub(super) fn check(
     let mut more = next.len() > TURN;
     next.truncate(TURN);
 
-    let mut room = (MAX_BESIDE, MAX_TEXT);
-    let common = common(checkout, &root, pipeline, &mut room)?;
+    let (common, mut room) = loop {
+        let sound = next.iter().filter(|(_, problem)| problem.is_none());
+        let beside: BTreeSet<_> = sound.flat_map(|(one, _)| &one.beside).cloned().collect();
+        let mut room = (MAX_BESIDE, MAX_TEXT);
+        match common(checkout, &root, pipeline.clone(), &beside, &mut room) {
+            Ok(common) => break (common, room),
+            Err(error) if beside.is_empty() => return Err(error),
+            // What fewer channels run beside it can fit.
+            Err(_) if next.len() > 1 => {
+                next.truncate(next.len() / 2);
+                more = true;
+            }
+            Err(_) => next[0].1 = Some(Flaw::unsure(BESIDE)),
+        }
+    };
     let mut verdicts = Vec::new();
     let mut channels = Vec::new();
     for (channel, problem) in next {
         let id = channel.id.clone();
-        if let Some(problem) = problem {
-            verdicts.push((id, Some(Verdict::Fails(vec![problem]))));
+        if let Some(problem) = problem.or_else(|| common.flaw.clone()) {
+            verdicts.push((id, Some(problem.into())));
             continue;
         }
         match own_part(checkout, &root, channel, &mut room) {
@@ -1047,6 +1263,12 @@ mod tests {
         }
     }
 
+    fn pipeline(name: &str) -> String {
+        format!(
+            "pipeline: {{ name: {name} }}\nnodes:\n  - type: source\n    name: readings\n    config: {{ name: readings, type: csv, path: ./{name}.csv, schema: [{{ name: site, type: string }}, {{ name: value, type: int }}] }}\n  - type: sink\n    name: out\n    input: readings\n    config: {{ name: out, type: csv, path: ./{name}.out.csv }}\n"
+        )
+    }
+
     impl Workspace {
         fn new(count: usize) -> Self {
             let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
@@ -1079,6 +1301,9 @@ mod tests {
                 .unwrap();
             }
             fs::write(root.join("etl/clinker.toml"), settings).unwrap();
+            for name in ["daily", "other"] {
+                fs::write(root.join(format!("etl/{name}.yaml")), pipeline(name)).unwrap();
+            }
             let workspace = WorkspaceId("mine".into());
             let checkout = Checkout {
                 owner: None,
@@ -1363,6 +1588,199 @@ mod tests {
         assert_eq!(of("fails"), ["t00000"]);
         assert_eq!(of("unsure"), ["t00003"]);
         assert_eq!(of("unused"), ["t00001", "t00002", "t00004", "t00005"]);
+    }
+
+    /// What the engine says of each channel, and what selecting `t00001` says.
+    fn told(few: &Workspace) -> (Vec<(String, String, String)>, Option<Flaw>) {
+        let engine = |checks: Checks| {
+            let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
+            fs::create_dir(&root)?;
+            let verdicts = checks.run(&root);
+            fs::remove_dir(&root)?;
+            Ok(verdicts)
+        };
+        let read = &sheets;
+        let draft = pipeline("daily");
+        let text = |value: &serde_json::Value| value.as_str().unwrap().to_owned();
+        let mut told = Vec::new();
+        let mut after = serde_json::Value::Null;
+        loop {
+            let query = serde_json::from_value(json!({ "after": after })).unwrap();
+            let schemas = Default::default();
+            let found = check(&few.checkout, &query, &draft, &schemas, read, &engine).unwrap();
+            for finding in found["findings"].as_array().unwrap() {
+                for id in finding["channels"].as_array().unwrap() {
+                    told.push((text(id), text(&finding["kind"]), text(&finding["message"])));
+                }
+            }
+            if found["more"] == false {
+                break;
+            }
+            after = found["after"].clone();
+        }
+        let chosen = select(&few.checkout, "t00001", read).unwrap();
+        (told, chosen.flaw)
+    }
+
+    #[test]
+    fn a_channel_of_several_pipelines_is_checked_with_all_of_them() {
+        let few = Workspace::new(3);
+        few.write(
+            "channel/t00001/channel.cfg.yaml",
+            "channel: { name: t00001, targets: [daily, other] }\n",
+        );
+        few.write(
+            "channel/t00001/other.channel.yaml",
+            "channel: { target: other }\n",
+        );
+        assert_eq!(told(&few), (vec![], None));
+        // A shared step of the other pipeline is read as well.
+        let settings = fs::read_to_string(few.root.join("etl/clinker.toml")).unwrap();
+        few.write(
+            "clinker.toml",
+            &format!("{settings}[catalog.compositions]\ntag = \"steps/tag.comp.yaml\"\n"),
+        );
+        fs::create_dir(few.root.join("etl/steps")).unwrap();
+        few.write("steps/tag.comp.yaml", "_compose:\n  name: tag\n  inputs: { data: { schema: [{ name: site, type: string }] } }\n  outputs: { data: tagged }\n  config_schema: {}\nnodes:\n  - type: transform\n    name: tagged\n    input: data\n    config: { cxl: 'emit tag = site' }\n");
+        let calls = "  - type: composition\n    name: tag\n    input: readings\n    use: ./steps/tag.comp.yaml\n    inputs: { data: readings }\n";
+        few.write("other.yaml", &(pipeline("other") + calls));
+        assert_eq!(told(&few), (vec![], None));
+        // It stops for the one that runs both, as it does in a run.
+        few.write("other.yaml", "nodes: [");
+        let (found, flaw) = told(&few);
+        let [(id, kind, message)] = found.as_slice() else {
+            panic!("{found:?}");
+        };
+        assert_eq!(
+            (id.as_str(), kind.as_str(), flaw),
+            ("t00001", "fails", None)
+        );
+        assert!(message.contains("other.yaml"), "{message}");
+        // One that is too large for a worker is not said to be wrong.
+        few.write("other.yaml", &"# more\n".repeat(200_000));
+        let (found, flaw) = told(&few);
+        let unsure = ("t00001".into(), "unsure".into(), BESIDE.into());
+        assert_eq!(found, [unsure]);
+        assert_eq!(flaw, Some(Flaw::unsure(BESIDE)));
+    }
+
+    #[test]
+    fn a_line_of_the_workspace_file_that_leads_nowhere_stops_every_channel() {
+        let few = Workspace::new(2);
+        let settings = fs::read_to_string(few.root.join("etl/clinker.toml")).unwrap();
+        for (more, reason) in [
+            ("lost = \"channel/lost\"\n", "the channel lost"),
+            (
+                "[catalog.schemas]\nform = \"form.schema.yaml\"\n",
+                "the schema form",
+            ),
+            (
+                "[catalog.resources]\nlist = { kind = \"file\", path = \"list.csv\", access = \"read\" }\n",
+                "the file list",
+            ),
+            ("again = \"./channel/t00000/\"\n", "the same path"),
+            ("away = \"../away\"\n", "the channel away"),
+            ("\"a b\" = \"channel/t00000\"\n", "a b"),
+        ] {
+            few.write("clinker.toml", &format!("{settings}{more}"));
+            let (found, flaw) = told(&few);
+            assert!(found.len() >= 2, "{more}: {found:?}");
+            assert!(
+                (found.iter())
+                    .all(|(_, kind, message)| kind == "fails" && message.contains(reason)),
+                "{more}: {found:?}"
+            );
+            assert!(flaw.is_some_and(|flaw| flaw.sure), "{more}");
+            let stopped = few.page(json!({})).0["stopped"].take();
+            assert!(stopped.as_str().unwrap().contains(reason), "{stopped}");
+        }
+        // It is found again without a change to the workspace file.
+        few.write(
+            "clinker.toml",
+            &format!("{settings}lost = \"channel/lost\"\n"),
+        );
+        assert!(told(&few).1.is_some());
+        fs::create_dir(few.root.join("etl/channel/lost")).unwrap();
+        few.write(
+            "clinker.toml",
+            &format!("{settings}lost = \"channel/lost\"\n"),
+        );
+        assert_eq!(told(&few).1, None);
+    }
+
+    #[test]
+    fn what_klinx_does_not_open_is_not_called_wrong() {
+        let few = Workspace::new(3);
+        let of = |id: &str, found: &[(String, String, String)]| {
+            let one = found.iter().find(|(own, ..)| own == id);
+            one.map(|(_, kind, message)| (kind.clone(), message.clone()))
+        };
+        // Clinker reads more of a file than Klinx.
+        let long = format!("channel: {{ target: daily }}\n# {}\n", "x".repeat(300_000));
+        few.write("channel/t00001/daily.channel.yaml", &long);
+        assert_eq!(told(&few), (vec![], None));
+        few.write("channel/t00001/daily.channel.yaml", &long.repeat(5));
+        let (found, flaw) = told(&few);
+        let (kind, message) = of("t00001", &found).unwrap();
+        assert!(
+            kind == "unsure" && message.contains("daily.channel.yaml"),
+            "{message}"
+        );
+        assert!(!flaw.unwrap().sure);
+        few.write(
+            "channel/t00001/daily.channel.yaml",
+            "channel: { target: daily }\n",
+        );
+        // A link stops a run, whatever its name.
+        let link = few.root.join("etl/channel/t00001/notes.txt");
+        std::os::unix::fs::symlink("daily.channel.yaml", &link).unwrap();
+        let (found, flaw) = told(&few);
+        assert_eq!(found.len(), 1);
+        assert!(
+            of("t00001", &found)
+                .unwrap()
+                .1
+                .contains("the link notes.txt")
+        );
+        assert!(flaw.unwrap().sure);
+        fs::remove_file(link).unwrap();
+        // A hidden folder.
+        let settings = fs::read_to_string(few.root.join("etl/clinker.toml")).unwrap();
+        fs::rename(
+            few.root.join("etl/channel/t00001"),
+            few.root.join("etl/.t00001"),
+        )
+        .unwrap();
+        few.write(
+            "clinker.toml",
+            &settings.replace("channel/t00001", ".t00001"),
+        );
+        let (found, flaw) = told(&few);
+        assert_eq!(
+            (found.len(), of("t00001", &found).unwrap().0),
+            (1, "unsure".into())
+        );
+        assert!(!flaw.unwrap().sure);
+        fs::rename(
+            few.root.join("etl/.t00001"),
+            few.root.join("etl/channel/t00001"),
+        )
+        .unwrap();
+        for (more, sure) in [("[group]\nroot = \".groups\"\n", false), ("", true)] {
+            few.write("clinker.toml", &format!("{settings}{more}"));
+            if sure {
+                fs::create_dir(few.root.join("etl/group")).unwrap();
+                let link = few.root.join("etl/group/notes.txt");
+                std::os::unix::fs::symlink("../daily.yaml", link).unwrap();
+            }
+            let (found, flaw) = told(&few);
+            let kind = if sure { "fails" } else { "unsure" };
+            assert!(
+                found.len() == 3 && found.iter().all(|one| one.1 == kind),
+                "{found:?}"
+            );
+            assert_eq!(flaw.unwrap().sure, sure);
+        }
     }
 
     #[test]

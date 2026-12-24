@@ -175,7 +175,9 @@ export function ChooseChannel({ host, opened, chosen, onChoose, onCheck, onClose
             dialog.current?.close();
           }}
         />
-      ) : page && pipeline === null ? (
+      ) : null}
+      {page?.stopped && !adding && <p className="problem-text wrap">{page.stopped}</p>}
+      {adding ? null : page && pipeline === null ? (
         <p>The workspace file, clinker.toml, does not list this pipeline, so no channel can run it.</p>
       ) : page && !total ? (
         <p>No channel runs this pipeline yet. A channel is one customer, site or account that runs it with settings of its own.</p>

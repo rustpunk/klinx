@@ -203,6 +203,8 @@ export type ChannelPage = {
    * many other values there are. */
   values?: [string, number][];
   hidden_values?: number;
+  /** Why no run starts in the whole workspace. */
+  stopped?: string | null;
 };
 /** What is wrong for these channels, or worth knowing. The key is the same for
  * messages that differ only in the name of the channel. */

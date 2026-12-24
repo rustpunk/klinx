@@ -3344,6 +3344,7 @@ fn north(overlay: &str) -> crate::compile::channels::Selection {
         pipeline: "t".into(),
         path: "t.yaml".into(),
         own: Some("channel/north/t.channel.yaml".into()),
+        flaw: None,
         files: files.map(|(path, text)| (path.into(), text.into())).into(),
     }
 }
@@ -3436,6 +3437,43 @@ fn an_output_is_named_for_the_channel() {
     assert!(same.contains("north.csv"), "{same}");
     // The name of the channel is the name of the file here.
     assert_eq!(run(plain, ["'./res/{channel}'", "./b.csv"]).unwrap(), None);
+}
+
+/// The fields of a schema file are there before a channel changes them.
+#[test]
+fn a_channel_changes_a_field_of_a_schema_file() {
+    let text = format!(
+        "pipeline: {{ name: t }}\nnodes:\n{}{}",
+        source("scans", &[("parcel", "string"), ("weight", "int")]),
+        sink("out", "scans"),
+    );
+    let (before, rest) = text.split_once("      schema:").unwrap();
+    let after = rest.split_once("  - type: sink").unwrap().1;
+    let text = format!("{before}      schema: scans.schema.yaml\n  - type: sink{after}");
+    let schema = "- { name: parcel, type: string }\n- { name: weight, type: int }\n";
+    let run = |overlay: &str| {
+        let request = Request {
+            text: text.clone(),
+            inputs: [(
+                "scans".to_owned(),
+                vec![upload("scans.csv", "parcel,weight\na,1.5\nb,2\n")],
+            )]
+            .into(),
+            schemas: [("scans.schema.yaml".to_owned(), schema.to_owned())].into(),
+            channel: Some(north(&format!("channel: {{ target: t }}\n{overlay}"))),
+        };
+        let (report, records) = conduct(|pass| apart(MAX_RECORDS, pass, &request)).unwrap()?;
+        let capture = Capture::new(report, &records).unwrap();
+        let all = capture.summary(&[]).unwrap();
+        Ok::<_, Refusal>((
+            capture.failure.is_some(),
+            counts(&all, "out").first().map(|c| c.1),
+        ))
+    };
+    let whole = run("").unwrap();
+    assert_ne!(whole, (false, Some(2)));
+    let sources = "sources: { scans: { schema: { weight: { type: float } } } }\n";
+    assert_eq!(run(sources).unwrap(), (false, Some(2)));
 }
 
 #[test]

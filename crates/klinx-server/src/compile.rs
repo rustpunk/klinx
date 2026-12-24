@@ -563,8 +563,9 @@ enum Stop {
     Unable(String),
 }
 
-/// Reads a draft with the steps and sources that a channel gives it, and with
-/// its schema files.
+/// Reads a draft with its schema files, and then with the steps and sources
+/// that a channel gives it. The command line has the same order, so a channel
+/// can change the fields of a schema file.
 fn prepare(
     text: &str,
     schemas: &Schemas,
@@ -572,16 +573,14 @@ fn prepare(
     channel: Option<&channels::Selection>,
 ) -> Result<(PipelineConfig, Option<OverlayResolution>), Stop> {
     let mut config = klinx_core::sync::parse_yaml(text).map_err(Stop::Wrong)?;
-    // Before its schema files are read, as the command line does.
-    let resolution = (channel
-        .map(|one| one.apply(root, text, &mut config))
-        .transpose())
-    .map_err(|problem| match problem.as_str() {
-        channels::SHARED_STEP => Stop::Unable(problem),
-        _ => Stop::Wrong(vec![problem]),
-    })?;
     klinx_core::snapshot::include_schemas(&mut config, schemas)
         .map_err(|problem| Stop::Wrong(vec![schema_message(&problem)]))?;
+    let resolution = (channel.map(|one| one.apply(root, text, &mut config)))
+        .transpose()
+        .map_err(|flaw| match flaw.sure {
+            true => Stop::Wrong(vec![flaw.message]),
+            false => Stop::Unable(flaw.message),
+        })?;
     // The engine looks for the files a pipeline names. It must not find those of
     // this machine.
     elsewhere::move_in(&mut config);
