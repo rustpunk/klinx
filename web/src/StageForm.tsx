@@ -349,7 +349,8 @@ function LookUp(props: FormProps) {
   const rule = where?.kind === "scalar" ? matches(where.value) : undefined;
   const missing = counted?.outcomes.find((o) => o.kind === "unmatched" || o.reason === "no_match")?.total ?? 0;
   const now = string(stage.config, "on_miss") ?? "null_fields";
-  const known = counted?.traced && !counted.outcomes.some((o) => o.kind === "passed" || o.reason === "unstated");
+  // A rule of the look-up's own can also leave out records without a match.
+  const known = counted?.traced && !counted.outcomes.some((o) => o.kind === "passed" || (o.reason && o.reason !== "no_match"));
   const choices: [string, string, string, string][] = [
     ["null_fields", "Keep the record.", `Fields from ${names} stay empty.`, `${count(missing)} kept`],
     ["skip", "Leave the record out.", "It is not written to any output or listed as an error.", `${count(missing)} left out`],

@@ -2,7 +2,7 @@
 //! for a short time and are answered a page at a time. Nothing is written to
 //! the checkout, and no authored output is produced.
 use super::*;
-use crate::compile::trial::{MAX_INPUT, Refusal, Report, Request as Run};
+use crate::compile::trial::{MAX_INPUT, Refusal, Request as Run};
 use std::collections::BTreeMap;
 
 mod capture;
@@ -316,23 +316,13 @@ async fn execute(
             if run.inputs.values().map(|t| t.len() as u64).sum::<u64>() > MAX_INPUT {
                 return Ok(json!({"refused": "too_large"}));
             }
-            let Ok(bytes) = compile::run_trial(&run) else {
-                return Ok(json!({"refused": "limit"}));
-            };
-            let end = bytes
-                .iter()
-                .position(|b| *b == b'\n')
-                .unwrap_or(bytes.len());
-            let report: std::result::Result<Report, Refusal> =
-                serde_json::from_slice(&bytes[..end]).map_err(|_| Error::Unavailable)?;
-            match report {
+            match compile::run_trial(&run).map_err(|_| Error::Unavailable)? {
                 Err(Refusal::MissingInput(stage)) if !run.inputs.contains_key(&stage) => {
                     files.insert(stage, None);
                 }
                 Err(refusal) => return Ok(json!({"refused": refusal})),
-                Ok(report) => {
-                    let records = bytes.get(end + 1..).unwrap_or_default();
-                    let capture = match Capture::new(report, records) {
+                Ok((report, records)) => {
+                    let capture = match Capture::new(report, &records) {
                         Ok(capture) => capture,
                         Err(Problem::TooLarge) => return Ok(json!({"refused": "limit"})),
                         Err(Problem::Unreadable) => return Err(Error::Unavailable),

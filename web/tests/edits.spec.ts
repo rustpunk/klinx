@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import { readdirSync, readFileSync } from "node:fs";
 import { insert, insertBefore, note, onError, option, removable, remove, setting } from "../src/edits";
 import { condition, expression, read, rename, setStatement, statements, typed } from "../src/pipeline";
-import { addValue, at, dropValue, parse, scalar, setKey, setLiteral, setScalar, string } from "../src/yaml";
+import { addValue, at, dropValue, parse, removePair, scalar, setKey, setLiteral, setScalar, string } from "../src/yaml";
 import type { Mapping, Scalar, Sequence } from "../src/yaml";
 import { lanes } from "../src/lanes";
 
@@ -258,6 +258,11 @@ test("a value taken out of a list in brackets leaves the comments of others", ()
   expect(drop("[a, # about a\n b]", "a")).toBe("[\n b]");
   expect(drop("[a, # about a\n b]", "b")).toBe("[a, # about a\n ]");
   expect(drop("[a,\n # about c\n c,\n]", "c")).toBe("[a,\n # about c\n \n]");
+  expect(drop("[a, # one\n b # two, too\n ,]", "b")).toBe("[a, # one\n  # two, too\n ]");
+  expect(drop("[a, # one\n b # two, too\n ]", "b")).toBe("[a, # one\n  # two, too\n ]");
+  const clear = (text: string) => removePair(text, parse(text) as Mapping, "a");
+  expect(clear("{a: 1 # one\n ,}")).toBe("{ # one\n }");
+  expect(clear("{a: 1,}")).toBe("{}");
   expect(drop("[a # one\n , b]", "a")).toBeUndefined();
   expect(drop("[a, b]", "a")).toBe("[b]");
 });

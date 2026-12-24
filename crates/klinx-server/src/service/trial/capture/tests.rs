@@ -1,12 +1,11 @@
 use super::*;
-use crate::compile::trial::{MAX_RECORDS, Refusal, Request, evaluate_within};
+use crate::compile::trial::{MAX_RECORDS, Pass, Refusal, Request, conduct, evaluate_within};
 
 fn attempt(text: &str, inputs: &[(&str, &str)]) -> Result<Capture, Refusal> {
     attempt_within(MAX_RECORDS, text, inputs)
 }
 
 fn attempt_within(most: u64, text: &str, inputs: &[(&str, &str)]) -> Result<Capture, Refusal> {
-    let mut bytes = vec![];
     let request = Request {
         text: text.into(),
         inputs: inputs
@@ -14,13 +13,13 @@ fn attempt_within(most: u64, text: &str, inputs: &[(&str, &str)]) -> Result<Capt
             .map(|(name, data)| ((*name).into(), (*data).into()))
             .collect(),
     };
-    evaluate_within(most, &request, &std::env::temp_dir(), &mut bytes).unwrap();
-    let end = bytes
-        .iter()
-        .position(|b| *b == b'\n')
-        .unwrap_or(bytes.len());
-    let report: Result<Report, Refusal> = serde_json::from_slice(&bytes[..end]).unwrap();
-    Ok(Capture::new(report?, bytes.get(end + 1..).unwrap_or_default()).unwrap())
+    let launch = |pass| {
+        let mut bytes = vec![];
+        evaluate_within(most, pass, &request, &std::env::temp_dir(), &mut bytes)?;
+        Ok(bytes)
+    };
+    let (report, records) = conduct(launch).unwrap()?;
+    Ok(Capture::new(report, &records).unwrap())
 }
 
 fn run(text: &str, inputs: &[(&str, &str)]) -> Capture {
@@ -850,6 +849,75 @@ fn a_test_that_outgrows_its_limit_is_refused_and_not_called_a_failure() {
         let refused = attempt_within(1 << 18, &text, &data).err();
         assert!(matches!(refused, Some(Refusal::Limit)), "{handling}");
     }
+}
+
+/// A worker may stop during any of the runs a draft needs. None of them may be
+/// left out silently, because each one settles something the others cannot.
+#[test]
+fn a_run_that_did_not_finish_is_never_read_as_an_empty_one() {
+    let text = pipeline(&format!(
+        "{}{}{}",
+        source("scans", &[("parcel", "string"), ("weight", "string")]).replace(
+            "      schema:",
+            "      correlation_key: parcel\n      schema:"
+        ),
+        "  - type: transform\n    name: weighed\n    input: scans\n    config:\n      cxl: |\n        emit grams = weight.to_int()\n",
+        sink("out", "weighed"),
+    ));
+    let request = |text: &str| Request {
+        text: text.into(),
+        inputs: [("scans".to_owned(), "parcel,weight\nn,1\nn,x\ns,4\n".into())].into(),
+    };
+    let real = |text: &str, pass| {
+        let mut bytes = vec![];
+        evaluate_within(
+            MAX_RECORDS,
+            pass,
+            &request(text),
+            &std::env::temp_dir(),
+            &mut bytes,
+        )?;
+        Ok::<_, std::io::Error>(bytes)
+    };
+    let passes = [Pass::Stages, Pass::Written, Pass::Rejected];
+    let mut seen = vec![];
+    let whole = conduct(|pass| {
+        seen.push(pass);
+        real(&text, pass)
+    });
+    assert_eq!(seen, passes);
+    assert_eq!(whole.unwrap().unwrap().0.stops.len(), 2);
+    for stopped in passes {
+        let refused = conduct(|pass| {
+            if pass == stopped {
+                return Err(std::io::Error::other("stopped"));
+            }
+            real(&text, pass)
+        });
+        let refused = refused.unwrap().err();
+        assert!(matches!(refused, Some(Refusal::Limit)), "{stopped:?}");
+    }
+    // The engine refuses a budget its process already exceeds. The same draft
+    // may well start elsewhere, so this is not a failure of the draft.
+    let tiny = text.replace("{ name: t }", "{ name: t, memory: { limit: 1K } }");
+    for starved in passes {
+        let refused = conduct(|pass| real(if pass == starved { &tiny } else { &text }, pass));
+        let refused = refused.unwrap().err();
+        assert!(matches!(refused, Some(Refusal::Limit)), "{starved:?}");
+    }
+    // A list cut short by anything else is no better.
+    let strict = text.replace("strategy: continue", "strategy: fail_fast");
+    let refused = conduct(|pass| {
+        real(
+            if pass == Pass::Rejected {
+                &strict
+            } else {
+                &text
+            },
+            pass,
+        )
+    });
+    assert!(matches!(refused.unwrap().err(), Some(Refusal::Limit)));
 }
 
 /// Scans where a failed record rejects its parcel and a limit fails the run.

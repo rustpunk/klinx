@@ -8,7 +8,9 @@
 //!
 //! A few settings judge the run as a whole, by counting outputs or errors.
 //! Extra outputs would change that judgement, so it is left out here and taken
-//! from a second run of the draft as written.
+//! from a second run of the draft as written. A third run lists every rejected
+//! record where the others cannot. The engine measures the memory of its whole
+//! process, so each run has a worker of its own and starts from the same place.
 use super::*;
 use clinker_exec::{
     dlq::{DlqArtifact, DlqBucketTarget, DlqRowWriter, DlqSink},
@@ -25,7 +27,10 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     io::{BufWriter, Cursor, Write},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 /// Names no authored pipeline is expected to use. A draft that does is refused.
@@ -45,6 +50,18 @@ pub(crate) struct Request {
     pub text: String,
     /// Exact file contents, by source stage.
     pub inputs: BTreeMap<String, String>,
+}
+
+/// What one worker runs the draft for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Pass {
+    /// Keep the records leaving every stage.
+    Stages,
+    /// Find out whether the draft as written fails.
+    Written,
+    /// List every record rejected along with others of its group or file.
+    Rejected,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -156,35 +173,107 @@ pub(crate) enum Refusal {
     Limit,
 }
 
+/// What one worker found, and whether that leaves something to ask another.
+#[derive(Serialize, Deserialize)]
+struct Answer {
+    report: Report,
+    /// Only a run of the draft as written tells whether it fails.
+    judge: bool,
+    /// One failed record can reject others of its group or file.
+    grouped: bool,
+}
+
+/// Run a draft as often as it takes to describe it. `launch` runs `evaluate`
+/// in a process of its own and returns what that wrote.
+///
+/// The records of every table follow the report as newline-delimited JSON.
+pub(crate) fn conduct(
+    mut launch: impl FnMut(Pass) -> io::Result<Vec<u8>>,
+) -> io::Result<Result<(Report, Vec<u8>), Refusal>> {
+    let mut ask = |pass| -> io::Result<Result<(Answer, Vec<u8>), Refusal>> {
+        // A worker that did not finish ran out of time or memory.
+        let Ok(mut bytes) = launch(pass) else {
+            return Ok(Err(Refusal::Limit));
+        };
+        let end = bytes.iter().position(|b| *b == b'\n');
+        let records = end.map_or_else(Vec::new, |end| bytes.split_off(end + 1));
+        let answer: Result<Answer, Refusal> = serde_json::from_slice(&bytes)?;
+        Ok(answer.map(|answer| (answer, records)))
+    };
+    let (first, mut records) = match ask(Pass::Stages)? {
+        Ok(found) => found,
+        Err(refusal) => return Ok(Err(refusal)),
+    };
+    let mut report = first.report;
+    if first.judge {
+        let failed = report.failure.is_some();
+        report.failure = match ask(Pass::Written)? {
+            Ok((written, _)) => written.report.failure,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+        // Only the attached outputs failed, so the draft is not at fault. What
+        // they hold is incomplete and must not be counted.
+        if failed && report.failure.is_none() {
+            return Ok(Err(Refusal::Limit));
+        }
+    }
+    if first.grouped {
+        let listed = match ask(Pass::Rejected)? {
+            Ok((listed, _)) => listed.report,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+        // An unfinished list says nothing about the records missing from it.
+        if listed.failure.is_some() && report.failure.is_none() {
+            return Ok(Err(Refusal::Limit));
+        }
+        report.stops = listed.stops;
+        report.columns = listed.columns;
+        report.files = listed.files;
+        if !report.stops.is_empty() {
+            report.together = true;
+            report.stages.clear();
+            report.tables.clear();
+            records.clear();
+        }
+    }
+    Ok(Ok((report, records)))
+}
+
 /// Run in the single-use worker. The header is one JSON line and the tables
 /// follow it as newline-delimited JSON.
-pub(crate) fn evaluate(request: &Request, root: &Path, out: impl Write) -> io::Result<()> {
-    evaluate_within(MAX_RECORDS, request, root, out)
+pub(crate) fn evaluate(
+    pass: Pass,
+    request: &Request,
+    root: &Path,
+    out: impl Write,
+) -> io::Result<()> {
+    evaluate_within(MAX_RECORDS, pass, request, root, out)
 }
 
 /// As `evaluate`, keeping at most this many bytes of records.
 pub(crate) fn evaluate_within(
     most: u64,
+    pass: Pass,
     request: &Request,
     root: &Path,
     mut out: impl Write,
 ) -> io::Result<()> {
-    match run(most, request, root) {
-        Ok((report, tables)) => {
-            serde_json::to_writer(&mut out, &Ok::<_, Refusal>(report))?;
+    match run(most, pass, request, root) {
+        Ok((answer, tables)) => {
+            serde_json::to_writer(&mut out, &Ok::<_, Refusal>(answer))?;
             out.write_all(b"\n")?;
             for table in tables {
                 out.write_all(&table)?;
             }
         }
-        Err(refusal) => serde_json::to_writer(&mut out, &Err::<Report, _>(refusal))?,
+        Err(refusal) => serde_json::to_writer(&mut out, &Err::<Answer, _>(refusal))?,
     }
-    Ok(())
+    out.flush()
 }
 
-type Outcome = Result<(Report, Vec<Vec<u8>>), Refusal>;
+type Outcome = Result<(Answer, Vec<Vec<u8>>), Refusal>;
 
-fn run(most: u64, request: &Request, root: &Path) -> Outcome {
+fn run(most: u64, pass: Pass, request: &Request, root: &Path) -> Outcome {
     if request.text.contains('\0') || request.text.contains("${") {
         return Err(Refusal::Invalid(
             "Environment interpolation and NUL bytes are unsupported.".into(),
@@ -201,47 +290,62 @@ fn run(most: u64, request: &Request, root: &Path) -> Outcome {
         )));
     }
     let context = CompileContext::new(root);
-    config
-        .compile(&context)
-        .map_err(|all| Refusal::Invalid(messages(&all)))?;
+    let compile = |config: &PipelineConfig| {
+        config
+            .compile(&context)
+            .map_err(|all| Refusal::Invalid(messages(&all)))
+    };
+    let written = compile(&config)?;
     let mut stages: Vec<Stage> = config.nodes.iter().map(|n| stage(&n.value)).collect();
-    // Try every attachment together. One the planner rejects must not cost
-    // the others, so only then is each checked on its own.
-    let mut taps = attachments(&stages);
-    if attach(&request.text, &config, &taps)
-        .and_then(|c| c.compile(&context).ok())
-        .is_none()
-    {
-        taps.retain(|tap| {
-            attach(&request.text, &config, std::slice::from_ref(tap))
-                .is_some_and(|c| c.compile(&context).is_ok())
-        });
-    }
-    for (index, tap) in taps.iter().enumerate() {
-        let stage = &mut stages[tap.stage];
-        if tap.matched {
-            stage.matched = Some(index);
-        } else {
-            stage.outputs[tap.output].table = Some(index);
-        }
-    }
-    let tapped = attach(&request.text, &config, &taps)
-        .ok_or_else(|| Refusal::Invalid("The test outputs could not be attached.".into()))?;
-    let plan = tapped
-        .compile(&context)
-        .map_err(|all| Refusal::Invalid(messages(&all)))?;
-
     let data = Data {
         most,
         nodes: &config,
         inputs: &request.inputs,
         root,
     };
-    let tables: Vec<Shared> = taps.iter().map(|_| Shared::default()).collect();
-    let (mut failure, found) = data.run(&plan, &tapped, &tables)?;
-    let mut errors = Errors::read(&found, &stages);
     let handling = &config.error_handling;
-    let together = config.nodes.iter().any(|n| match &n.value {
+    let mut tables: Vec<Shared> = vec![];
+    let (failure, found) = match pass {
+        Pass::Written => data.run(&written, &config, &[])?,
+        Pass::Rejected => {
+            // Listing every rejected record changes no decision about them.
+            // The limits are left out, because one would end the list early.
+            let mut listed = config.clone();
+            list_all(&mut listed);
+            lift_limits(&mut listed);
+            data.run(&compile(&listed)?, &listed, &[])?
+        }
+        Pass::Stages => {
+            drop(written);
+            // Try every attachment together. One the planner rejects must not
+            // cost the others, so only then is each checked on its own.
+            let mut taps = attachments(&stages);
+            if attach(&request.text, &config, &taps)
+                .and_then(|c| c.compile(&context).ok())
+                .is_none()
+            {
+                taps.retain(|tap| {
+                    attach(&request.text, &config, std::slice::from_ref(tap))
+                        .is_some_and(|c| c.compile(&context).is_ok())
+                });
+            }
+            for (index, tap) in taps.iter().enumerate() {
+                let stage = &mut stages[tap.stage];
+                if tap.matched {
+                    stage.matched = Some(index);
+                } else {
+                    stage.outputs[tap.output].table = Some(index);
+                }
+            }
+            let tapped = attach(&request.text, &config, &taps).ok_or_else(|| {
+                Refusal::Invalid("The test outputs could not be attached.".into())
+            })?;
+            tables = taps.iter().map(|_| Shared::default()).collect();
+            data.run(&compile(&tapped)?, &tapped, &tables)?
+        }
+    };
+    let errors = Errors::read(&found, &stages);
+    let grouped = config.nodes.iter().any(|n| match &n.value {
         PipelineNode::Source { config, .. } => {
             config.correlation_key.is_some()
                 || config.source.dlq_granularity == DlqGranularity::Document
@@ -263,53 +367,44 @@ fn run(most: u64, request: &Request, root: &Path) -> Outcome {
             .iter()
             .filter_map(|s| s.stage.as_deref())
             .any(|s| sources.contains(s));
-    let mut withheld = false;
-    let failed = failure.is_some();
-    if together || limited || unlisted || failed {
-        let plan = config
-            .compile(&context)
-            .map_err(|all| Refusal::Invalid(messages(&all)))?;
-        failure = data.run(&plan, &config, &[])?.0;
-        // Only the attached outputs failed, so the draft is not at fault. What
-        // they hold is incomplete and must not be counted.
-        if failed && failure.is_none() {
-            return Err(Refusal::Limit);
-        }
-    }
-    if together {
-        // Listing every rejected record changes no decision about them.
-        // The limits are left out, because one would end the list early.
-        // Whether this run fails was settled above.
-        let mut listed = config.clone();
-        list_all(&mut listed);
-        lift_limits(&mut listed);
-        let plan = listed
-            .compile(&context)
-            .map_err(|all| Refusal::Invalid(messages(&all)))?;
-        errors = Errors::read(&data.run(&plan, &listed, &[])?.1, &stages);
-        withheld = !errors.stops.is_empty();
-    }
-    let tables: Vec<Vec<u8>> = if withheld {
-        stages.clear();
-        vec![]
-    } else {
-        tables.iter().map(take).collect()
-    };
+    let tables: Vec<Vec<u8>> = tables.iter().map(take).collect();
     Ok((
-        Report {
-            stops: errors.stops,
-            columns: errors.columns,
-            files: errors.files,
-            stages,
-            tables: tables.iter().map(|t| t.len() as u64).collect(),
-            errors_file: handling.dlq.as_ref().is_some_and(|d| {
-                d.path.is_some() || d.per_source.values().any(|s| s.path.is_some())
-            }),
-            together: withheld,
-            failure,
+        Answer {
+            judge: grouped || limited || unlisted || failure.is_some(),
+            grouped,
+            report: Report {
+                stops: errors.stops,
+                columns: errors.columns,
+                files: errors.files,
+                stages,
+                tables: tables.iter().map(|t| t.len() as u64).collect(),
+                errors_file: handling.dlq.as_ref().is_some_and(|d| {
+                    d.path.is_some() || d.per_source.values().any(|s| s.path.is_some())
+                }),
+                together: false,
+                failure,
+            },
         },
         tables,
     ))
+}
+
+/// The run ended for want of memory or disk space. That says more about the
+/// worker, which also holds the files and the results, than about the draft.
+fn exhausted(error: &PipelineError) -> bool {
+    match error {
+        PipelineError::MemoryBudgetExceeded { .. }
+        | PipelineError::UnsatisfiableMemoryBudget { .. }
+        | PipelineError::SpillCapExceeded { .. }
+        | PipelineError::Spill(_) => true,
+        PipelineError::Io(e) => matches!(
+            e.kind(),
+            io::ErrorKind::StorageFull | io::ErrorKind::OutOfMemory
+        ),
+        PipelineError::Multiple(all) => all.iter().any(exhausted),
+        PipelineError::CompositionBodyError { inner, .. } => exhausted(inner),
+        _ => false,
+    }
 }
 
 /// Report every rejected record, with its reason and fields, wherever the
@@ -364,6 +459,7 @@ impl Data<'_> {
             }
         }
         let budget = Arc::new(Mutex::new(self.most));
+        let full = Arc::<AtomicBool>::default();
         let mut single: HashMap<String, Box<dyn Write + Send>> = HashMap::new();
         for output in config.sink_configs() {
             single.insert(
@@ -378,6 +474,7 @@ impl Data<'_> {
                     Some(rows) => Box::new(BufWriter::new(Table {
                         rows: rows.clone(),
                         left: budget.clone(),
+                        full: full.clone(),
                     })),
                     None => Box::new(io::sink()),
                 },
@@ -389,7 +486,7 @@ impl Data<'_> {
             readers,
             WriterRegistry {
                 single,
-                dlq_sink: Some(Arc::new(Rejected(rejected.clone()))),
+                dlq_sink: Some(Arc::new(Rejected(rejected.clone(), full.clone()))),
                 ..Default::default()
             },
             &PipelineRunParams {
@@ -403,6 +500,9 @@ impl Data<'_> {
                 ..Default::default()
             },
         );
+        if full.load(Ordering::Relaxed) || result.as_ref().is_err_and(exhausted) {
+            return Err(Refusal::Limit);
+        }
         let found = std::mem::take(&mut *rejected.lock().unwrap_or_else(|e| e.into_inner()));
         Ok((result.err().map(|e| e.to_string()), found))
     }
@@ -624,6 +724,8 @@ fn take(shared: &Shared) -> Vec<u8> {
 struct Table {
     rows: Shared,
     left: Arc<Mutex<u64>>,
+    /// Set when a record did not fit.
+    full: Arc<AtomicBool>,
 }
 
 impl Write for Table {
@@ -631,6 +733,7 @@ impl Write for Table {
         let mut left = self.left.lock().unwrap_or_else(|e| e.into_inner());
         // Counts come from these rows. Fail instead of keeping some of them.
         *left = left.checked_sub(bytes.len() as u64).ok_or_else(|| {
+            self.full.store(true, Ordering::Relaxed);
             io::Error::other("This test produces more records than a test run can hold.")
         })?;
         self.rows
@@ -646,11 +749,12 @@ impl Write for Table {
 
 /// The text of each error file, by its path.
 type Found = Vec<(PathBuf, Vec<u8>)>;
-struct Rejected(Arc<Mutex<Found>>);
+/// The second value is set when a record did not fit.
+struct Rejected(Arc<Mutex<Found>>, Arc<AtomicBool>);
 
 impl DlqSink for Rejected {
     fn open_walk_writer(&self) -> Result<Box<dyn DlqRowWriter>, PipelineError> {
-        Ok(Box::new(Self(self.0.clone())))
+        Ok(Box::new(Self(self.0.clone(), self.1.clone())))
     }
     fn finish(&self) -> Result<Vec<DlqArtifact>, PipelineError> {
         Ok(vec![])
@@ -661,6 +765,7 @@ impl DlqRowWriter for Rejected {
     fn write_row(&mut self, target: &DlqBucketTarget<'_>, row: &[u8]) -> Result<(), PipelineError> {
         let mut files = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if files.iter().map(|(_, b)| b.len() as u64).sum::<u64>() > MAX_RECORDS / 4 {
+            self.1.store(true, Ordering::Relaxed);
             return Err(PipelineError::Io(io::Error::other(
                 "This test rejects more records than a test run can hold.",
             )));

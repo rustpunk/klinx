@@ -328,9 +328,13 @@ function removeFlow(text: string, all: Span[], index: number) {
   }
   // YAML allows a comma to stay behind, which keeps a comment after it.
   const note = before && text.slice(before.to, from).includes("#");
-  // The comma before that comment is enough, so one after the value goes.
-  const comma = note ? (/^\s*,/.exec(text.slice(to))?.[0].length ?? 0) : 0;
-  return replace(text, { from: note || !before ? from : before.to, to: to + comma }, "");
+  const left = replace(text, { from: note || !before ? from : before.to, to }, "");
+  if (before && !note) return left;
+  // Nothing is left for a comma after the value to follow. Comments may stand
+  // between the two, and those stay.
+  const rest = /^((?:\s|#[^\r\n]*[\r\n])*),/.exec(text.slice(to));
+  if (!rest) return left;
+  return replace(text, { from, to: to + rest[0].length }, rest[1].includes("#") ? rest[1] : "");
 }
 
 function removeLines(text: string, node: Pair | Item) {

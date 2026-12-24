@@ -249,15 +249,21 @@ fn launch_until(request: &Job, deadline: Instant) -> io::Result<Vec<u8>> {
 }
 
 /// A test run reads whole inputs and returns the records of every stage, so
-/// it has its own worker entry with larger limits than a compile.
+/// it has its own worker entry with larger limits than a compile. All the
+/// workers one test needs share its deadline.
 #[cfg(feature = "debugger")]
-pub(crate) fn run_trial(request: &trial::Request) -> io::Result<Vec<u8>> {
-    launch_as(
-        "--klinx-trial-stdin",
-        request,
-        Instant::now() + Duration::from_secs(60),
-        TRIAL_OUTPUT,
-    )
+pub(crate) fn run_trial(
+    request: &trial::Request,
+) -> io::Result<Result<(trial::Report, Vec<u8>), trial::Refusal>> {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    trial::conduct(|pass| {
+        launch_as(
+            "--klinx-trial-stdin",
+            &(pass, request),
+            deadline,
+            TRIAL_OUTPUT,
+        )
+    })
 }
 
 fn launch_as(
@@ -324,9 +330,10 @@ pub(crate) fn trial_worker() -> ExitCode {
             .lock()
             .take(4 * trial::MAX_INPUT)
             .read_to_end(&mut bytes)?;
-        let request: trial::Request = serde_json::from_slice(&bytes)?;
+        let (pass, request): (trial::Pass, trial::Request) = serde_json::from_slice(&bytes)?;
         drop(bytes);
         trial::evaluate(
+            pass,
             &request,
             &std::env::current_dir()?,
             io::BufWriter::new(io::stdout().lock()),

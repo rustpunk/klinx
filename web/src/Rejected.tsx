@@ -309,7 +309,7 @@ function Rules({ pipeline, totals, onFilter, onStage, dim }: Props & { totals: T
 function why(stage: Stage, o: Outcome) {
   if (o.reason === "repeat") return "leaves out repeats.";
   if (o.reason === "no_match") return "leaves out records without a match.";
-  if (stage.kind === "combine") return o.reason === "filter" ? "leaves out matched records that do not fit its filter." : "leaves out records without a match, or that do not fit its filter.";
+  if (stage.kind === "combine") return o.reason === "filter" ? "leaves out records that do not fit its filter." : "leaves out records without a match, or that do not fit its filter.";
   const says = does(stage);
   return `${says[0].toLowerCase()}${says.slice(1)}.`;
 }

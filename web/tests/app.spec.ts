@@ -708,6 +708,21 @@ test("a run that would fail says so beside its errors", async ({ page }) => {
   }, parcels.replace("path: ./errors.csv", "path: ./errors.csv, max_rate: 0.1, min_records: 1"));
 });
 
+test("a large file is tested as truly as a small one", async ({ page }) => {
+  test.setTimeout(90_000);
+  await workspace(async (at) => {
+    await signIn(page, at);
+    await button(page, "Choose a file").first().click();
+    // Each run needs memory of its own. What the first one used must neither
+    // stop the others nor hide the one group that is rejected.
+    const lines = Array.from({ length: 50_000 }, (_, i) => `${i >> 2},${i === 49_999 ? "later" : "2026-01-01"}`);
+    await row(page, "scans").locator("input[type=file]").setInputFiles({ name: "scans.csv", mimeType: "text/csv", buffer: Buffer.from(["parcel,at", ...lines].join("\n")) });
+    await expect(page.locator(".run")).toContainText("4 records would be rejected.", { timeout: 60_000 });
+    await expect(page.locator(".run")).toContainText("record 50,000 of scans at dated");
+    await expect(page.locator(".run")).not.toContainText("would fail");
+  }, parcels);
+});
+
 test("records rejected together are explained instead of miscounted", async ({ page }) => {
   await workspace(async (at) => {
     await signIn(page, at);
