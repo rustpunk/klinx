@@ -472,7 +472,7 @@ export function Changes({
       </div>
       {pick}
       {effects && !effects.length && <p>Every stage passes on the same records with this test data.</p>}
-      {effects && outputs.length > 0 && <p>What a real run writes can still differ, because the output settings changed: {list(outputs)}.</p>}
+      {outputs.length > 0 && <p>What a real run writes can differ, because other fields or settings now apply to {list(outputs)}.</p>}
       {!!effects?.length && (
         <ul className="effects">
           {effects.map((e) => (

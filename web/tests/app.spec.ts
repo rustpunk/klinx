@@ -420,8 +420,45 @@ test("a change to what an output writes is not reported as no change", async ({ 
     await writes.selectOption((await writes.inputValue()) === "true" ? "false" : "true");
     await button(page, "Changes").click();
     await expect(details(page)).toContainText("Every stage passes on the same records with this test data.");
-    await expect(details(page)).toContainText(`What a real run writes can still differ, because the output settings changed: ${name}.`);
+    await expect(details(page)).toContainText(`What a real run writes can differ, because other fields or settings now apply to ${name}.`);
   });
+});
+
+test("an output says which fields its file gets, also after a step that sets none", async ({ page }) => {
+  const text = `pipeline: { name: people }
+nodes:
+  - type: source
+    name: people
+    config: { name: people, type: csv, path: ./people.csv, schema: [{ name: id, type: string }, { name: secret, type: string }] }
+  - type: transform
+    name: public
+    input: people
+    config:
+      cxl: |
+        emit id = id
+  - type: sink
+    name: out
+    input: public
+    config: { name: out, type: csv, path: ./out.csv, include_unmapped: false }
+`;
+  await workspace(async (at) => {
+    await signIn(page, at);
+    await button(page, "Form").click();
+    await row(page, "out").locator(".stage-name").click();
+    await expect(page.getByText("The file gets only id, from public.")).toBeVisible();
+    await row(page, "public").locator(".stage-name").click();
+    await button(page, "Add a step after this one").click();
+    const panel = page.getByRole("region", { name: "New step" });
+    await panel.getByRole("button", { name: "Keep some records", exact: true }).click();
+    await page.getByLabel(/^Value/).last().fill("7");
+    const name = await panel.getByLabel("Step name").inputValue();
+    await button(page, "Add step").click();
+    await row(page, "out").locator(".stage-name").click();
+    await expect(page.getByText(`${name} sets no field, so the file gets every field that arrives.`)).toBeVisible();
+    // Said before any test, because the records of a test do not show it.
+    await button(page, "Changes").click();
+    await expect(details(page)).toContainText("What a real run writes can differ, because other fields or settings now apply to out.");
+  }, text, text);
 });
 
 test("a reply that is cut short does not lose the page or the draft", async ({ page }) => {

@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { readdirSync, readFileSync } from "node:fs";
 import { insert, insertBefore, note, onError, option, removable, remove, setting } from "../src/edits";
-import { besides, condition, crowded, expression, read, rename, rewritten, setStatement, statements, typed } from "../src/pipeline";
+import { besides, condition, crowded, expression, read, rename, rewritten, sets, setStatement, statements, typed } from "../src/pipeline";
 import { addValue, at, contentEnd, dropValue, insertItem, parse, removeItem, scalar, setKey, setLiteral, setScalar, string } from "../src/yaml";
 import type { Mapping, Scalar, Sequence } from "../src/yaml";
 import { lanes } from "../src/lanes";
@@ -545,6 +545,39 @@ test("an output that writes its records in another way is found", () => {
   const alias = file("{ name: out, type: csv, path: ./out.csv, exclude: *left }", "x: &left [a]\n");
   if (read(alias)) expect(rewritten(alias, alias.replace("[a]", "[b]"))).toEqual(["out"]);
   expect(rewritten(plain, plain.replace("name: out\n", "name: new\n"))).toEqual([]);
+});
+
+// The fields the engine writes for each of these, checked with the engine.
+test("an output that leaves fields out goes by the last step before it", () => {
+  const source = "  - { type: source, name: rows, config: { name: rows, type: csv, path: ./in.csv, schema: [{ name: id, type: string }, { name: secret, type: string }] } }\n";
+  const step = (name: string, input: string, ...cxl: string[]) => `  - type: transform\n    name: ${name}\n    input: ${input}\n    config:\n      cxl: |\n${cxl.map((l) => `        ${l}\n`).join("")}`;
+  const file = (input: string, steps: string, more = "include_unmapped: false") =>
+    `nodes:\n${source}${steps}  - { type: sink, name: out, input: ${input}, config: { name: out, type: csv, path: ./out.csv, ${more} } }\n`;
+  const found = (input: string, steps: string) => {
+    const pipeline = read(file(input, steps))!;
+    const { step, fields } = sets(pipeline, pipeline.stages.at(-1)!);
+    return [step?.name, fields];
+  };
+  const one = step("one", "rows", "emit a = id", "let b = id", "emit $record.c = id", "emit id = id");
+  const two = one + step("two", "one", "emit z = a");
+  const sift = (input: string) => step("sift", input, 'filter id != "0"');
+  const split = "  - { type: route, name: split, input: one, config: { conditions: { some: 'id == \"1\"' }, default: rest } }\n";
+  expect(found("one", one)).toEqual(["one", ["a", "id"]]);
+  expect(found("two", two)).toEqual(["two", ["z"]]);
+  expect(found("split.rest", one + split)).toEqual(["one", ["a", "id"]]);
+  expect(found("sift", one + sift("one"))).toEqual(["sift", []]);
+  expect(found("rows", "")).toEqual(["rows", []]);
+  expect(found("odd", step("odd", "rows", "emit a = 1 emit b = 2"))).toEqual(["odd", undefined]);
+
+  // More is written once the last step sets nothing, or less once it sets some.
+  const [before, after] = [file("one", one), file("sift", one + sift("one"))];
+  expect(rewritten(before, after)).toEqual(["out"]);
+  expect(rewritten(after, before)).toEqual(["out"]);
+  expect(rewritten(before, file("two", two))).toEqual(["out"]);
+  expect(rewritten(before, before.replace("emit a = id", "emit a = secret"))).toEqual([]);
+  // Every field is written, or only those the output lists, whatever comes before.
+  for (const more of ["include_unmapped: true", "include_unmapped: false, mapping: [{ a: a }]"])
+    expect(rewritten(file("one", one, more), file("sift", one + sift("one"), more)).length, more).toBe(0);
 });
 
 // Two spaces at the end of a line, and a longer line of nothing but spaces,

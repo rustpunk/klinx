@@ -6,7 +6,7 @@ import { AddStep } from "./AddStep";
 import { note, option, removable, remove, setting } from "./edits";
 import type { Edit } from "./edits";
 import { Entry, Line, Pick } from "./parts";
-import { apart, crowded, driver, following, matches, rename, setStatement, statements } from "./pipeline";
+import { apart, crowded, driver, following, matches, rename, sets, setStatement, statements } from "./pipeline";
 import type { Pipeline, Setting, Stage, Statement } from "./pipeline";
 import type { Data } from "./host";
 import { addValue, at, dropValue, insertItem, removeItem, scalar, setKey, setLiteral, setScalar, stated, string, strings } from "./yaml";
@@ -352,6 +352,51 @@ function NewField({ schema, text, onEdit }: { schema: Sequence; text: string; on
   );
 }
 
+/** Which fields the file of an output gets. */
+function Written(props: FormProps) {
+  const { stage, pipeline } = props;
+  const listed = !!at(stage.config, "mapping");
+  const { step, fields } = sets(pipeline, stage);
+  const only = stated(stage.config, "true", "include_unmapped") === "false" && !listed;
+  const out = strings(stage.config, "exclude");
+  const kept = fields?.filter((f) => !out.includes(f));
+  // These make a new record of only the fields they set.
+  const whole = step?.kind === "combine" || step?.kind === "aggregate";
+  return (
+    <>
+      <Option
+        props={props}
+        name="include_unmapped"
+        label="Fields it writes"
+        usual="true"
+        options={
+          listed
+            ? [
+                ["true", "The fields listed in the YAML, then the rest"],
+                ["false", "Only the fields listed in the YAML"],
+              ]
+            : [
+                ["true", "Every field that arrives"],
+                ["false", "Only fields that the step before it sets"],
+              ]
+        }
+      />
+      {only && kept && !!fields?.length && (
+        <p className="hint">
+          {kept.length ? `The file gets only ${list(kept)}, from ${step!.name}.` : `The file gets no fields, because the YAML leaves out all that ${step!.name} sets.`} Fields that only an earlier step sets are left out.
+        </p>
+      )}
+      {only && fields?.length === 0 && (
+        <p className={whole ? "hint" : "problem-text"}>
+          {step!.kind === "transform" ? `${step!.name} sets no field, so the file gets every field that arrives` : `The file gets every field that ${step!.name} passes on`}
+          {out.length ? `, except ${list(out)}` : ""}.{!whole && " To leave fields out, add a step before this output that sets the ones to keep."}
+        </p>
+      )}
+      {only && !fields && <p className="problem-text">{step ? `What ${step.name} sets cannot be read here` : "The step before it cannot be read here"}. If it sets no field, the file gets every field that arrives.</p>}
+    </>
+  );
+}
+
 function LookUp(props: FormProps) {
   const { stage, text, onEdit, counted, fieldsOf } = props;
   const main = driver(stage);
@@ -574,16 +619,7 @@ export function StageForm(props: FormProps) {
       {stage.kind === "sink" && (
         <>
           <TextOption props={props} name="path" label="Real runs write" />
-          <Option
-            props={props}
-            name="include_unmapped"
-            label="Fields it writes"
-            usual="true"
-            options={[
-              ["true", "Every field that arrives"],
-              ["false", "Only fields the steps set"],
-            ]}
-          />
+          <Written {...props} />
           <p className="hint">This test does not write the file, and cannot check that a real run finds its folder.</p>
         </>
       )}

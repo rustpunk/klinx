@@ -1,7 +1,7 @@
 // What the browser knows about a pipeline from its text alone. The engine
 // decides what a pipeline means. This only finds its parts, so that a stage
 // can be listed, described and edited before, or without, a test run.
-import { at, contentEnd, lineOf, pair, parse, string, strings } from "./yaml";
+import { at, contentEnd, lineOf, pair, parse, stated, string, strings } from "./yaml";
 import type { Mapping, Scalar, Sequence, Yaml } from "./yaml";
 
 export type Input = {
@@ -189,10 +189,34 @@ function said(text: string, node?: Yaml | null): unknown {
   return { other: text.slice(node.from, node.to) };
 }
 
+/** The step that decides what an output writes if it leaves out the fields
+ * that no step sets, and the fields it sets. The engine goes by one step only,
+ * the last one before the output. If that step sets no field, or is of a kind
+ * that hands on a whole new record, every field that arrives is written.
+ * Undefined fields are fields that the text does not tell. */
+export function sets(pipeline: Pipeline, output: Stage): { step?: Stage; fields?: string[] } {
+  let step: Stage | undefined = output;
+  do step = step.hidden || step.inputs.length > 1 ? undefined : pipeline.stages.find((s) => s.name === step?.inputs[0]?.stage);
+  while (step?.kind === "route");
+  if (!step || step.kind === "composition" || (step.kind === "transform" && unread(step))) return { step };
+  const cxl = step.kind === "transform" ? (string(step.config, "cxl") ?? "") : "";
+  const fields = statements(cxl).flatMap((s) => (s.word === "emit" && s.name && !s.name.startsWith("$") ? [s.name] : []));
+  return { step, fields: [...new Set(fields)] };
+}
+
 /** Outputs that can write the same records in another way than before. */
 export function rewritten(before: string, after: string): string[] {
-  const settings = (text: string) =>
-    new Map((read(text)?.stages ?? []).filter((s) => s.kind === "sink").map((s) => [s.name, JSON.stringify(said(text, s.config))]));
+  const settings = (text: string) => {
+    const pipeline = read(text);
+    const outputs = pipeline?.stages.filter((s) => s.kind === "sink") ?? [];
+    return new Map(
+      outputs.map((s) => {
+        // The step before such an output can change what it writes.
+        const { step, fields } = stated(s.config, "true", "include_unmapped") === "false" && !at(s.config, "mapping") ? sets(pipeline!, s) : {};
+        return [s.name, JSON.stringify([said(text, s.config), (fields && [...fields].sort()) ?? (step && said(text, step.node))])];
+      }),
+    );
+  };
   const old = settings(before);
   // What an alias stands for is written somewhere else in the file.
   return [...settings(after)].filter(([name, now]) => old.has(name) && (old.get(name) !== now || (before !== after && now.includes('{"other":')))).map(([name]) => name);
