@@ -93,6 +93,12 @@ const mixes: [string, unknown[], string, string?][] = [
   // Clinker knows both by one name.
   ["", [{ id: 1, a: { b: 1 }, "a.b": 2 }, { id: 2, a: { b: 3 } }], '{ name: a_b, source_name: "a.b", type: int, multiple: true }'],
   ["", [{ id: 1, a: { b: [1, 2] }, "a.b": 3 }, { id: 2, "a.b": 4 }], '{ name: a_b, source_name: "a.b", type: any, multiple: true }'],
+  // What an undeclared list is inside of is no name for a field either.
+  ["entry of the list", [{ id: 1, "Ship to": "Rome", ship_to: { stops: [{ c: 1 }] } }], '{ name: ship_to_2, source_name: "Ship to", type: string }', "Rome"],
+  ["entry of the list", [{ id: 1, order: { total: 5 }, order_total: { parts: [{ x: 1 }] } }], '{ name: order_total_2, source_name: "order.total", type: int }', "5"],
+  // One list of records below another, and nothing beside a list.
+  ["entry of the list", [{ id: 1, a: [{ x: 1 }], "a.b": [{ y: 2 }] }], "type: any }"],
+  ["entry of the list", [{ id: 1, a: null, "a.b": [{ y: 2 }] }], "{ name: a_value, "],
 ];
 for (const [reading, records, line, value] of mixes)
   test(`${reading || "all"} of ${JSON.stringify(records)} loses nothing`, async ({ page, demo }) => {
@@ -146,11 +152,26 @@ test("entries that Clinker cannot split are not offered", async ({ page, demo })
   expect(await written(page)).toContain("{ name: e, type: string, multiple: true }");
 });
 
-test("a field without a name inside a list without a name is read", async ({ page, demo }) => {
-  await begin(page, demo, "blank.json", '[{"id":1,"":[{"":5,"a":2}]}]');
-  await asks(page).getByRole("radio").last().check();
-  await expect(asks(page)).toContainText("Fields: id, ");
-});
+// Clinker cannot split a list without a name, and writes one of two values that
+// have the same path in an entry.
+for (const content of ['[{"id":1,"":[{"":5,"a":2}]}]', '[{"id":1,"a":[{"b.c":1,"b":{"c":2}}]}]'])
+  test(`the list inside of ${content} does not give the records`, async ({ page, demo }) => {
+    await begin(page, demo, "blank.json", content);
+    // There is one way to read the file, so nothing is asked.
+    await expect(row(page, "result")).toContainText("1 would be written");
+    await expect(asks(page)).toHaveCount(0);
+  });
+
+const refused: [string, string, string][] = [
+  ["mark.x12", `\uFEFF${ISA}GS*PO~`, "needs an X12 file to begin with ISA"],
+  ["blank.x12", `\n${ISA}GS*PO~`, "needs an X12 file to begin with ISA"],
+  ["two.fin", "{1:A}{2:B}{4:\r\n:20:R\r\n-}{1:A}{2:B}{4:\r\n:20:S\r\n-}", "reads one SWIFT message from a file"],
+];
+for (const [name, content, why] of refused)
+  test(`${name} is refused before a pipeline is made`, async ({ page, demo }) => {
+    await begin(page, demo, name, content);
+    await expect(page.getByRole("alert")).toContainText(why);
+  });
 
 test("columns without separators are marked and named", async ({ page, demo }) => {
   await begin(page, demo, "stock.dat", "001Oslo   12\r\n002Rome    7\r\n003Malmö 30\r\n");

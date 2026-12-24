@@ -24,9 +24,10 @@ function columnsOf(records: Leaves[], forms: (value: unknown) => string[], noteO
   const seen = new Map<string, { filled: number; empty: boolean; bare: boolean; list: boolean; fits?: string[]; note?: string }>();
   const having = (what: "nested" | "twice") => new Set(records.flatMap((r) => [...r].flatMap(([path, leaf]) => (leaf[what] ? [path] : []))));
   const [nested, twice] = [having("nested"), having("twice")];
+  const within = (above: string, all: Iterable<string>) => [...all].some((path) => path.startsWith(`${above}.`));
   for (const record of records)
     for (const [path, { values, list, nested: odd }] of record) {
-      if (odd && !twice.has(path)) continue;
+      if (odd && !twice.has(path) && !within(path, nested)) continue;
       const field = seen.get(path) ?? { filled: 0, empty: false, bare: true, list: false };
       seen.set(path, field);
       field.filled++;
@@ -43,15 +44,18 @@ function columnsOf(records: Leaves[], forms: (value: unknown) => string[], noteO
     }
   for (const [path, { bare }] of seen) if (bare) seen.delete(path);
   // Lists of records alone are read by their entries, and not as a field.
-  for (const [path, { fits }] of seen) if (nested.has(path) && !fits && !twice.has(path)) seen.delete(path);
+  for (const [path, { fits }] of seen) if (nested.has(path) && !fits && !twice.has(path) && !within(path, nested)) seen.delete(path);
   // Clinker writes the lists that are no field below what they are inside of.
-  // Nothing can be written there where another record has a plain value, so
-  // that gets a name of its own. Without a value it is left out.
+  // Nothing else can be written there, so a value gets a name of its own. An
+  // empty one is left out, unless it stands beside such a list in one record.
   const inner = [...nested].filter((path) => !seen.has(path));
-  const above = [...seen.keys()].filter((path) => inner.some((below) => below.startsWith(`${path}.`)));
-  for (const path of above) if (!seen.get(path)!.fits) seen.delete(path);
+  const above = [...seen.keys()].filter((path) => within(path, inner));
+  const beside = (path: string) => records.some((r) => r.has(path) && within(path, r.keys()));
+  for (const path of above) if (!seen.get(path)!.fits && !nested.has(path) && !beside(path)) seen.delete(path);
   const own = [...seen.keys()];
-  const names = unlike(own, records.flatMap((r) => [...r.keys()]), own.map((path) => (above.includes(path) ? `${path}_value` : path)));
+  // Each is inside of others, and none of them can share a name with a field.
+  const outer = inner.flatMap((path) => path.split(".").map((_, i, parts) => parts.slice(0, i + 1).join(".")));
+  const names = unlike(own, [...outer, ...records.flatMap((r) => [...r.keys()])], own.map((path) => (above.includes(path) ? `${path}_value` : path)));
   return [...seen].map(([path, field], i): Column => {
     // The same field is a list of records elsewhere, and only a field of any
     // kind takes both.
@@ -133,6 +137,20 @@ function inside(value: unknown, path: string): unknown {
   }
 }
 
+/** Two values can only have one path if a key is empty or has a dot. */
+const dotted = (value: unknown): boolean =>
+  Array.isArray(value) ? value.some(dotted) : isObject(value) && Object.entries(value).some(([key, v]) => !key || key.includes(".") || dotted(v));
+
+/** How many values of a record have a path, or two if an empty key leads there.
+ * A key can have dots of its own. */
+const places = (value: unknown, path: string, at = "", each = 1): number =>
+  !isObject(value)
+    ? 0
+    : Object.entries(value).reduce((n, [key, v]) => {
+        const by = key ? each : 2;
+        return n + (under(at, key) === path ? by : 0) + places(v, path, under(at, key), by);
+      }, 0);
+
 /** A key that Clinker would take for a value of the machine it runs on. */
 function variable(value: unknown): string | undefined {
   if (Array.isArray(value)) for (const v of value) {
@@ -185,17 +203,25 @@ function readJson(file: string, text: string): Found {
       layout: () => ({ format: "json", options, split, columns: columnsOf(leaves(), kindsOf) }),
     });
     const inner = new Set(records.flatMap((r) => (isObject(r) ? Object.entries(r).flatMap(([k, v]) => [...lists(v, k).keys()]) : [])));
+    const entries = (r: unknown, split: string): unknown[] => {
+      const value = inside(r, split);
+      // A record without entries is still a record.
+      return Array.isArray(value) && value.length ? value : [Array.isArray(value) ? undefined : value];
+    };
+    const by = (split: string) => records.flatMap((r) => entries(r, split).map((e) => jsonLeaves(r, split, e)));
+    // Clinker splits one list of a record, and writes only one of two values
+    // that have the same path in an entry.
+    const splits = records.some(dotted)
+      ? [...inner].filter(
+          (split) =>
+            split.split(".").every(Boolean) &&
+            records.every((r) => places(r, split) < 2) &&
+            !by(split).some((leaves) => [...leaves].some(([path, { twice }]) => twice && path.startsWith(`${split}.`))),
+        )
+      : [...inner];
     return [
       reading(path ? `entry of ${path}` : "entry of the list", () => records.map((r) => jsonLeaves(r, undefined, undefined)), records.length),
-      ...[...inner].map((split) => {
-        const entries = (r: unknown): unknown[] => {
-          const value = inside(r, split);
-          // A record without entries is still a record.
-          return Array.isArray(value) && value.length ? value : [Array.isArray(value) ? undefined : value];
-        };
-        const all = () => records.flatMap((r) => entries(r).map((e) => jsonLeaves(r, split, e)));
-        return reading(`entry of ${under(path, split)}`, all, records.reduce<number>((n, r) => n + entries(r).length, 0), split);
-      }),
+      ...splits.map((split) => reading(`entry of ${under(path, split)}`, () => by(split), records.reduce<number>((n, r) => n + entries(r, split).length, 0), split)),
     ];
   });
   return { readings };
@@ -437,6 +463,7 @@ export function recognise(file: string, text: string, latin1 = false): Found {
     return found;
   };
   if (/^ISA[^A-Za-z0-9\s]/.test(start) && start.length > 105) {
+    if (start !== text) throw new Error(`${file} has something before ISA, such as an empty line or a byte order mark. Clinker needs an X12 file to begin with ISA. Save it without that.`);
     const segments = start.split(start[105]).map((s) => s.trim().split(start[3]));
     const found = readSegments("x12", segments, /^(ISA|IEA|GS|GE|SE)$/);
     const [only] = found.readings;
@@ -449,6 +476,7 @@ export function recognise(file: string, text: string, latin1 = false): Found {
   }
   if (/^(MSH|FHS|BHS)[^A-Za-z0-9\s]/.test(start)) return readSegments("hl7", hl7Segments(file, start), /^(FHS|FTS|BHS|BTS)$/);
   if (/^\{1:/.test(start)) {
+    if (start.split("{1:").length > 2) throw new Error(`${file} holds several messages. Clinker reads one SWIFT message from a file. Save each in a file of its own.`);
     const columns = ["block", "tag", "value"].map((name) => ({ name, type: "string", empty: false }));
     const fields = [...start.matchAll(/\{4:([^]*?)[\r\n]-\}/g)].flatMap((m) => m[1].match(/^:\w+:/gm) ?? []);
     return utf8(reading({ format: "swift", options: [], columns }, "field", fields.length), "SWIFT messages");
