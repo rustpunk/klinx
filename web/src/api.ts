@@ -114,8 +114,9 @@ export type Errors = {
   fields: string[];
   rows: (Stop & { id: number; at: { stage: string; record: number } | null; cells: Cell[] })[];
 };
-/** What a source read: its files in order, and the names of those it passed over. */
-export type Used = { stage: string; kind: "yours" | "assigned"; name?: string; files: string[]; left_out: string[] };
+/** What a source read: its files in order, and the names of those it passed over.
+ * The folder of the files is `guessed` where a pattern leaves it open. */
+export type Used = { stage: string; kind: "yours" | "assigned"; name?: string; files: string[]; left_out: string[]; guessed?: boolean };
 export type Unfit = "several" | "none" | "created" | { missing: string[] } | { alike: string };
 export type Trial = Totals & { trial: string; inputs: Used[] };
 export type Refused = {
@@ -163,12 +164,13 @@ export type FieldEdge = {
   to_node: number;
   to_field: string;
   kind: string;
+  precision?: "exact" | "approximate" | "unknown";
 };
 export type Compiled = {
   outcome: {
     state: string;
     view?: {
-      stages: { id: string; label: string; fields?: { name: string; ty: string }[] }[];
+      stages: { id: string; label: string; kind: string; fields?: { name: string; ty: string; lineage_precision?: FieldEdge["precision"] }[] }[];
       field_edges: FieldEdge[] };
   };
   diagnostics: Diagnostic[];

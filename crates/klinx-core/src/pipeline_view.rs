@@ -4645,6 +4645,17 @@ fn compiled_predicate_columns(
             .into_iter()
             .map(|column| (column, FieldEdgeKind::Filter)),
     );
+    if let clinker_plan::plan::execution::PlanNode::Transform {
+        resolved: Some(payload),
+        ..
+    } = node
+    {
+        columns.extend(
+            field_lineage::distinct_support(&payload.typed.program.statements)
+                .into_iter()
+                .map(|column| (column, FieldEdgeKind::Filter)),
+        );
+    }
     columns
 }
 
@@ -8472,6 +8483,44 @@ nodes:
         assert!(view.field_edges.iter().any(|e| e.from_field == "amount"
             && e.to_field == "total"
             && e.kind == FieldEdgeKind::Derive));
+    }
+
+    #[test]
+    fn a_field_that_removes_repeats_influences_every_row() {
+        let yaml = r#"
+pipeline: {name: latest}
+nodes:
+  - type: source
+    name: scans
+    config: {name: scans, type: csv, path: scans.csv, schema: [{name: code, type: string}, {name: at, type: string}]}
+  - type: transform
+    name: first
+    input: scans
+    config:
+      cxl: |
+        let key = code.trim()
+        distinct by key
+        emit seen = at
+  - type: sink
+    name: out
+    input: first
+    config: {name: out, type: csv, path: out.csv}
+"#;
+        let plan = parse_config(yaml)
+            .unwrap()
+            .compile(&CompileContext::default())
+            .unwrap();
+        let view = derive_resolved_pipeline_view(&plan);
+        let first = stage_idx(&view, "first");
+        for field in ["code", "at", "seen"] {
+            assert!(
+                view.field_edges.iter().any(|e| e.to_node == first
+                    && e.from_field == "code"
+                    && e.to_field == field
+                    && e.kind == FieldEdgeKind::Filter),
+                "{field}"
+            );
+        }
     }
 
     #[test]

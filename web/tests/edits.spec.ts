@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { readdirSync, readFileSync } from "node:fs";
 import { insert, insertBefore, insertSource, note, onError, option, removable, remove, setting } from "../src/edits";
-import { besides, condition, crowded, expression, read, rename, rewritten, sets, setStatement, statements, typed, uncut } from "../src/pipeline";
+import { besides, condition, crowded, expression, read, rename, replaced, rewritten, sameFile, setStatement, sets, statements, typed, uncut } from "../src/pipeline";
 import { addValue, at, contentEnd, dropValue, insertItem, parse, removeItem, scalar, setKey, setLiteral, setScalar, string } from "../src/yaml";
 import type { Mapping, Scalar, Sequence } from "../src/yaml";
 import { lanes } from "../src/lanes";
@@ -735,6 +735,23 @@ test("a CSV file is read cell by cell as the engine does", () => {
   expect(all("a;b\n;", ";")).toEqual([["a", "b"], ["", ""]]);
   expect(all('"a"')).toEqual([["a"]]);
   expect(all("")).toEqual([]);
+  // Empty quotes are a record. An empty line is none.
+  expect(all('n\n1\n""\n\n2\n')).toEqual([["n"], ["1"], [""], ["2"]]);
+});
+
+test("the separator is the one that the records use", () => {
+  const names = (text: string) => {
+    const { delimiter, columns } = readCsv("t.csv", text);
+    return [delimiter, ...columns.map((c) => c.source_name ?? c.name)];
+  };
+  expect(names("name (a;b;c),v\nx,1\ny,2\n")).toEqual([",", "name (a;b;c)", "v"]);
+  expect(names("a|b|c,v\nx,1\n")).toEqual([",", "a|b|c", "v"]);
+  expect(names("name, first, last;v\nx;1\n")).toEqual([";", "name, first, last", "v"]);
+  expect(names("size (s|m)\n1\n2\n")).toEqual([",", "size (s|m)"]);
+  expect(names("size, in cm\n1\n2\n")).toEqual([";", "size, in cm"]);
+  expect(names("a;b\n")).toEqual([";", "a", "b"]);
+  // A few short records do not make it a file of one column.
+  expect(names("a,b\n1,2\n3,4\n5\n")).toEqual([",", "a", "b"]);
 });
 
 test("columns are typed only by what every record holds", () => {
@@ -751,6 +768,24 @@ test("columns are typed only by what every record holds", () => {
   expect(type("true", "FALSE")).toBe("bool");
   expect(type("2026-02-28")).toBe("date");
   expect(type("2026-02-30")).toBe("string");
+  // Another browser gives no date at all for that day.
+  const real = Date.prototype.toISOString;
+  Date.prototype.toISOString = function () {
+    throw new RangeError("Invalid Date");
+  };
+  const usual = globalThis.Date;
+  try {
+    globalThis.Date = class extends usual {
+      constructor() {
+        super(NaN);
+      }
+    } as DateConstructor;
+    expect(type("2026-02-30")).toBe("string");
+  } finally {
+    globalThis.Date = usual;
+    Date.prototype.toISOString = real;
+  }
+  expect(readCsv("t.csv", 'n\n1\n""\n2\n').columns).toEqual([{ name: "n", source_name: undefined, type: "int", empty: true }]);
   expect(type("", "")).toBe("string");
   expect(type()).toBe("string");
 });
@@ -770,6 +805,16 @@ test("a pipeline started from a file reads back, and takes another input", () =>
   expect(pipeline.stages.map((s) => [s.name, s.kind, s.inputs.map((i) => i.stage)])).toEqual([["null", "source", []], ["result", "sink", ["null"]]]);
   expect(string(at(pipeline.stages[0].config, "options"), "delimiter")).toBe("\t");
   expect(stepName("Order Lines (May).csv")).toBe("order_lines_may");
+  for (const file of ["2024.csv", "2024-01.csv", "100%.csv"]) {
+    const text = starter(file, csv);
+    expect(text).toContain(`name: "_${/\d+(-\d+)?/.exec(file)![0].replace("-", "_")}"`);
+    expect(read(text)!.stages.map((s) => s.inputs.length)).toEqual([0, 1]);
+  }
+  // Nothing that is read is written over.
+  for (const file of ["errors.csv", "Errors.CSV", "result.csv", "RESULT.csv", "rejected.csv", "result_out.csv"])
+    expect(replaced(read(starter(file, csv))!).filter((path) => sameFile(path, file)), file).toEqual([]);
+  expect(replaced(pipeline)).toEqual(["./result.csv", "./errors.csv"]);
+  expect(sameFile("./errors.csv", "Errors.csv")).toBe(true);
   for (const [, whole] of examples) {
     const before = read(whole)!;
     const next = insertSource(whole, before, "extra_file", source("extra_file", "extra.csv", csv));
@@ -786,7 +831,9 @@ test("a division that loses its decimals is pointed out", () => {
   const fields = [{ name: "n", type: "int" }, { name: "m", type: "int?" }, { name: "f", type: "float" }];
   expect(uncut("n / 10", fields)).toBe("n.to_float() / 10");
   expect(uncut("f + m/n", fields)).toBe("m.to_float() / n");
-  for (const kept of ["n / 10.0", "f / 10", "n / f", "n.to_float() / 10", "a.n / 10", 'concat("n / 10")', "n * 10", "n / m.to_float()"])
+  expect(uncut("n * m / 100", fields)).toBe("m.to_float() / 100");
+  expect(uncut("n / m / 2", fields)).toBe("n.to_float() / m");
+  for (const kept of ["n / 10.0", "f / 10", "n / f", "n.to_float() / 10", "a.n / 10", 'concat("n / 10")', "n * 10", "n / m.to_float()", "f * n / 100", "1.5 * n / 100", "n.to_float() * m / 100", "f / n / 2"])
     expect(uncut(kept, fields), kept).toBeUndefined();
 });
 

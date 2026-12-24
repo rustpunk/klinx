@@ -9,7 +9,7 @@ import { string } from "./yaml";
 export type Pin = { stage: string; field: string };
 export type View = NonNullable<Compiled["outcome"]["view"]>;
 /** `from.field` at one stage is used at another. */
-export type Link = { from: string; field: string; to: string; into: string; kind: string };
+export type Link = { from: string; field: string; to: string; into: string; kind: string; /** Only for some of the records. */ partly?: boolean };
 export type Path = {
   /** The value is copied or worked out along these. */
   values: Link[];
@@ -19,6 +19,8 @@ export type Path = {
   fields: Map<string, string[]>;
   /** Fields that only decide something for it later, by stage. */
   deciders: Map<string, string[]>;
+  /** Some links of the pipeline are not known, so the way can be longer. */
+  unsure: boolean;
 };
 
 const DECIDES = new Set(["filter", "join_key", "conditional", "group_by"]);
@@ -67,17 +69,20 @@ export function trace(view: View | undefined, pin: Pin): Path | undefined {
   }
   // A decision is recorded for every field that leaves the stage. Name it once.
   const decisions = new Map<string, Path["decisions"][number]>();
+  // A rule can write over the field on its way on.
+  const rewrites = (e: FieldEdge) => e.kind === "conditional" && view.stages[e.to_node].kind === "reshape" && after.has(key(e.to_node, e.to_field));
   for (const e of view.field_edges)
-    if (decides(e) && (after.has(key(e.from_node, e.from_field)) || before.has(key(e.to_node, e.to_field)))) {
+    if (decides(e) && (after.has(key(e.from_node, e.from_field)) || before.has(key(e.to_node, e.to_field)) || rewrites(e))) {
       const link = { from: name(e.from_node), field: e.from_field, to: name(e.to_node), kind: e.kind };
       decisions.set(JSON.stringify(link), link);
       if (!fields.get(link.from)?.includes(link.field)) add(deciders, link.from, link.field);
     }
   return {
-    values: [...taken].map((e) => ({ from: name(e.from_node), field: e.from_field, to: name(e.to_node), into: e.to_field, kind: e.kind })),
+    values: [...taken].map((e) => ({ from: name(e.from_node), field: e.from_field, to: name(e.to_node), into: e.to_field, kind: e.kind, partly: e.precision === "approximate" })),
     decisions: [...decisions.values()],
     fields,
     deciders,
+    unsure: view.stages.some((s) => s.fields?.some((f) => f.lineage_precision === "unknown")),
   };
 }
 
@@ -90,6 +95,7 @@ export function how(path: Path, stage: Stage, field: string): string {
   const parts = path.values.filter((l) => l.to === stage.name && l.into === field);
   if (stage.kind === "source") return "read from the file";
   if (parts.some((l) => l.kind === "group_by")) return "one group for each value";
+  if (stage.kind === "reshape" && parts.some((l) => l.partly && l.field === field)) return "kept, or changed by a rule";
   const made = parts.filter((l) => l.kind === "derive");
   if (!made.length) return "";
   const expression = expressions(stage).get(field);
@@ -106,12 +112,14 @@ export function decided(path: Path, stage: Stage): string[] {
       const names = by.get(d.kind) ?? by.set(d.kind, []).get(d.kind)!;
       if (!names.includes(d.field)) names.push(d.field);
     }
-  return [...by].map(([kind, fields]) => {
+  const same = path.fields.has(stage.name) && statements(string(stage.config, "cxl") ?? "").some((s) => s.word === "distinct" && !/^by\b/.test(s.body.trim()));
+  const repeats = same ? ["Of records that are the same in every field, only the first stays"] : [];
+  return [...repeats, ...[...by].map(([kind, fields]) => {
     const names = list(fields);
     const one = fields.length === 1;
     if (kind === "join_key") return `Records are matched by ${names}`;
     if (kind === "filter") return `${names} ${one ? "decides" : "decide"} which records stay`;
     if (kind === "group_by") return `Records are grouped by ${names}`;
     return stage.kind === "route" ? `${names} ${one ? "decides" : "decide"} the branch` : `${names} ${one ? "decides" : "decide"} when a rule applies`;
-  });
+  })];
 }

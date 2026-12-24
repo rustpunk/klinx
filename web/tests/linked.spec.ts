@@ -284,10 +284,30 @@ test("a new pipeline is saved in a file set aside for one", async ({ page }) => 
     // Someone else can take the place first. Nothing is overwritten or lost.
     writeFileSync(join(local, "first.yaml"), pipeline);
     await press("Save as first.yaml");
-    await expect(page.locator(".notice")).toContainText("first.yaml exists already. Nothing was saved, and the pipeline is still here.");
+    await expect(page.locator(".notice")).toContainText("first.yaml exists already, so it was left as it is. The new pipeline is still here.");
     expect(readFileSync(join(local, "first.yaml"), "utf8")).toBe(pipeline);
     await page.getByLabel("Save it in").selectOption("second.yaml");
+    // What is typed while it is saved would be lost, so nothing can be.
+    let go = () => {};
+    const held = new Promise<void>((done) => (go = done));
+    await page.route("**/api/v1/save-as", async (r) => {
+      await held;
+      await r.continue();
+    });
+    // The reply to the next request is lost, but the file is there.
+    let lost = false;
+    await page.route("**/api/v1/select", async (r) => {
+      if (lost) return r.continue();
+      lost = true;
+      await r.abort();
+    });
     await press("Save as second.yaml");
+    await expect(page.locator("[inert]")).toHaveCount(1);
+    await page.keyboard.type("lost");
+    go();
+    await expect(page.locator(".notice")).toContainText("second.yaml is saved, but it could not be opened.");
+    expect(readFileSync(join(local, "second.yaml"), "utf8")).not.toContain("lost");
+    await page.getByLabel("Pipeline", { exact: true }).selectOption("second.yaml");
     // It is now a file like any other, tested with the same data.
     await expect(page.locator("header")).toContainText("Saved");
     await expect(page.getByLabel("Pipeline", { exact: true })).toHaveValue("second.yaml");

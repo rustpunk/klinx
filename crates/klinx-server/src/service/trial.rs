@@ -411,6 +411,7 @@ async fn execute(
                         input["stage"] = json!(read.stage);
                         input["files"] = json!(read.files);
                         input["left_out"] = json!(read.left_out);
+                        input["guessed"] = json!(read.guessed);
                         inputs.push(input);
                     }
                     let capture = match Capture::new(report, &records) {

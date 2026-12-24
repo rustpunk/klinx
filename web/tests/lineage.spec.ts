@@ -82,6 +82,48 @@ test("a field that only decides something does not become part of other values",
   expect(path.deciders.size).toBe(0);
 });
 
+test("a field that a rule can change is not called unchanged", () => {
+  const ruled = read(`pipeline: { name: t }
+nodes:
+  - type: source
+    name: orders
+    config: { name: orders, type: csv, path: ./o.csv, schema: [] }
+  - type: reshape
+    name: reviewed
+    input: orders
+    config:
+      partition_by: [id]
+      rules:
+        - name: big
+          when: "total >= 500"
+          mutate: { set: { state: "'reviewed'" } }
+`)!.stages;
+  const link = (from_field: string, to_field: string, kind: string, precision: string) => ({ from_node: 0, from_field, to_node: 1, to_field, kind, precision });
+  const known = {
+    stages: [
+      { id: "orders", kind: "source", fields: fields("total state") },
+      { id: "reviewed", kind: "reshape", fields: fields("total state") },
+    ],
+    field_edges: [link("total", "total", "passthrough", "exact"), link("state", "state", "passthrough", "approximate"), link("total", "state", "conditional", "approximate")],
+  } as unknown as View;
+  const path = trace(known, { stage: "orders", field: "state" })!;
+  expect(how(path, ruled[1], "state")).toBe("kept, or changed by a rule");
+  expect(decided(path, ruled[1])).toEqual(["total decides when a rule applies"]);
+  expect(Object.fromEntries(path.deciders)).toEqual({ orders: ["total"] });
+  const other = trace(known, { stage: "orders", field: "total" })!;
+  expect(how(other, ruled[1], "total")).toBe("");
+  expect(other.unsure).toBe(false);
+  known.stages[1].fields![0].lineage_precision = "unknown";
+  expect(trace(known, { stage: "orders", field: "total" })!.unsure).toBe(true);
+});
+
+test("a step that removes repeats says by what", () => {
+  const step = (cxl: string) => ({ ...stages[1], config: read(text.replace(/filter zone != ""/, cxl))!.stages[1].config });
+  const path = trace(view, { stage: "scans", field: "raw" })!;
+  expect(decided(path, step("distinct"))[0]).toBe("Of records that are the same in every field, only the first stays");
+  expect(decided(path, step("distinct by zone"))).toEqual(decided(path, stages[1]));
+});
+
 test("a field that comes from nowhere and one that does not exist", () => {
   expect(Object.fromEntries(trace(view, { stage: "tidy", field: "note" })!.fields)).toEqual({ tidy: ["note"] });
   expect(trace(view, { stage: "tidy", field: "gone" })).toBeUndefined();

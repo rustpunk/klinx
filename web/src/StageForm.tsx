@@ -301,7 +301,7 @@ function Source(props: FormProps) {
         </div>
         {problem ? <span className="problem-text">{problem}</span> : <span className="hint">Only this test uses it. The pipeline and its real input stay as they are.</span>}
       </Line>
-      {used && (used.files.length > 1 || used.left_out.length > 0) && (
+      {used && (used.files.length > 1 || used.left_out.length > 0 || used.guessed) && (
         <Line label="Read in this test">
           <ol className="files code">
             {used.files.slice(0, SHOWN_FILES).map((f) => (
@@ -309,6 +309,7 @@ function Source(props: FormProps) {
             ))}
           </ol>
           {used.files.length > SHOWN_FILES && <span className="hint">and {count(used.files.length - SHOWN_FILES)} more.</span>}
+          {used.guessed && <span className="hint">A browser does not tell which folder a file is in, so this one is a guess that fits.</span>}
           {used.left_out.length > 0 && (
             <span className="hint">
               Not read, because {used.left_out.length === 1 ? "it does" : "they do"} not fit the settings of this source: {list(used.left_out.length > SHOWN_FILES ? [...used.left_out.slice(0, SHOWN_FILES), `${count(used.left_out.length - SHOWN_FILES)} more`] : used.left_out)}.

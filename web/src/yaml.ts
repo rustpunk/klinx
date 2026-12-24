@@ -213,7 +213,9 @@ export function scalar(value: string, text = false): string {
   const plain =
     /^[\p{L}_./$][\p{L}\p{N}_./$ -]*$/u.test(value) &&
     !value.endsWith(" ") &&
-    !/^\.(\d|inf$|nan$)/i.test(value) &&
+    // The engine reads "_2024" as the number 2024.
+    !/^[._]*\d/.test(value) &&
+    !/^\.(inf|nan)$/i.test(value) &&
     !/^(true|false|null|yes|no|on|off|y|n|~)$/i.test(value);
   if (plain) return value;
   const typed = /^-?(\d+(\.\d+)?|\.\d+)$/.test(value) || /^(true|false)$/.test(value);

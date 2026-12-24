@@ -7,7 +7,7 @@ import { decided, how } from "./lineage";
 import type { Path, Pin } from "./lineage";
 import type { Pipeline, Stage } from "./pipeline";
 import type { Mark } from "./Steps";
-import { count, does, hasProblem, list } from "./words";
+import { LOST, count, does, doubt, hasProblem, list } from "./words";
 
 const HEAD = 2 * PORT;
 const ROW = 28;
@@ -34,6 +34,7 @@ const breaks = (name: string) =>
 export function Graph({
   pipeline,
   counted,
+  filtered,
   stale,
   selected,
   marks,
@@ -45,6 +46,8 @@ export function Graph({
 }: {
   pipeline: Pipeline;
   counted: Map<string, Counted>;
+  /** Only some records are asked for. */
+  filtered: boolean;
   stale: boolean;
   selected: string;
   marks: Map<string, Mark>;
@@ -206,6 +209,7 @@ export function Graph({
             {cards.map(({ stage, lines, notes, more, height }, i) => {
               const { x, y } = box(stage.name);
               const c = counted.get(stage.name);
+              const lost = filtered && c?.followed === false;
               const mark = marks.get(stage.name);
               const on = stage.name === selected;
               const onPath = path?.fields.has(stage.name) || !!notes.length || path?.deciders.has(stage.name);
@@ -220,7 +224,20 @@ export function Graph({
                   <button className="card-head" style={{ height: HEAD }} aria-pressed={on} onClick={() => onSelect(stage)} onKeyDown={(e) => move(e, i)}>
                     <span>
                       <strong title={stage.name}>{breaks(stage.name)}</strong>
-                      {c && <span className={`number ${stale ? "stale" : ""}`}>{count(c.out)}<span className="visually-hidden"> out</span></span>}
+                      {lost ? (
+                        <span className="number" title={LOST}>
+                          <span aria-hidden="true">–</span>
+                          <span className="visually-hidden">. {LOST}</span>
+                        </span>
+                      ) : (
+                        c && (
+                          <span className={`number ${stale ? "stale" : ""}`} title={doubt(c)}>
+                            {doubt(c) && <span aria-hidden="true">≈ </span>}
+                            {count(c.out)}
+                            <span className="visually-hidden"> out{doubt(c) && `. ${doubt(c)}`}</span>
+                          </span>
+                        )
+                      )}
                     </span>
                     <small>
                       {mark?.changed && <em>{mark.changed} </em>}

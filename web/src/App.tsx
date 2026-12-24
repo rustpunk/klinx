@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Failed, post } from "./api";
 import type { Id } from "./api";
 import { explain, host as connect } from "./host";
@@ -55,8 +55,14 @@ function download(name: string, text: string) {
 /** A pipeline that is in no file yet. */
 function Fresh({ host, started, save, downloads, notice, onDirty, onLeave }: { host: Host; started: Started; save: SaveState; downloads?: boolean; notice?: React.ReactNode; onDirty: (dirty: boolean) => void; onLeave: () => void }) {
   const [kept, setKept] = useState(false);
+  // Nothing typed while it is saved would be in the file or on the next screen.
+  const saver = useRef<Element | null>(null);
+  useEffect(() => {
+    if (!save.busy && saver.current instanceof HTMLElement) saver.current.focus();
+  }, [save.busy]);
   const leave = kept ? "Leave this new pipeline? Changes made after you downloaded it will be lost." : "Leave this new pipeline? It is not saved, so it will be lost.";
   return (
+    <div inert={save.busy}>
     <Workbench
       fresh
       host={host}
@@ -69,6 +75,7 @@ function Fresh({ host, started, save, downloads, notice, onDirty, onLeave }: { h
       save={{
         ...save,
         act: (text, inputs) => {
+          saver.current = document.activeElement;
           save.act(text, inputs);
           if (downloads) setKept(true);
         },
@@ -80,6 +87,7 @@ function Fresh({ host, started, save, downloads, notice, onDirty, onLeave }: { h
         ),
       }}
     />
+    </div>
   );
 }
 
@@ -213,7 +221,9 @@ function Workspace() {
   /** The test files of a pipeline that was just saved. */
   const [given, setGiven] = useState<{ path: string; inputs: Inputs }>();
   const host = useMemo(() => connect(false), []);
+  /** Open what the session is at, and give its path. */
   const open = useCallback(async () => {
+    let at: string | undefined;
     setProblem("");
     try {
       const next = await post<Opened>("open");
@@ -221,6 +231,7 @@ function Workspace() {
       setOpened(next);
       setVisit((n) => n + 1);
       setSaving(undefined);
+      at = next.document.id.path;
       if (next.browse)
         // The opened pipeline is usable without this list. Never close it.
         post<{ paths: string[]; creatable?: string[] }>("pipelines", { workspace: next.document.id.workspace, git_ref: next.git_ref ?? undefined })
@@ -233,6 +244,7 @@ function Workspace() {
       if (e instanceof Failed && e.status === 401) setSignIn(true);
       else setProblem(explain(e));
     }
+    return at;
   }, []);
   useEffect(() => void open(), [open]);
   if (signIn) return <SignIn onDone={() => void open()} />;
@@ -253,24 +265,29 @@ function Workspace() {
   );
   if (started) {
     const to = places.includes(place) ? place : places[0];
-    const create = (text: string, inputs: Inputs) => {
+    const create = async (text: string, inputs: Inputs) => {
       setBusy(true);
       setProblem("");
-      post<{ hash: string }>("save-as", { document: id, path: to, text })
-        .then(() => post("select", { document: id, git_ref: opened.git_ref ?? undefined, path: to }))
-        .then(() => {
-          setGiven({ path: to, inputs });
-          setStarted(undefined);
-          return open();
-        })
-        .catch((e) =>
-          setProblem(
-            e instanceof Failed && e.status === 409
-              ? `${to} exists already. Nothing was saved, and the pipeline is still here.`
-              : `${explain(e)} The pipeline is still here, and ${to} may or may not have been written.`,
-          ),
-        )
-        .finally(() => setBusy(false));
+      try {
+        await post("save-as", { document: id, path: to, text });
+      } catch (e) {
+        setBusy(false);
+        return setProblem(
+          e instanceof Failed && e.status === 409
+            ? `${to} exists already, so it was left as it is. The new pipeline is still here.`
+            : `${explain(e)} The pipeline is still here, and ${to} may or may not have been written.`,
+        );
+      }
+      // It is in its file now, whatever happens to the rest.
+      setGiven({ path: to, inputs });
+      await post("select", { document: id, git_ref: opened.git_ref ?? undefined, path: to }).catch(() => undefined);
+      if ((await open()) !== to) {
+        setFiles((all) => (all.includes(to) ? all : [...all, to].sort()));
+        setPlaces((all) => all.filter((p) => p !== to));
+        setProblem(`${to} is saved, but it could not be opened. Choose it from the list of pipelines.`);
+      }
+      setStarted(undefined);
+      setBusy(false);
     };
     const keep = (text: string) => download(started.name, text);
     return (
@@ -286,7 +303,7 @@ function Workspace() {
             ? {
                 label: busy ? "Saving…" : `Save as ${to}`,
                 busy,
-                act: create,
+                act: (text, inputs) => void create(text, inputs),
                 note: places.length > 1 && (
                   <label className="row">
                     <span className="line-label">Save it in</span>

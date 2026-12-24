@@ -25,7 +25,8 @@ export function* records(text: string, delimiter: string): Generator<string[]> {
   let i = text.startsWith("\uFEFF") ? 1 : 0;
   while (i < text.length) {
     let cell = "";
-    if (text[i] === '"') {
+    const quoted = text[i] === '"';
+    if (quoted) {
       for (i++; i < text.length; ) {
         const end = text.indexOf('"', i);
         cell += text.slice(i, end < 0 ? undefined : end);
@@ -43,20 +44,47 @@ export function* records(text: string, delimiter: string): Generator<string[]> {
       if (i < text.length) continue;
       row.push("");
     } else i += text.startsWith("\r\n", i) ? 2 : 1;
-    // Empty lines hold no record.
-    if (row.length > 1 || row[0]) yield row;
+    // An empty line holds no record. A cell of empty quotes is one.
+    if (row.length > 1 || row[0] || quoted) yield row;
     row = [];
   }
 }
 
-const separators = { ",": "commas", ";": "semicolons", "\t": "tabs", "|": "bars" };
+const SEPARATORS = [",", ";", "\t", "|"];
+/** So many records tell which separator a file has. */
+const TRIED = 200;
+
+/** The separator that gives most records as many cells as the first row. That
+ * row alone can hold others, as in "size (s;m;l)". */
+function separator(text: string) {
+  const tried = SEPARATORS.map((by) => {
+    const all = records(text, by);
+    const width: number = all.next().value?.length ?? 0;
+    let [fit, rows] = [0, 0];
+    for (const row of all) {
+      if (row.length === width) fit++;
+      if (++rows === TRIED) break;
+    }
+    return { by, width, fit: rows ? fit / rows : 1 };
+  });
+  // A file of one column has no separator, so any that it does not use will do.
+  const split = tried.filter((t) => t.width > 1 && t.fit >= 0.5);
+  const best = (split.length ? split : tried).reduce((a, b) => (b.fit > a.fit || (b.fit === a.fit && b.width > a.width) ? b : a));
+  return best.by;
+}
+
+function isDay(text: string) {
+  const at = DATE.test(text) ? new Date(`${text}T00:00:00Z`) : undefined;
+  // Browsers move 30 February into March or give no date at all.
+  return !!at && !Number.isNaN(at.getTime()) && at.toISOString().startsWith(text);
+}
 
 /** Only what the engine reads as the same value. A code such as 007 is text. */
 const FORMS: [string, (cell: string) => boolean][] = [
   ["int", (c) => /^(0|-?[1-9]\d{0,14})$/.test(c)],
   ["float", (c) => /^-?(0|[1-9]\d{0,14})(\.\d{1,15})?$/.test(c)],
   ["bool", (c) => /^(true|false)$/i.test(c)],
-  ["date", (c) => DATE.test(c) && new Date(`${c}T00:00:00Z`).toISOString().startsWith(c)],
+  ["date", isDay],
 ];
 
 /** A name that expressions can use, close to the one in the file. */
@@ -71,8 +99,7 @@ export function plainName(text: string, other: string) {
 }
 
 export function readCsv(file: string, text: string): Csv {
-  const first = (d: string) => records(text, d).next().value ?? [];
-  const delimiter = Object.keys(separators).reduce((best, d) => (first(d).length > first(best).length ? d : best), ",");
+  const delimiter = separator(text);
   const all = records(text, delimiter);
   const head: string[] = all.next().value ?? [];
   if (!head.length || text.includes("\0")) throw new Error(`${file} does not hold any rows of text. Choose a CSV file.`);
@@ -132,6 +159,8 @@ export function source(name: string, file: string, csv: Csv) {
 export function starter(file: string, csv: Csv) {
   const name = stepName(file);
   const result = name === "result" ? "result_out" : "result";
+  // A run replaces its error file, so it must not be the one it reads.
+  const errors = file.toLowerCase() === "errors.csv" ? "rejected" : "errors";
   const steps = `${source(name, file, csv)}
 
 - type: sink
@@ -148,7 +177,7 @@ export function starter(file: string, csv: Csv) {
 error_handling:
   strategy: continue
   dlq:
-    path: ./errors.csv
+    path: ./${errors}.csv
 
 nodes:
 ${steps.replace(/^(?=.)/gm, "  ")}`;

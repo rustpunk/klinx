@@ -13,7 +13,7 @@
 //! conservative and never panic.
 
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use clinker_plan::{
     config::{CxlFieldScope, PipelineNode},
@@ -1047,6 +1047,28 @@ pub fn timed(cxl: &str, known: &HashSet<String>) -> Timed {
     let Timed { sets, clears, .. } = &mut found;
     clears.retain(|name| !sets.contains(name));
     found
+}
+
+/// The input fields that a `distinct by` goes by, also through a `let`. A bare
+/// `distinct` goes by every field, so it says nothing about any one of them.
+pub(super) fn distinct_support(statements: &[Statement]) -> BTreeSet<String> {
+    let mut reads = HashSet::new();
+    for statement in statements.iter().rev() {
+        match statement {
+            Statement::Distinct {
+                field: Some(field), ..
+            } => {
+                reads.insert(field.to_string());
+            }
+            Statement::Let { name, expr, .. } => {
+                if reads.remove(&**name) {
+                    expr.support_into(&mut reads);
+                }
+            }
+            _ => {}
+        }
+    }
+    reads.into_iter().collect()
 }
 
 /// A short, lowercase datatype label for inline display on a field row, e.g.

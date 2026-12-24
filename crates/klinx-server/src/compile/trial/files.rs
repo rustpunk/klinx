@@ -41,6 +41,10 @@ pub(crate) struct Read {
     pub files: Vec<String>,
     /// The names of those it does not read.
     pub left_out: Vec<String>,
+    /// A pattern leaves open which folder they are in, so a real run can find
+    /// them under other paths, and in another order.
+    #[serde(default)]
+    pub guessed: bool,
 }
 
 /// A file as a source reads it, with the place of its text among the uploads.
@@ -114,6 +118,7 @@ pub(super) fn choose(
         stage: stage.to_owned(),
         files: chosen.iter().map(|(path, _)| path.clone()).collect(),
         left_out,
+        guessed: folder_is_open(source),
     };
     Ok((chosen, read))
 }
@@ -176,6 +181,16 @@ fn write(path: &Path, upload: &Upload) -> io::Result<()> {
         file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_millis(at))?;
     }
     Ok(())
+}
+
+/// Whether files in more than one folder can fit the pattern. An expression is
+/// tried on every path below the pipeline, so it always leaves that open.
+fn folder_is_open(source: &SourceConfig) -> bool {
+    let folder = source
+        .glob
+        .as_deref()
+        .and_then(|glob| glob.rsplit_once('/'));
+    source.regex.is_some() || folder.is_some_and(|(folder, _)| folder.contains(['*', '?', '[']))
 }
 
 /// A folder that fits the folder part of a `glob`, with a slash at its end.
@@ -305,6 +320,30 @@ fn times(chars: &mut Chars) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pattern_says_whether_it_settles_the_folder() {
+        for (reads, open) in [
+            ("path: ./in/x.csv", false),
+            ("paths: [./a/x.csv, ./b/y.csv]", false),
+            ("glob: '*.csv'", false),
+            ("glob: ./in/may_*.csv", false),
+            ("glob: ./in/*/x.csv", true),
+            ("glob: './**/x.csv'", true),
+            ("glob: 'in/[ab]/x.csv'", true),
+            ("regex: 'x\\.csv$'", true),
+        ] {
+            let text = format!(
+                "pipeline: {{ name: t }}\nnodes:\n  - type: source\n    name: a\n    config:\n      name: a\n      type: csv\n      {reads}\n      schema: [{{ name: id, type: string }}]\n"
+            );
+            let config = clinker_plan::config::parse_config(&text).unwrap();
+            let source = config.nodes.iter().find_map(|node| match &node.value {
+                clinker_plan::config::PipelineNode::Source { config, .. } => Some(&config.source),
+                _ => None,
+            });
+            assert_eq!(folder_is_open(source.unwrap()), open, "{reads}");
+        }
+    }
 
     #[test]
     fn a_folder_is_found_for_a_pattern() {

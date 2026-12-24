@@ -163,6 +163,8 @@ export function outcome(o: Outcome, kind: string): string {
   return kind === "cull" ? "kept" : "passed";
 }
 
+export const LOST = "Records cannot be followed here from these conditions.";
+
 /** Why the counts of a stage are not the whole story, if they are not. */
 export const doubt = (c: Pick<Counted, "seen" | "varies" | "by_time">) =>
   c.varies === "order"

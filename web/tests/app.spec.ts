@@ -190,6 +190,8 @@ test("a pipeline is started from a file, joined with another, and kept until it 
   await page.locator(".add-input input").setInputFiles(csv("products.csv", "Product;Name\nP-1;Lamp\nP-2;Chair\n"));
   await expect(page.locator(".run")).toContainText("3 from lines and 2 from products");
   await expect(page.locator(".form")).toContainText("No step uses these records yet.");
+  await page.locator(".add-input input").setInputFiles(csv("errors.csv", "a\n1\n"));
+  await expect(page.locator(".said")).toContainText("This pipeline writes a file named errors.csv itself");
   await row(page, "lines").locator(".stage-name").click();
   await expect(page.locator(".schema-row", { hasText: "Qty" })).toContainText("or empty");
   await button(page, "Add a step after this one").click();
@@ -211,6 +213,23 @@ test("a pipeline is started from a file, joined with another, and kept until it 
   await button(page, "Leave").click();
   await expect(page.getByLabel("Pipeline")).toHaveValue("order_fulfillment.yaml");
   expect(problems).toEqual([]);
+});
+
+test("a file with an awkward name or content still gives a pipeline that runs", async ({ page, demo }) => {
+  await open(page, demo);
+  let ask = false;
+  page.on("dialog", (d) => void d.accept());
+  for (const [file, text, says] of [
+    ["2024.csv", 'n\n1\n""\n2\n', "3 from _2024"],
+    ["errors.csv", "name (a;b;c),v\nx,1\ny,2\n", "2 from errors"],
+  ]) {
+    if (ask) await button(page, "Leave").click();
+    ask = true;
+    await button(page, "New pipeline").click();
+    await page.getByRole("dialog").locator("input[type=file]").setInputFiles({ name: file, mimeType: "text/csv", buffer: Buffer.from(text) });
+    await expect(page.locator(".run")).toContainText(`Tested on every record: ${says}.`);
+    await expect(row(page, "result")).toContainText(`${says[0]} would be written`);
+  }
 });
 
 test("a pipeline with shared steps says why records are missing", async ({ page, demo }) => {
@@ -1069,6 +1088,13 @@ test("a source that finds its files by a pattern is tested with several", async 
     await expect(form).toContainText("3 files, 2 records");
     await expect(form.locator(".files li")).toHaveText(["in/may_1.csv", "in/may_2.csv"]);
     await expect(form).toContainText("it does not fit the settings of this source: june_1.csv.");
+    await expect(page.locator(".run")).not.toContainText("is a guess");
+    const pattern = form.getByRole("textbox", { name: "Real runs read files like" });
+    await pattern.fill("./*/may_*.csv");
+    await pattern.press("Enter");
+    await expect(form.locator(".files li")).toHaveText(["x/may_1.csv", "x/may_2.csv"]);
+    await expect(page.locator(".run")).toContainText("The folder of the files of scans is a guess.");
+    await expect(form).toContainText("this one is a guess that fits.");
   }, parcels.replace("path: ./scans.csv", "glob: ./in/may_*.csv"));
 });
 
@@ -1679,6 +1705,20 @@ test("the graph tells a field that decides from one that is passed on", async ({
   // Again lets go.
   await field(page, "product_enriched", "category").click();
   await expect(page.locator(".following")).toHaveCount(0);
+});
+
+test("the graph does not show a count where records cannot be followed", async ({ page, demo }) => {
+  await open(page, demo);
+  await row(page, "products").locator(".stage-name").click();
+  await page.getByLabel("Field to search").selectOption("product_code");
+  await page.getByLabel("Value to find").fill("PROD-A");
+  await button(page, "Find").click();
+  await expect(row(page, "product_lookup")).toContainText("Records cannot be followed here");
+  await button(page, "Graph").click();
+  const number = card(page, "product_lookup").locator(".number");
+  await expect(number).toContainText("–");
+  await expect(number).toContainText("Records cannot be followed here from these conditions.");
+  await expect(card(page, "products").locator(".number")).toHaveText(/^1 out/);
 });
 
 test("the graph works from the keyboard", async ({ page, demo }) => {

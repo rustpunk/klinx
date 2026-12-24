@@ -6,7 +6,7 @@ import type { Rail } from "./lanes";
 import { decided, how } from "./lineage";
 import type { Path } from "./lineage";
 import type { Pipeline, Stage } from "./pipeline";
-import { became, count, does, doubt, isProblem, outcome } from "./words";
+import { LOST, became, count, does, doubt, isProblem, outcome } from "./words";
 
 const LANE = 18;
 const x = (lane: number) => 17 + lane * LANE;
@@ -172,7 +172,7 @@ export function Steps({
                 </button>
                 {!compact &&
                   (c && filtered && c.followed === false ? (
-                    <div className="outcomes quiet">Records cannot be followed here from these conditions.</div>
+                    <div className="outcomes quiet">{LOST}</div>
                   ) : c && !empty ? (
                     <Outcomes stage={c} most={most} filtered={filtered} onPick={(k, alone) => onOutcome(s, k, alone)} />
                   ) : (

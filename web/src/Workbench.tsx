@@ -17,7 +17,7 @@ import { explain } from "./host";
 import type { Data, Host, Opened } from "./host";
 import { Pick, Tabs } from "./parts";
 import { PickCsv } from "./PickCsv";
-import { read, stepless } from "./pipeline";
+import { read, replaced, sameFile, stepless } from "./pipeline";
 import type { Stage } from "./pipeline";
 import { source, stepName } from "./start";
 import { Steps } from "./Steps";
@@ -370,6 +370,8 @@ export function Workbench({
 
   const sources = shown?.result.stages.filter((s) => s.kind === "source") ?? [];
   const tested = sources.length ? `Tested on every record: ${list(sources.map((s) => `${count(s.received)} from ${s.name}`))}.` : "";
+  const guessed = shown?.result.inputs.filter((u) => u.guessed).map((u) => u.stage) ?? [];
+  const guess = guessed.length > 0 && `The folder of the files of ${list(guessed)} is a guess. In a real run, their order and rules that read their path can give another result.`;
   const which = fresh ? "Your new pipeline." : dirty ? "Your unsaved draft." : "The saved version.";
   const refused = run.state === "refused" ? whyRefused(run.why) : undefined;
   const missing = run.state === "refused" && typeof run.why === "object" && "missing_input" in run.why ? run.why.missing_input : undefined;
@@ -436,11 +438,11 @@ export function Workbench({
           </span>
         ) : failure ? (
           <span>
-            <strong>{fails(varies)}.</strong> No output would be finished. {reason(failure)} {again(varies)}
+            <strong>{fails(varies)}.</strong> No output would be finished. {reason(failure)} {again(varies)} {guess}
           </span>
         ) : (
           <span>
-            <strong>{which}</strong> {tested} Nothing was written to the outputs. {again(varies)}
+            <strong>{which}</strong> {tested} Nothing was written to the outputs. {again(varies)} {guess}
           </span>
         )}
         {(run.state === "failed" || runs.waiting) && <button onClick={runs.start}>Test {runs.waiting ? "this draft" : "again"}</button>}
@@ -567,6 +569,7 @@ export function Workbench({
                 {path ? (
                   <>
                     Following <strong className="code">{pin.field}</strong> of <strong className="code">{pin.stage}</strong> through {count(path.fields.size)} {path.fields.size === 1 ? "step" : "steps"}
+                    {path.unsure && ". Some links of this pipeline are not known, so the way can be longer"}
                   </>
                 ) : (
                   <>
@@ -581,6 +584,7 @@ export function Workbench({
             <Graph
               pipeline={pipeline}
               counted={failure ? new Map([...counted].filter(([, c]) => c.outcomes.some((o) => o.total))) : counted}
+              filtered={filtered}
               stale={stale && !!shown}
               selected={stage.name}
               marks={marks}
@@ -665,6 +669,8 @@ export function Workbench({
                   label="Add an input file"
                   onPick={(file, csv, given) => {
                     if (broken) return setSaid(elsewhere);
+                    if (replaced(pipeline).some((path) => sameFile(path, file)))
+                      return setSaid(`This pipeline writes a file named ${file} itself, so a run would replace the one you add. Give one of them another name.`);
                     const name = freeName(pipeline, stepName(file));
                     if (!edit(insertSource(text, pipeline, name, source(name, file, csv)), name)) return;
                     onData(name, given);
