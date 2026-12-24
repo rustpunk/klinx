@@ -90,7 +90,15 @@ export function insert(
   const now = read(linked);
   if (!now) return;
   const gap = /\n[ \t]*\r?\n[ \t]*(#.*\n[ \t]*)*- /.test(text.slice(now.list.from)) ? "\n" : "";
-  return insertItem(linked, now.list, after.index, gap + entry(step, from));
+  return grown(pipeline, step, insertItem(linked, now.list, after.index, gap + entry(step, from)));
+}
+
+/** The text, if it has the new step and all the others. */
+function grown(pipeline: Pipeline, step: NewStep, text: Edit): Edit {
+  const now = text === undefined ? undefined : read(text);
+  const all = [...pipeline.stages.map((s) => s.name), step.name].sort();
+  const has = now?.stages.map((s) => s.name).sort();
+  return has && all.length === has.length && all.every((name, i) => name === has[i]) ? text : undefined;
 }
 
 /** Put a step in front of one that writes its records. */
@@ -101,7 +109,7 @@ export function insertBefore(text: string, pipeline: Pipeline, stage: Stage, ste
   const linked = relink(text, [{ at: input.at, to: step.name }]);
   const now = read(linked);
   if (!now) return;
-  return insertItem(linked, now.list, stage.index - 1, "\n" + entry(step, spell(input)));
+  return grown(pipeline, step, insertItem(linked, now.list, stage.index - 1, "\n" + entry(step, spell(input))));
 }
 
 /** The input whose records go on when the step is gone. */

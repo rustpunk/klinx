@@ -73,6 +73,7 @@ function character(text: string, byte: number) {
 
 function whyRefused(why: Refused["refused"]): [string, string?] {
   if (why === "external") return ["This pipeline runs shared steps from another file. Test runs cannot include those yet, so records are not shown."];
+  if (why === "file_names") return ["This pipeline uses the names of its files, and one source reads several. A test has one file for each source, so its result could be wrong."];
   if (why === "limit") return ["This test needed more time or memory than a test run may use. Test with a smaller file. If the pipeline sets a low memory limit, raise it."];
   if (why === "too_large") return ["The test files are too large together. Use less than 32 MB."];
   if ("together" in why) {
@@ -680,4 +681,3 @@ function diffLines(before: string, after: string): number[] {
   const gone = [...left.values()].reduce((n, v) => n + v, 0);
   return gone > added.length ? Array.from({ length: gone }, (_, i) => i) : added.length ? added : [0];
 }
-

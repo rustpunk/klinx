@@ -69,10 +69,10 @@ A test run evaluates one draft on given data and keeps what every stage did, so 
 | `trial/start` | Run a draft. Sources take the text sent with the request, an assigned data file, or in the demo the bundled file. |
 | `trial/ask` | Ask about one run: stage totals, a page of records, a breakdown by field, one record with its input, or the difference from another run. |
 
-The demo has the same routes under `demo/`. Conditions sent with a question narrow every stage to the records that meet them, before and after that stage.
+The demo has the same routes under `demo/`. Conditions sent with a question narrow every stage to where the records that meet them came from, and everywhere those went, also on other branches.
 
-- The engine runs in the same limited process as a compile. The server adds a private output to each stage and reads those, so counts come from the engine and not from a second evaluation.
-- Two runs work at a time, apart from the slots that compiles use, and a few more may wait. Beyond that the server answers 503.
+- The engine runs in a limited process, as a compile does, with room for larger files: 3 GiB of memory and 60 seconds. The server adds a private output to each stage and reads those, so counts come from the engine and not from a second evaluation.
+- Two runs work at a time, apart from the slots that compiles use, and at most ten are received, waiting or running. Beyond that the server answers 503. A request has two minutes to send its files.
 - Every record a run would list as an error is kept with its reason, value, source row and fields, and can be read in pages. The client lists them under Rejected, next to the records held back by filters, repeats, look-ups, removed groups and splits. Errors the pipeline names no file for are included and marked as listed nowhere.
 - When one failure withholds a whole group or file, stages cannot be counted. The rejected records can still be read.
 - `validations:` blocks are accepted by Clinker but not run (rustpunk/clinker#1336). The client says so instead of implying the checks passed.

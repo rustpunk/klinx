@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { connect } from "node:net";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -658,6 +659,23 @@ test("a commit that fails keeps its message, and refusals give the reason", asyn
   });
 });
 
+test("unfinished uploads take places, and a refused one is told so", async () => {
+  const server = await serve(["--demo", "dist"]);
+  const at = new URL(server.url);
+  const body = (size: number) => JSON.stringify({ document: { workspace: "demo", path: "none.yaml" }, text: "x".repeat(size), inputs: {} });
+  const headers = { "content-type": "application/json", "x-klinx": "1", origin: server.url };
+  const send = async (size: number) => (await fetch(`${server.url}/api/v1/demo/trial/start`, { method: "POST", headers, body: body(size) })).status;
+  const open = Array.from({ length: 10 }, () => connect(Number(at.port), at.hostname));
+  for (const socket of open)
+    socket.write(`POST /api/v1/demo/trial/start HTTP/1.1\r\nHost: ${at.host}\r\nOrigin: ${server.url}\r\nX-Klinx: 1\r\nContent-Type: application/json\r\nContent-Length: 60000000\r\n\r\n{`);
+  await expect.poll(() => send(10)).toBe(503);
+  // A large one is read to its end, so its sender sees the answer.
+  for (let i = 0; i < 5; i++) expect(await send(20_000_000)).toBe(503);
+  for (const socket of open) socket.destroy();
+  await expect.poll(() => send(10)).toBe(200);
+  server.stop();
+});
+
 /** Parcels, where one bad scan rejects every scan of its parcel. */
 const parcels = `pipeline:
   name: parcels
@@ -814,7 +832,7 @@ test("errors and records held back by rules are listed apart, with where they go
     await expect(table).toContainText("an hour");
 
     await expect(view.getByRole("heading", { name: "1 record held back by rules" })).toBeVisible();
-    await expect(view.getByRole("listitem").filter({ hasText: "attended" })).toContainText("keeps records where status is not cancelled. Not written anywhere.");
+    await expect(view.getByRole("listitem").filter({ hasText: "attended" })).toContainText("keeps records where status is not cancelled. Not passed on.");
     await expect(view.getByRole("listitem").filter({ hasText: "review" })).toContainText("minutes is more than 240. Written to review.csv.");
     await expect(view).toContainText("The check under validations in dated does not run yet.");
 

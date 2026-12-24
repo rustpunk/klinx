@@ -52,8 +52,8 @@ function consequence(o: Outcome, stage: Stage, listed: boolean, one = false) {
   if (o.kind === "unmatched") return `${they} ${one ? "continues" : "continue"} with the looked-up fields empty.`;
   if (o.kind === "stopped" && !listed) return `A real run would carry on without ${them}. This pipeline names no file for errors, so nothing would list ${them}.`;
   if (o.kind === "stopped") return `A real run would list ${them} in its errors file and carry on without ${them}.`;
-  if (o.reason === "no_match") return `${they} ${one ? "is" : "are"} not written to any output or listed as ${one ? "an error" : "errors"}.`;
-  if (o.reason === "filter") return `${they} did not fit the rule in ${stage.name}, so ${one ? "it is" : "they are"} not written anywhere.`;
+  if (o.reason === "no_match") return `${stage.name} does not pass ${them} on, and ${they.toLowerCase()} ${one ? "is not listed as an error" : "are not listed as errors"}.`;
+  if (o.reason === "filter") return `${they} did not fit the rule in ${stage.name}, which does not pass ${them} on.`;
 }
 
 export function Records(props: Shared & { wide: boolean; onFix: () => void; onErrors: () => void }) {

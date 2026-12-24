@@ -7,7 +7,7 @@ use crate::compile::trial::{Input, Kind, Leaves, ORIGIN, ROW, Report, Stage, Sto
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 const NONE: u32 = u32::MAX;
 const PAGE: usize = 200;
@@ -257,6 +257,16 @@ pub(super) struct Sort {
 
 type Marks = Vec<Vec<bool>>;
 
+/// What the engine says became of a record that did not leave a stage.
+enum Fate {
+    /// It failed, with this error.
+    Stopped(u32),
+    /// No error names it.
+    Unnamed,
+    /// An error may be about this record or about another one.
+    Unclear,
+}
+
 /// Builds tables while watching how much room they take.
 struct Builder {
     cells: Vec<Cell>,
@@ -414,8 +424,7 @@ impl Capture {
             for (at, stop) in rejected {
                 let mut record = named(stop);
                 // The error output does not tell a blank value from none.
-                let given: std::collections::HashSet<_> =
-                    record.iter().map(|(name, _)| name.clone()).collect();
+                let given: HashSet<_> = record.iter().map(|(name, _)| name.clone()).collect();
                 record.extend(
                     result
                         .columns
@@ -595,15 +604,21 @@ impl Capture {
         if stage.kind == Kind::Sink {
             level.outcomes.push(plain("written", "written"));
             let mut reasons = BTreeMap::new();
+            let mut told = HashSet::new();
             for parent in &arrived {
                 if let Some(event) = source(parent) {
-                    // Writing can fail as well. Say so only for a record that
-                    // cannot be mistaken for another from the same row.
-                    let stop = self.stop(&event, stops, &by_row, true);
-                    let outcome = stop.map_or(0, |stop| {
-                        level.stops.insert(level.events.len() as u32, stop);
-                        level.stopped(&mut reasons, &self.stops[stop as usize])
-                    });
+                    // Writing can fail as well.
+                    let outcome = match self.fate(parent, &event, stops, &by_row, &mut told) {
+                        Fate::Stopped(stop) => {
+                            level.stops.insert(level.events.len() as u32, stop);
+                            level.stopped(&mut reasons, &self.stops[stop as usize])
+                        }
+                        Fate::Unnamed => 0,
+                        Fate::Unclear => {
+                            level.seen = false;
+                            continue;
+                        }
+                    };
                     level.events.push(Event {
                         outcome,
                         parent: *parent,
@@ -611,11 +626,12 @@ impl Capture {
                     });
                 }
             }
+            level.seen &= self.explained(stops, &told, false);
             level.fields = self.fields(&level.events);
             return level;
         }
         // Which arriving records of a lookup found a match.
-        let matched: Option<std::collections::HashSet<(u32, u32)>> = stage.matched.map(|at| {
+        let matched: Option<HashSet<(u32, u32)>> = stage.matched.map(|at| {
             let table = &self.tables[at];
             (0..table.len)
                 .map(|i| find(self.number(table.row[i]), self.origin(table.origin[i])))
@@ -695,21 +711,23 @@ impl Capture {
         }
         level.fields = self.fields(&level.events);
         if grouping {
+            let groups = level.events.len();
+            let clear = self.endings(&mut level, &arrived, built, stops, &by_row, false);
             // A total that could not be worked out leaves no group behind, and
             // the engine does not say which.
-            level.seen &= !stops
-                .into_iter()
-                .flat_map(HashMap::values)
-                .flatten()
-                .any(|s| self.stops[*s as usize].reason == "aggregate_finalize");
-            let groups = level.events.len();
-            self.endings(&mut level, &arrived, built, stops, &by_row, false);
-            let ended: std::collections::HashSet<_> = level.events[groups..]
+            level.seen &= clear
+                && !stops
+                    .into_iter()
+                    .flat_map(HashMap::values)
+                    .flatten()
+                    .any(|s| self.stops[*s as usize].reason == "aggregate_finalize");
+            let ended: HashSet<_> = level.events[groups..]
                 .iter()
                 .map(|e| (e.parent.stage, e.parent.event))
                 .collect();
             arrived.retain(|p| !ended.contains(&(p.stage, p.event)));
-            level.traced = !stage.selects && self.join(&mut level, groups, &arrived, built);
+            level.traced =
+                clear && !stage.selects && self.join(&mut level, groups, &arrived, built);
         }
         // After a failure, a record that did not leave may only be unfinished.
         if stage.kind != Kind::Source
@@ -718,7 +736,7 @@ impl Capture {
             && level.seen
             && self.failure.is_none()
         {
-            self.endings(&mut level, &arrived, built, stops, &by_row, true);
+            level.seen = self.endings(&mut level, &arrived, built, stops, &by_row, true);
         } else if stage.kind == Kind::Source {
             level.received = level.events.len() as u64;
         }
@@ -797,32 +815,63 @@ impl Capture {
         }
     }
 
-    /// The rejected record that an arriving one became, if it did. With
-    /// `single`, only when no other record came from the same source row.
-    fn stop(
+    /// What the engine's error rows say about a record that arrived. A row names
+    /// only the source record, which can have reached a stage more than once.
+    fn fate(
         &self,
+        parent: &Parent,
         from: &Event,
         stops: Rejected<'_>,
         by_row: &ByRow<'_>,
-        single: bool,
-    ) -> Option<u32> {
+        told: &mut HashSet<u32>,
+    ) -> Fate {
+        let Some(stops) = stops.filter(|s| !s.is_empty()) else {
+            return Fate::Unnamed;
+        };
         let table = &self.tables[from.table as usize];
-        let row = self.number(table.row[from.row as usize])?;
+        let Some(row) = self.number(table.row[from.row as usize]) else {
+            return Fate::Unclear;
+        };
         let origin = self.origin(table.origin[from.row as usize]);
-        let found = stops?.get(&row)?;
-        let all = by_row.get(&row)?;
-        let alone = all.len() == 1;
-        if single && all.iter().filter(|(_, o)| *o == origin).count() > 1 {
-            return None;
-        }
-        found
-            .iter()
-            .find(|s| alone || origin.is_some_and(|o| self.stops[**s as usize].origin == o))
+        let found: Vec<u32> = stops
+            .get(&row)
+            .into_iter()
+            .flatten()
+            .filter(|s| origin.is_none_or(|o| self.stops[**s as usize].origin == o))
             .copied()
+            .collect();
+        let Some(first) = found.first() else {
+            return Fate::Unnamed;
+        };
+        let rivals: Vec<_> = by_row
+            .get(&row)
+            .into_iter()
+            .flatten()
+            .filter(|(_, o)| o.is_none() || origin.is_none() || *o == origin)
+            .collect();
+        if rivals.len() <= 1 {
+            told.extend(&found);
+            return Fate::Stopped(*first);
+        }
+        // Each of them failed, and in the same way, so it does not matter
+        // which error belongs to which.
+        let said = |s: &u32| {
+            let s = &self.stops[*s as usize];
+            (&s.reason, &s.field, &s.value, &s.detail)
+        };
+        if found.len() == rivals.len()
+            && found.iter().all(|s| said(s) == said(first))
+            && let Some(at) = rivals.iter().position(|(p, _)| p == parent)
+        {
+            told.insert(found[at]);
+            return Fate::Stopped(found[at]);
+        }
+        Fate::Unclear
     }
 
     /// Records that arrived and did not leave, with the engine's reason.
-    /// Unless `silent`, only those for which the engine gave one.
+    /// Unless `silent`, only those for which the engine gave one. Returns
+    /// whether that accounts for all of them.
     fn endings(
         &self,
         level: &mut Level,
@@ -831,8 +880,10 @@ impl Capture {
         stops: Rejected<'_>,
         by_row: &ByRow<'_>,
         silent: bool,
-    ) {
-        let left: std::collections::HashSet<_> = level
+    ) -> bool {
+        let mut clear = true;
+        let mut told = HashSet::new();
+        let left: HashSet<_> = level
             .events
             .iter()
             .map(|e| (e.parent.stage, e.parent.event))
@@ -850,13 +901,17 @@ impl Capture {
                 continue;
             };
             let event = level.events.len() as u32;
-            let outcome = match self.stop(&from, stops, by_row, false) {
-                Some(stop) => {
+            let outcome = match self.fate(parent, &from, stops, by_row, &mut told) {
+                Fate::Unclear => {
+                    clear = false;
+                    continue;
+                }
+                Fate::Stopped(stop) => {
                     level.stops.insert(event, stop);
                     level.stopped(&mut reasons, &self.stops[stop as usize])
                 }
-                None if !silent => continue,
-                None => *unexplained.get_or_insert_with(|| {
+                Fate::Unnamed if !silent => continue,
+                Fate::Unnamed => *unexplained.get_or_insert_with(|| {
                     level.outcomes.push(Outcome {
                         key: "left_out".into(),
                         kind: "left_out",
@@ -880,6 +935,20 @@ impl Capture {
                 ..from
             });
         }
+        // A failed look-up also names the records that were looked up. One that
+        // tries every match can fail for some and pass its record on for others.
+        let lookup = level.stage.kind == Kind::Combine;
+        clear && self.explained(stops, &told, lookup)
+    }
+
+    /// Whether every error of a stage was matched with a record. With `own`,
+    /// only those of records that failed themselves.
+    fn explained(&self, stops: Rejected<'_>, told: &HashSet<u32>, own: bool) -> bool {
+        stops
+            .into_iter()
+            .flat_map(HashMap::values)
+            .flatten()
+            .all(|s| told.contains(s) || (own && !self.stops[*s as usize].own))
     }
 
     /// Give every arriving record its group. The engine can split one key
@@ -1030,12 +1099,30 @@ impl Capture {
         Some(all)
     }
 
-    /// Mark where the chosen records came from, then what became of them.
+    /// Mark where the chosen records came from, then every place that those
+    /// and the chosen ones went to.
     fn spread(&self, marks: &mut Marks, at: usize) {
         let order = self.order();
         let place = order.iter().position(|i| *i == at).unwrap_or(0);
+        let mut settled = vec![false; self.levels.len()];
+        settled[at] = true;
+        // A split can send one record several ways. The condition decides what
+        // is shown here, but the record still went to the others.
+        let mut chosen = marks[at].clone();
+        self.copies(at, &mut chosen);
         for i in order[..=place].iter().rev() {
+            if !settled[*i] {
+                continue;
+            }
             let level = &self.levels[*i];
+            for input in &level.stage.inputs {
+                if let Some(from) = self.find(&input.stage) {
+                    settled[from] = true;
+                }
+            }
+            if *i != at {
+                self.copies(*i, &mut marks[*i]);
+            }
             for ((stage, event), group) in &level.joined {
                 if marks[*i][*group as usize] {
                     marks[*stage as usize][*event as usize] = true;
@@ -1047,26 +1134,51 @@ impl Capture {
                 }
             }
         }
-        let mut below = vec![false; self.levels.len()];
-        below[at] = true;
-        for i in &order[place + 1..] {
+        std::mem::swap(&mut marks[at], &mut chosen);
+        for i in order.iter().filter(|i| **i != at) {
             let level = &self.levels[*i];
+            // Where a chosen record passed this stage before, what the stage
+            // made of it is known. Another copy may have come here as well.
+            let known: HashSet<_> = level
+                .events
+                .iter()
+                .zip(&marks[*i])
+                .filter(|(_, mark)| settled[*i] && **mark)
+                .map(|(e, _)| (e.parent.stage, e.parent.event))
+                .collect();
             for ((stage, event), group) in &level.joined {
-                if below[*stage as usize] && marks[*stage as usize][*event as usize] {
+                if marks[*stage as usize][*event as usize] {
                     marks[*i][*group as usize] = true;
-                    below[*i] = true;
                 }
             }
             for (index, event) in level.events.iter().enumerate() {
                 let p = event.parent;
                 if p != UNKNOWN
-                    && below[p.stage as usize]
                     && marks[p.stage as usize][p.event as usize]
+                    && !known.contains(&(p.stage, p.event))
                 {
                     marks[*i][index] = true;
-                    below[*i] = true;
                 }
             }
+        }
+        marks[at] = chosen;
+    }
+
+    /// Mark what a split made of a record in all of its outputs, if in one.
+    fn copies(&self, at: usize, marks: &mut [bool]) {
+        let level = &self.levels[at];
+        if level.stage.kind != Kind::Route {
+            return;
+        }
+        let sent: HashSet<_> = level
+            .events
+            .iter()
+            .zip(marks.iter())
+            .filter(|(e, mark)| **mark && e.parent != UNKNOWN)
+            .map(|(e, _)| (e.parent.stage, e.parent.event))
+            .collect();
+        for (mark, event) in marks.iter_mut().zip(&level.events) {
+            *mark |= sent.contains(&(event.parent.stage, event.parent.event));
         }
     }
 
@@ -1088,6 +1200,8 @@ impl Capture {
             Reach::Followed if input.lookup || !level.traced => Reach::Lost,
             other => other,
         };
+        // The other ways such a split sent the same record are unknown too.
+        let blind = |level: &Level| level.stage.kind == Kind::Route && !level.traced;
         let raise = |to: &mut Reach, by: Reach| {
             if by > *to {
                 *to = by;
@@ -1101,15 +1215,15 @@ impl Capture {
                 }
             }
         }
-        // Stages before this one were settled above. Start again from here.
+        // Records went on from the stages settled above to all the others.
         let before = reach.clone();
-        for i in &order[place + 1..] {
+        for i in order.iter().filter(|i| before[**i] == Reach::Apart) {
             for input in &self.levels[*i].stage.inputs {
-                let from = self
-                    .find(&input.stage)
-                    .filter(|f| *f == at || before[*f] == Reach::Apart);
-                if let Some(from) = from {
-                    let by = step(&self.levels[*i], input, reach[from]);
+                if let Some(from) = self.find(&input.stage) {
+                    let by = match reach[from] {
+                        Reach::Followed if blind(&self.levels[from]) => Reach::Lost,
+                        reached => step(&self.levels[*i], input, reached),
+                    };
                     raise(&mut reach[*i], by);
                 }
             }
@@ -1180,7 +1294,7 @@ impl Capture {
                     .filter(|(o, _)| !o.ends)
                     .map(|(_, c)| c.1)
                     .sum();
-                let before: std::collections::HashSet<_> = level
+                let before: HashSet<_> = level
                     .stage
                     .inputs
                     .iter()
@@ -1377,7 +1491,7 @@ impl Capture {
             .fields
             .iter()
             .filter_map(|field| {
-                let mut values = std::collections::HashSet::new();
+                let mut values = HashSet::new();
                 for id in sample {
                     let cell = self.cell(&level.events[*id as usize], field);
                     values.insert(cell.map_or("", Cell::text));

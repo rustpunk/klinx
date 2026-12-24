@@ -17,7 +17,7 @@ export type Mapping = Span & { kind: "map"; flow: boolean; pairs: Pair[] };
 export type Sequence = Span & { kind: "seq"; flow: boolean; items: Item[] };
 type Item = Span & { value: Yaml | null };
 /** Valid YAML this module does not interpret, such as an alias or a tag. */
-type Other = Span & { kind: "other"; block?: boolean };
+type Other = Span & { kind: "other"; end: number };
 export type Yaml = Scalar | Mapping | Sequence | Other;
 
 export type Path = readonly (string | number)[];
@@ -48,6 +48,7 @@ export function parse(text: string): Yaml | undefined {
   const read = (node: Syntax) => text.slice(node.from, node.to);
   const span = ({ from, to }: Syntax): Span => ({ from, to });
 
+  const other = (node: Syntax): Other => ({ ...span(node), kind: "other", end: ending(node) });
   function convert(node: Syntax): Yaml {
     const at = span(node);
     // The parser names plain values by their type, such as IntLiteral.
@@ -59,19 +60,19 @@ export function parse(text: string): Yaml | undefined {
       case "Literal": {
         const raw = read(node);
         // A plain value can continue on further lines. Leave those alone.
-        if (/[\r\n]/.test(raw)) return { ...at, kind: "other" };
+        if (/[\r\n]/.test(raw)) return other(node);
         return { ...at, kind: "scalar", value: raw, style: "plain" };
       }
       case "QuotedLiteral": {
         const value = unquote(read(node));
-        if (value === undefined) return { ...at, kind: "other" };
+        if (value === undefined) return other(node);
         return { ...at, kind: "scalar", value, style: "quoted" };
       }
       case "BlockLiteral": {
         const header = node.getChild("BlockLiteralHeader");
         const content = node.getChild("BlockLiteralContent");
         if (!header || !content || !/^\|[+-]?$/.test(read(header).trim()))
-          return { ...at, kind: "other", block: true };
+          return other(node);
         // Include the indentation of the first line, so each line of the
         // block can be measured the same way.
         const from = text.indexOf("\n", header.to) + 1;
@@ -96,9 +97,9 @@ export function parse(text: string): Yaml | undefined {
           const label = pair.getChild("Key")?.firstChild;
           const key = label ? convert(label) : undefined;
           if (key?.kind !== "scalar" || key.value === "<<")
-            return { ...at, kind: "other" };
+            return other(node);
           if (pairs.some((p) => p.key === key.value))
-            return { ...at, kind: "other" };
+            return other(node);
           let value = pair.getChild(":")?.nextSibling ?? null;
           while (value?.name === "Comment") value = value.nextSibling;
           pairs.push({
@@ -123,7 +124,7 @@ export function parse(text: string): Yaml | undefined {
         return { ...at, kind: "seq", flow: node.name === "FlowSequence", items };
       }
     }
-    return { ...at, kind: "other" };
+    return other(node);
   }
 
   let root = documents[0].firstChild;
@@ -346,27 +347,33 @@ function removeLines(text: string, node: Pair | Item) {
   return text.slice(0, start) + text.slice(end);
 }
 
-/** Where the block of text that ends a node stops, if one does. A line that
- * looks like a comment belongs to such a block. */
-function literalEnd(node?: Yaml | Pair | Item | null): number {
+/** Where the last value in a node stops. The parser counts comments that
+ * follow as part of a node, but not as part of a single value. */
+function ending(node: Syntax): number {
+  if (/^(Flow|.*Literal$)/.test(node.name)) return node.to;
+  let last = node.lastChild;
+  while (last?.name === "Comment") last = last.prevSibling;
+  return last ? ending(last) : node.to;
+}
+
+/** As `ending`, for a converted node. A line of a text can look like a
+ * comment, and must not be taken for one. */
+function valueEnd(node?: Yaml | Pair | Item | null): number {
   if (!node) return 0;
-  if ("kind" in node) {
-    if (node.kind === "map") return literalEnd(node.pairs.at(-1));
-    if (node.kind === "seq") return literalEnd(node.items.at(-1));
-    const block = node.kind === "scalar" ? node.style === "literal" : node.block;
-    return block ? node.to : 0;
-  }
-  return literalEnd(node.value);
+  if (!("kind" in node)) return valueEnd(node.value);
+  if (node.kind === "other") return node.end;
+  if (node.kind === "scalar" || node.flow) return node.to;
+  return valueEnd(node.kind === "map" ? node.pairs.at(-1) : node.items.at(-1));
 }
 
 /** Where a node's own text ends, without the blank lines and comments that
  * the parser counts as part of it. A comment on its last line is its own. */
 export function contentEnd(text: string, node: Yaml | Pair | Item) {
-  const literal = literalEnd(node);
+  const last = valueEnd(node);
   const lines = text.slice(node.from, node.to).split("\n");
   while (
     lines.length > 1 &&
-    node.from + lines.join("\n").length > literal &&
+    node.from + lines.join("\n").length > last &&
     /^\s*(#.*)?$/.test(lines.at(-1)!)
   )
     lines.pop();

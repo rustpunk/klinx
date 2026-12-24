@@ -353,7 +353,7 @@ function LookUp(props: FormProps) {
   const known = counted?.traced && !counted.outcomes.some((o) => o.kind === "passed" || (o.reason && o.reason !== "no_match"));
   const choices: [string, string, string, string][] = [
     ["null_fields", "Keep the record.", `Fields from ${names} stay empty.`, `${count(missing)} kept`],
-    ["skip", "Leave the record out.", "It is not written to any output or listed as an error.", `${count(missing)} left out`],
+    ["skip", "Leave the record out.", "It goes no further from here and is not listed as an error.", `${count(missing)} left out`],
     ["error", "Fail the whole run.", "Nothing is finished, even for records that matched.", missing ? "this data would fail" : "this data is fine"],
   ];
   const sideFields = (side: string) => fieldsOf(stage.inputs.find((i) => i.role === side.split(".")[0])?.stage ?? "");
@@ -529,7 +529,7 @@ export function StageForm(props: FormProps) {
         <div className="stack">
           <h3>Keep records where</h3>
           <Conditions source={filter.body} fields={arriving} settings={pipeline.settings} onChange={(v) => put(filter, `filter ${v}`)} />
-          <span className="hint">The rest are left out. They are not written anywhere.</span>
+          <span className="hint">The rest are left out. They go no further from here.</span>
         </div>
       )}
       {stage.kind === "transform" && (!filter || all.length > 1) && <Fields_ props={props} />}
@@ -605,4 +605,3 @@ export function StageForm(props: FormProps) {
     </div>
   );
 }
-

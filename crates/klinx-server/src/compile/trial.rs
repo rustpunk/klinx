@@ -169,6 +169,9 @@ pub(crate) enum Refusal {
     /// The pipeline reads shared steps, remote data or other files.
     External,
     MissingInput(String),
+    /// The pipeline uses the names of its files and reads several from one
+    /// source, of which a test has only one.
+    FileNames,
     /// Keeping the records of every stage took more than a test run may use.
     Limit,
 }
@@ -279,10 +282,20 @@ fn run(most: u64, pass: Pass, request: &Request, root: &Path) -> Outcome {
             "Environment interpolation and NUL bytes are unsupported.".into(),
         ));
     }
-    let config = clinker_plan::config::parse_config_without_env(&request.text)
+    let mut config = clinker_plan::config::parse_config_without_env(&request.text)
         .map_err(|e| Refusal::Invalid(e.to_string()))?;
     if !klinx_core::snapshot::independent(&request.text, &config) {
         return Err(Refusal::External);
+    }
+    let names = ["$source.file", "$source.path"];
+    let several = config.nodes.iter().any(|n| match &n.value {
+        PipelineNode::Source { config, .. } => {
+            config.source.paths.as_ref().is_some_and(|p| p.len() > 1)
+        }
+        _ => false,
+    });
+    if several && names.iter().any(|n| request.text.contains(n)) {
+        return Err(Refusal::FileNames);
     }
     if request.text.contains(TAP) {
         return Err(Refusal::Invalid(format!(
@@ -295,18 +308,23 @@ fn run(most: u64, pass: Pass, request: &Request, root: &Path) -> Outcome {
             .compile(&context)
             .map_err(|all| Refusal::Invalid(messages(&all)))
     };
-    let written = compile(&config)?;
+    // Checked with the paths it names, which the stand-ins then replace.
+    compile(&config)?;
+    size_files(&config, &request.inputs, root)
+        .map_err(|e| Refusal::Invalid(format!("The test could not be prepared: {e}")))?;
+    let named = config.clone();
+    use_sizes(&mut config);
     let mut stages: Vec<Stage> = config.nodes.iter().map(|n| stage(&n.value)).collect();
     let data = Data {
         most,
-        nodes: &config,
+        nodes: &named,
         inputs: &request.inputs,
         root,
     };
     let handling = &config.error_handling;
     let mut tables: Vec<Shared> = vec![];
     let (failure, found) = match pass {
-        Pass::Written => data.run(&written, &config, &[])?,
+        Pass::Written => data.run(&compile(&config)?, &config, &[])?,
         Pass::Rejected => {
             // Listing every rejected record changes no decision about them.
             // The limits are left out, because one would end the list early.
@@ -316,7 +334,6 @@ fn run(most: u64, pass: Pass, request: &Request, root: &Path) -> Outcome {
             data.run(&compile(&listed)?, &listed, &[])?
         }
         Pass::Stages => {
-            drop(written);
             // Try every attachment together. One the planner rejects must not
             // cost the others, so only then is each checked on its own.
             let mut taps = attachments(&stages);
@@ -449,10 +466,17 @@ impl Data<'_> {
                     .inputs
                     .get(&header.name)
                     .ok_or_else(|| Refusal::MissingInput(header.name.clone()))?;
+                // Rules can read the name of the file, as `$source.file`.
+                let source = &config.source;
+                let named = source
+                    .path
+                    .as_ref()
+                    .or_else(|| source.paths.as_ref()?.first())
+                    .unwrap_or(&header.name);
                 readers.insert(
-                    config.source.name.clone(),
+                    source.name.clone(),
                     clinker_exec::executor::single_file_reader(
-                        PathBuf::from(&header.name),
+                        PathBuf::from(named),
                         Box::new(Cursor::new(text.clone().into_bytes())),
                     ),
                 );
@@ -667,6 +691,7 @@ fn attach(text: &str, original: &PipelineConfig, taps: &[Tap]) -> Option<Pipelin
     }
     let extra: PipelineConfig = clinker_plan::yaml::from_str(&extra).ok()?;
     let mut config: PipelineConfig = clinker_plan::yaml::from_str(text).ok()?;
+    use_sizes(&mut config);
     for tap in taps.iter().filter(|t| t.matched) {
         let mut copy = original.nodes[tap.stage].clone();
         if let PipelineNode::Combine { header, config } = &mut copy.value {
@@ -687,6 +712,42 @@ fn attach(text: &str, original: &PipelineConfig, taps: &[Tap]) -> Option<Pipelin
     config.error_handling.max_group_buffer = Some(u64::from(u32::MAX));
     lift_limits(&mut config);
     Some(config)
+}
+
+fn size_file(index: usize) -> String {
+    format!("./{TAP}size_{index}")
+}
+
+/// The engine plans by the size of each file, which decides what it reads
+/// first and so when a limit on errors is reached. A test has no files, so
+/// this makes one for each source, as long as its text and without content.
+fn size_files(
+    config: &PipelineConfig,
+    inputs: &BTreeMap<String, String>,
+    root: &Path,
+) -> io::Result<()> {
+    for (index, node) in config.nodes.iter().enumerate() {
+        if let PipelineNode::Source { header, .. } = &node.value {
+            let length = inputs.get(&header.name).map_or(0, String::len);
+            std::fs::File::create(root.join(size_file(index)))?.set_len(length as u64)?;
+        }
+    }
+    Ok(())
+}
+
+/// Point every source at the file made for it. Nodes keep their order in every
+/// variant of a draft, so its position names it.
+fn use_sizes(config: &mut PipelineConfig) {
+    for (index, node) in config.nodes.iter_mut().enumerate() {
+        if let PipelineNode::Source { config, .. } = &mut node.value {
+            let source = &mut config.source;
+            // A list of files is planned differently from a single one.
+            match &mut source.paths {
+                Some(paths) => *paths = vec![size_file(index)],
+                None => source.path = Some(size_file(index)),
+            }
+        }
+    }
 }
 
 /// Remove the limits on how many records may fail before a run does.

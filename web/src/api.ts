@@ -105,7 +105,7 @@ export type Errors = {
 export type Used = { stage: string; kind: "yours" | "assigned"; name?: string };
 export type Trial = Totals & { trial: string; inputs: Used[] };
 export type Refused = {
-  refused: "external" | "limit" | "too_large" | { invalid: string } | { missing_input: string } | { together: { first: Stop; rejected: number; failure: string | null } };
+  refused: "external" | "file_names" | "limit" | "too_large" | { invalid: string } | { missing_input: string } | { together: { first: Stop; rejected: number; failure: string | null } };
   /** Kept when the rejected records can still be listed. */
   trial?: string;
 };

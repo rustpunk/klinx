@@ -196,9 +196,11 @@ export function setStatement(cxl: string, s: Statement, next: string | null) {
 
 /** Give a statement another name and leave the rest as it is written. */
 export function rename(cxl: string, s: Statement, name: string) {
+  // The name comes first after the word, and can be a part of that word.
   const lines = cxl.split("\n");
-  lines[s.from] = lines[s.from].replace(s.name!, () => name);
-  return lines.join("\n");
+  const start = lines.slice(0, s.from).join("\n").length + (s.from && 1);
+  const at = cxl.indexOf(s.name!, start + s.word.length);
+  return cxl.slice(0, at) + name + cxl.slice(at + s.name!.length);
 }
 
 export type Test = { field: string; op: string; value: string; text: boolean; date?: boolean };

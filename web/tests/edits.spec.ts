@@ -310,3 +310,23 @@ test("what happens to failed records is set without touching other lines", () =>
   const flow = "error_handling: { strategy: continue }\n";
   expect(set(flow, "path", "./e.csv")).toBe("error_handling: { strategy: continue, dlq: { path: ./e.csv } }\n");
 });
+
+test("a renamed field keeps the word in front of it", () => {
+  for (const name of ["e", "m", "it"]) {
+    const cxl = `filter a > 1\nemit ${name} = ${name}.to_int() * 2\nemit b = 1`;
+    const s = statements(cxl).find((s) => s.name === name)!;
+    expect(rename(cxl, s, "extra")).toBe(`filter a > 1\nemit extra = ${name}.to_int() * 2\nemit b = 1`);
+  }
+  expect(rename("emit e = 1", statements("emit e = 1")[0], "x")).toBe("emit x = 1");
+});
+
+test("a step is never added inside a text that ends the one before", () => {
+  const texts = ['"one\n      # 12 is open"', "'one\n\n      # two'", '&d "one\n      # two"', "!!str 'one\n      # two'", "one\n      two", ">\n      one\n      # two", "|\n      one\n      # two", "[a, # b\n      # c\n      ]"];
+  for (const value of texts) {
+    const start = `nodes:\n  - type: source\n    name: a\n    config: { name: a }\n    description: ${value}\n  # about b\n  - type: sink\n    name: b\n    input: a\n    config: { name: b }\n`;
+    const pipeline = read(start)!;
+    const next = insert(start, pipeline, pipeline.stages[0], undefined, { kind: "sink", name: "c", body: "name: c" });
+    expect(next, value).toContain(`description: ${value}\n`);
+    expect(read(next!)!.stages.map((s) => s.name), value).toEqual(["a", "c", "b"]);
+  }
+});

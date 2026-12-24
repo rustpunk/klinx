@@ -244,7 +244,7 @@ function Rules({ pipeline, totals, onFilter, onStage, dim }: Props & { totals: T
   const follow = (stage: Stage, o: Outcome, label: string) => onFilter({ id: `${stage.name} ${o.key}`, label, clause: { stage: stage.name, outcome: o.key } });
   const goes = (stage: Stage, port?: string) => {
     const readers = pipeline.stages.filter((s) => s.inputs.some((i) => i.stage === stage.name && i.port === port));
-    if (!port || !readers.length) return "Not written anywhere.";
+    if (!port || !readers.length) return "Not passed on.";
     const names = readers.map((s) => (s.kind === "sink" ? file(string(s.config, "path") ?? s.name) : s.name));
     return readers.every((s) => s.kind === "sink") ? `Written to ${list(names)}.` : `Passed to ${list(names)}.`;
   };

@@ -13,13 +13,45 @@ fn attempt_within(most: u64, text: &str, inputs: &[(&str, &str)]) -> Result<Capt
             .map(|(name, data)| ((*name).into(), (*data).into()))
             .collect(),
     };
-    let launch = |pass| {
-        let mut bytes = vec![];
-        evaluate_within(most, pass, &request, &std::env::temp_dir(), &mut bytes)?;
-        Ok(bytes)
-    };
-    let (report, records) = conduct(launch).unwrap()?;
+    let (report, records) = conduct(|pass| apart(most, pass, &request)).unwrap()?;
     Ok(Capture::new(report, &records).unwrap())
+}
+
+const APART: &str = "KLINX_TEST_RUN";
+
+/// Run a pass in a process of its own, as the server does. Other tests measure
+/// the memory of this one.
+fn apart(most: u64, pass: Pass, request: &Request) -> std::io::Result<Vec<u8>> {
+    let folder = std::env::temp_dir().join(format!("klinx-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&folder)?;
+    std::fs::write(
+        folder.join("in"),
+        serde_json::to_vec(&(most, pass, request))?,
+    )?;
+    let ended = std::process::Command::new(std::env::current_exe()?)
+        .args([
+            &format!("{}::worker", module_path!().split_once("::").unwrap().1),
+            "--exact",
+        ])
+        .env(APART, &folder)
+        .output();
+    let bytes = std::fs::read(folder.join("out"));
+    std::fs::remove_dir_all(&folder)?;
+    let ended = ended?;
+    assert!(ended.status.success(), "{ended:?}");
+    bytes
+}
+
+/// The other side of `apart`. There is nothing to do when all tests run.
+#[test]
+fn worker() {
+    let Some(folder) = std::env::var_os(APART).map(std::path::PathBuf::from) else {
+        return;
+    };
+    let (most, pass, request): (u64, Pass, Request) =
+        serde_json::from_slice(&std::fs::read(folder.join("in")).unwrap()).unwrap();
+    let out = std::fs::File::create(folder.join("out")).unwrap();
+    evaluate_within(most, pass, &request, &folder, std::io::BufWriter::new(out)).unwrap();
 }
 
 fn run(text: &str, inputs: &[(&str, &str)]) -> Capture {
@@ -820,8 +852,7 @@ fn a_record_that_cannot_be_written_is_not_counted_as_written() {
 
 #[test]
 fn a_test_that_outgrows_its_limit_is_refused_and_not_called_a_failure() {
-    // Each of eleven steps passes on 27 KB. The limit is small here because
-    // other tests measure this process's memory.
+    // Each of eleven steps passes on 27 KB.
     let steps: String = (0..11)
         .map(|i| {
             let from = if i == 0 { "a".into() } else { format!("t{}", i - 1) };
@@ -868,17 +899,7 @@ fn a_run_that_did_not_finish_is_never_read_as_an_empty_one() {
         text: text.into(),
         inputs: [("scans".to_owned(), "parcel,weight\nn,1\nn,x\ns,4\n".into())].into(),
     };
-    let real = |text: &str, pass| {
-        let mut bytes = vec![];
-        evaluate_within(
-            MAX_RECORDS,
-            pass,
-            &request(text),
-            &std::env::temp_dir(),
-            &mut bytes,
-        )?;
-        Ok::<_, std::io::Error>(bytes)
-    };
+    let real = |text: &str, pass| apart(MAX_RECORDS, pass, &request(text));
     let passes = [Pass::Stages, Pass::Written, Pass::Rejected];
     let mut seen = vec![];
     let whole = conduct(|pass| {
@@ -1012,4 +1033,234 @@ fn a_grouping_that_filters_does_not_claim_to_know_its_members() {
     let all = capture.summary(&[]).unwrap();
     is(&all, "heavy", &[("groups", 1)]);
     assert_eq!(all["stages"][1]["traced"], false);
+}
+
+fn step(name: &str, input: &str, cxl: &str) -> String {
+    let cxl = cxl.replace('\n', "\n        ");
+    format!(
+        "  - type: transform\n    name: {name}\n    input: {input}\n    config:\n      cxl: |\n        {cxl}\n"
+    )
+}
+
+/// Visits sent two ways, joined again, then checked.
+#[test]
+fn an_error_is_not_counted_for_another_copy_of_its_record() {
+    let draft = |check: &str| {
+        listed(&pipeline(&format!(
+            "{}{}{}{}{}{}",
+            source("visits", &[("id", "string"), ("minutes", "string")]),
+            step("a", "visits", "emit way = \"a\""),
+            step("b", "visits", "emit way = \"b\""),
+            "  - type: merge\n    name: both\n    inputs: [a, b]\n    config: {}\n",
+            step("checked", "both", check),
+            sink("out", "checked"),
+        )))
+    };
+    // One copy of the record fails, and the other is left out by the rule.
+    let one = draft("filter way == \"a\"\nemit m = minutes.to_int()");
+    let data = [("visits", "id,minutes\n1,long\n")];
+    let all = run(&one, &data).summary(&[]).unwrap();
+    let checked = &all["stages"][4];
+    assert_eq!(checked["name"], "checked");
+    assert_eq!(all["errors"], 1);
+    assert_eq!(checked["seen"], false, "{checked}");
+    assert!(
+        counts(&all, "checked").iter().all(|(_, n)| *n == 0),
+        "{checked}"
+    );
+
+    // Both copies fail in the same way, so nothing is uncertain.
+    let both = draft("emit m = minutes.to_int()");
+    let all = run(&both, &data).summary(&[]).unwrap();
+    assert_eq!(all["errors"], 2);
+    assert_eq!(all["stages"][4]["seen"], true);
+    let stopped: u64 = counts(&all, "checked").iter().map(|(_, n)| n).sum();
+    assert_eq!(stopped, 2);
+
+    // Neither fails.
+    let none = draft("filter way == \"c\"");
+    let all = run(&none, &data).summary(&[]).unwrap();
+    is(&all, "checked", &[("passed", 0), ("left_out", 2)]);
+}
+
+#[test]
+fn an_error_after_a_group_is_not_called_a_rule() {
+    let text = listed(&pipeline(&format!(
+        "{}{}{}{}",
+        source("visits", &[("ward", "string"), ("minutes", "string")]),
+        "  - type: aggregate\n    name: wards\n    input: visits\n    config:\n      group_by: [ward]\n      cxl: |\n        emit ward = ward\n        emit n = count(*)\n",
+        step(
+            "checked",
+            "wards",
+            "filter ward != \"z\"\nemit m = ward.to_int()"
+        ),
+        sink("out", "checked"),
+    )));
+    let all = run(&text, &[("visits", "ward,minutes\nx,1\ny,2\nz,3\n")])
+        .summary(&[])
+        .unwrap();
+    assert_eq!(all["errors"], 2);
+    let checked = &all["stages"][2];
+    let left: u64 = counts(&all, "checked")
+        .iter()
+        .filter(|(key, _)| key == "left_out")
+        .map(|(_, n)| n)
+        .sum();
+    assert!(checked["seen"] == false || left == 1, "{checked}");
+}
+
+/// Everything a record became is shown, not only what follows the stage asked
+/// about.
+#[test]
+fn records_are_followed_to_other_branches() {
+    let text = pipeline(&format!(
+        "{}{}{}{}",
+        source("visits", &[("id", "string")]),
+        step("late", "visits", "filter id == \"3\""),
+        sink("some", "late"),
+        sink("all", "visits"),
+    ));
+    let capture = run(&text, &[("visits", "id\n1\n2\n3\n")]);
+    let shown = |key: &str| {
+        let only = [clause(json!({"stage": "late", "outcome": key}))];
+        capture.summary(&only).unwrap()
+    };
+    is(&shown("left_out"), "all", &[("written", 2)]);
+    is(&shown("left_out"), "some", &[("written", 0)]);
+    is(&shown("passed"), "all", &[("written", 1)]);
+
+    // A record can also go around a step that its copies pass through.
+    let text = pipeline(&format!(
+        "{}{}{}{}{}",
+        source("visits", &[("id", "string")]),
+        "  - type: cull\n    name: large\n    input: visits\n    config:\n      partition_by: [id]\n      removed_to: gone\n      rules:\n        - name: any\n          drop_group_when: 'count(*) > 0'\n",
+        "  - type: merge\n    name: both\n    inputs: [visits, large]\n    config: {}\n",
+        sink("all", "both"),
+        sink("gone", "large.gone"),
+    ));
+    let capture = run(&text, &[("visits", "id\n1\n2\n")]);
+    let only = [clause(json!({"stage": "all", "record": 0}))];
+    let one = capture.summary(&only).unwrap();
+    is(&one, "large", &[("passed", 0), ("to:gone", 1)]);
+    is(&one, "gone", &[("written", 1)]);
+
+    // A split that sends a record both ways.
+    let text = pipeline(&format!(
+        "{}{}{}{}{}",
+        source("visits", &[("id", "string")]),
+        "  - type: route\n    name: ways\n    input: visits\n    config:\n      mode: inclusive\n      conditions: { low: 'id != \"3\"', high: 'id != \"1\"' }\n      default: rest\n",
+        step("kept", "ways.low", "filter id == \"2\""),
+        sink("one", "kept"),
+        sink("two", "ways.high"),
+    ));
+    let capture = run(&text, &[("visits", "id\n1\n2\n3\n")]);
+    let only = [clause(json!({"stage": "ways", "outcome": "to:low"}))];
+    let low = capture.summary(&only).unwrap();
+    is(
+        &low,
+        "ways",
+        &[("to:low", 2), ("to:high", 0), ("to:rest", 0)],
+    );
+    is(&low, "one", &[("written", 1)]);
+    is(&low, "two", &[("written", 1)]);
+    let only = [clause(json!({"stage": "one", "outcome": "written"}))];
+    let kept = capture.summary(&only).unwrap();
+    is(
+        &kept,
+        "ways",
+        &[("to:low", 1), ("to:high", 1), ("to:rest", 0)],
+    );
+    is(&kept, "two", &[("written", 1)]);
+
+    // Two copies of a record reach the split, which does not say which of them
+    // it sent where. The other branch cannot be answered from either side.
+    let text = pipeline(&format!(
+        "{}{}{}{}{}{}",
+        source("visits", &[("id", "string")]),
+        step("again", "visits", "emit id = id"),
+        "  - type: merge\n    name: both\n    inputs: [visits, again]\n    config: {}\n",
+        "  - type: route\n    name: ways\n    input: both\n    config:\n      mode: inclusive\n      conditions: { low: 'id != \"3\"', high: 'id != \"1\"' }\n      default: rest\n",
+        sink("one", "ways.low"),
+        sink("two", "ways.high"),
+    ));
+    let capture = run(&text, &[("visits", "id\n1\n2\n3\n")]);
+    for (stage, outcome) in [("ways", "to:low"), ("one", "written")] {
+        let only = [clause(json!({"stage": stage, "outcome": outcome}))];
+        let summary = capture.summary(&only).unwrap();
+        let stages = summary["stages"].as_array().unwrap();
+        let two = stages.iter().find(|s| s["name"] == "two").unwrap();
+        assert_eq!(two["followed"], json!(false), "{stage}: {two:#}");
+    }
+}
+
+#[test]
+fn rules_read_the_file_name_the_pipeline_states() {
+    let text = pipeline(&format!(
+        "{}{}{}",
+        source("visits", &[("id", "string")]),
+        step("mine", "visits", "filter $source.file == \"./visits.csv\""),
+        sink("out", "mine"),
+    ));
+    let data = [("visits", "id\n1\n2\n")];
+    is(
+        &run(&text, &data).summary(&[]).unwrap(),
+        "out",
+        &[("written", 2)],
+    );
+    let several = text.replace("path: ./visits.csv", "paths: [./visits.csv, ./more.csv]");
+    let refused = attempt(&several, &data).err();
+    assert!(matches!(refused, Some(Refusal::FileNames)));
+    let unused = several.replace("$source.file == \"./visits.csv\"", "id == \"1\"");
+    is(
+        &run(&unused, &data).summary(&[]).unwrap(),
+        "out",
+        &[("written", 1)],
+    );
+}
+
+/// The engine reads the smaller of two unrelated files first. How many records
+/// it has read by then decides whether an error passes the limit.
+#[test]
+fn an_error_limit_is_reached_when_a_real_run_would_reach_it() {
+    let text = pipeline(&format!(
+        "{}{}{}{}{}",
+        source("small", &[("n", "string")]),
+        source("large", &[("n", "string")]),
+        "  - type: aggregate\n    name: totals\n    input: small\n    config:\n      group_by: [n]\n      cxl: |\n        emit n = n\n        emit total = sum(n.to_int())\n",
+        sink("rest", "large"),
+        sink("sums", "totals"),
+    ))
+    .replace(
+        "{ strategy: continue }",
+        "{ strategy: continue, dlq: { path: ./e.csv, max_rate: 0.3, min_records: 1 } }",
+    );
+    let many = format!("n\n{}", "1\n".repeat(20));
+    let data = [("small", "n\n1\nbad\n"), ("large", many.as_str())];
+    let failed = attempt(&text, &data).unwrap().failure;
+    assert!(failed.is_some_and(|f| f.contains("1/2 records")));
+}
+
+#[test]
+fn a_look_up_that_fails_for_one_match_of_several_says_so() {
+    let text = pipeline(&format!(
+        "{}{}{}{}",
+        source("loans", &[("isbn", "string"), ("card", "string")]),
+        source("members", &[("card", "string"), ("since", "string")]),
+        "  - type: combine\n    name: joined\n    input: { loans: loans, members: members }\n    config:\n      where: 'loans.card == members.card'\n      match: all\n      on_miss: null_fields\n      cxl: |\n        emit isbn = loans.isbn\n        emit since = members.since.to_date(\"%Y-%m-%d\")\n      propagate_ck: driver\n",
+        sink("report", "joined"),
+    ));
+    let known = |members: &str| {
+        let data = [("loans", "isbn,card\n1,7\n2,8\n"), ("members", members)];
+        let summary = run(&text, &data).summary(&[]).unwrap();
+        let stages = summary["stages"].as_array().unwrap();
+        let joined = stages.iter().find(|s| s["name"] == "joined").unwrap();
+        joined["seen"].as_bool().unwrap()
+    };
+    assert!(known("card,since\n7,2020-01-01\n8,2020-01-01\n"));
+    // Nothing of the second loan is left, so its error is counted.
+    assert!(known("card,since\n7,2020-01-01\n8,long ago\n"));
+    // The first loan passes with one member and fails with the other.
+    assert!(!known(
+        "card,since\n7,2020-01-01\n7,long ago\n8,2020-01-01\n"
+    ));
 }

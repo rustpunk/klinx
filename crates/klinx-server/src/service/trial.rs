@@ -3,11 +3,18 @@
 //! the checkout, and no authored output is produced.
 use super::*;
 use crate::compile::trial::{MAX_INPUT, Refusal, Request as Run};
+use axum::extract::{FromRequest, Request};
+use futures_core::Stream;
 use std::collections::BTreeMap;
+use std::future::poll_fn;
+use std::pin::Pin;
+use tokio::sync::OwnedSemaphorePermit;
 
 mod capture;
 use capture::{Capture, Clause, Problem, Sort};
 
+/// Long enough for the largest files over a slow connection.
+const UPLOAD: Duration = Duration::from_secs(120);
 const LIFETIME: Duration = Duration::from_secs(30 * 60);
 /// Drafts are tested often. Keep a few so a client can compare two of them.
 const PER_OWNER: usize = 8;
@@ -173,18 +180,48 @@ fn allowed(host: &Host, headers: &HeaderMap, document: &DocumentId) -> Result<Ar
     Ok(checkout)
 }
 
+/// Read a request to test, which can be large. Only as many are read as may
+/// wait, and none can keep its place without sending the rest.
+async fn receive(host: &Host, request: Request) -> Result<(Start, OwnedSemaphorePermit)> {
+    let Ok(place) = host.waiting.clone().try_acquire_owned() else {
+        // Browsers report a reply sent before the end of a request as a lost
+        // connection. Let the rest go by, and keep none of it.
+        let mut rest = request.into_body().into_data_stream();
+        let mut left = 2 * MAX_INPUT;
+        let pass = async {
+            while let Some(Ok(part)) = poll_fn(|cx| Pin::new(&mut rest).poll_next(cx)).await {
+                match left.checked_sub(part.len() as u64) {
+                    Some(less) => left = less,
+                    None => break,
+                }
+            }
+        };
+        let _ = tokio::time::timeout(UPLOAD, pass).await;
+        return Err(Error::Unavailable.into());
+    };
+    let Json(input) = tokio::time::timeout(UPLOAD, Json::from_request(request, &()))
+        .await
+        .map_err(|_| Error::Unavailable)?
+        .map_err(|_| Error::InvalidRequest)?;
+    Ok((input, place))
+}
+
 async fn start(
     State(host): State<App>,
     headers: HeaderMap,
-    Json(input): Json<Start>,
+    request: Request,
 ) -> Result<Json<serde_json::Value>> {
+    let document = host.checkout(&headers)?.document.clone();
+    allowed(&host, &headers, &document)?;
+    let (input, place) = receive(&host, request).await?;
+    // Time has passed, so ask again.
     let checkout = allowed(&host, &headers, &input.document)?;
     let owner = Owner {
         session: host.key(&headers),
         document: input.document.clone(),
     };
     let app = host.clone();
-    execute(host, owner, input, move |stage, chosen| {
+    execute(host, owner, input, place, move |stage, chosen| {
         assigned(&app, &checkout, stage, chosen)
     })
     .await
@@ -240,13 +277,11 @@ fn demo_owner(document: &DocumentId) -> Result<Owner> {
     })
 }
 
-async fn demo_start(
-    State(host): State<App>,
-    Json(input): Json<Start>,
-) -> Result<Json<serde_json::Value>> {
+async fn demo_start(State(host): State<App>, request: Request) -> Result<Json<serde_json::Value>> {
+    let (input, place) = receive(&host, request).await?;
     let owner = demo_owner(&input.document)?;
     let path = input.document.path.as_str().to_owned();
-    execute(host, owner, input, move |stage, _| {
+    execute(host, owner, input, place, move |stage, _| {
         Ok(demo::data(&path, stage).map(|(name, text)| (name.to_owned(), text.to_owned())))
     })
     .await
@@ -264,6 +299,7 @@ async fn execute(
     host: App,
     owner: Owner,
     input: Start,
+    waiting: OwnedSemaphorePermit,
     data: impl Fn(&str, Option<&str>) -> std::result::Result<Option<(String, String)>, Error>
     + Send
     + 'static,
@@ -271,12 +307,6 @@ async fn execute(
     if input.text.len() > 1024 * 1024 || input.inputs.len() > 64 {
         return Err(Error::InvalidRequest.into());
     }
-    // A waiting run holds its files in memory. Refuse more than a few.
-    let waiting = host
-        .waiting
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| Error::Unavailable)?;
     // Runs take far longer than a compile, so they never use its slots.
     let permit = host
         .testers
