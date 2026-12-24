@@ -205,7 +205,9 @@ export function share(n: number, of: number) {
   const p = (n / of) * 100;
   if (n && p < 0.1) return "less than 0.1%";
   if (n < of && p > 99.9) return "more than 99.9%";
-  return p >= 10 || Number.isInteger(p) ? `${Math.round(p)}%` : `${p.toFixed(1)}%`;
+  // A part never reads as all of them.
+  const whole = p >= 10 && (n === of || p < 99.5);
+  return whole || Number.isInteger(p) ? `${Math.round(p)}%` : `${p.toFixed(1)}%`;
 }
 
 export function show(cell: Cell): string {

@@ -5,7 +5,7 @@ import { besides, condition, crowded, expression, read, rename, rewritten, sets,
 import { addValue, at, contentEnd, dropValue, insertItem, parse, removeItem, scalar, setKey, setLiteral, setScalar, string } from "../src/yaml";
 import type { Mapping, Scalar, Sequence } from "../src/yaml";
 import { lanes } from "../src/lanes";
-import { does } from "../src/words";
+import { does, share } from "../src/words";
 
 const folder = new URL("../../examples/pipelines/", import.meta.url);
 const examples = readdirSync(folder)
@@ -680,4 +680,9 @@ test("a decimal field is compared with an exact value", () => {
   expect(condition(both)!.tests[0]).toEqual({ field: "d", op: ">=", value: "2.5", text: false, decimal: true });
   expect(expression(condition(both)!)).toBe(both);
   expect(condition('d >= "x".to_decimal()')).toBeUndefined();
+});
+
+test("a part of the records is never shown as all or none of them", () => {
+  const told = [[0, 300], [1, 3000], [1, 300], [30, 300], [149, 300], [298, 300], [299, 300], [996, 1000], [2999, 3000], [300, 300]].map(([n, of]) => share(n, of));
+  expect(told).toEqual(["0%", "less than 0.1%", "0.3%", "10%", "50%", "99%", "99.7%", "99.6%", "more than 99.9%", "100%"]);
 });
