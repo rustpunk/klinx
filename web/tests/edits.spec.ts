@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { readdirSync, readFileSync } from "node:fs";
 import { insert, insertBefore, insertSource, note, onError, option, removable, remove, setting } from "../src/edits";
-import { besides, condition, crowded, expression, read, rename, replaced, rewritten, sameFile, setStatement, sets, statements, typed, uncut } from "../src/pipeline";
+import { besides, condition, crowded, expression, nameable, read, rename, replaced, rewritten, sameFile, setStatement, sets, statements, typed, uncut } from "../src/pipeline";
 import { addValue, at, contentEnd, dropValue, insertItem, parse, removeItem, scalar, setKey, setLiteral, setScalar, string } from "../src/yaml";
 import type { Mapping, Scalar, Sequence } from "../src/yaml";
 import { lanes } from "../src/lanes";
@@ -762,6 +762,8 @@ test("columns are typed only by what every record holds", () => {
   expect(type("1", "-20")).toBe("int");
   expect(type("1", "")).toBe("int or empty");
   expect(type("1", "2.50")).toBe("float");
+  expect(type("0.12345678901234")).toBe("float");
+  expect(type("123456789.123456789")).toBe("string");
   expect(type("007", "12")).toBe("string");
   expect(type("1234567890123456")).toBe("string");
   expect(type("1", "n/a")).toBe("string");
@@ -791,6 +793,8 @@ test("columns are typed only by what every record holds", () => {
 });
 
 test("columns get names that expressions can use, and keep their own in the file", () => {
+  expect(() => readCsv("t.csv", "id;${HOME}\n1;2\n")).toThrow("${HOME} has ${ in it");
+  expect(() => readCsv("${HOME}.csv", "id\n1\n")).toThrow("${HOME}.csv has ${ in it");
   const names = readCsv("t.csv", "Größe (m);id;ID no.;id_no;2nd;€\n").columns.map((c) => [c.name, c.source_name]);
   expect(names).toEqual([["gro_e_m", "Größe (m)"], ["id", undefined], ["id_no_2", "ID no."], ["id_no", undefined], ["_2nd", "2nd"], ["column_6", "€"]]);
   expect(() => readCsv("t.csv", "a,,b\n")).toThrow("Column 2 of t.csv has no name.");
@@ -798,11 +802,34 @@ test("columns get names that expressions can use, and keep their own in the file
   expect(() => readCsv("t.csv", "\n")).toThrow("does not hold any rows");
 });
 
+test("a word of the expression language is no name for a column or a step", () => {
+  const csv = readCsv("in.csv", "in,_,In,by,in_\n1,2,3,4,5\n");
+  expect(csv.columns.map((c) => [c.name, c.source_name])).toEqual([
+    ["in__2", "in"],
+    ["column_2", "_"],
+    ["In", undefined],
+    ["by_", "by"],
+    ["in_", undefined],
+  ]);
+  expect(stepName("in.csv")).toBe("in_");
+  expect(stepName("Match.csv")).toBe("match_");
+  expect(["in", "_", "null", "distinct", "a b"].filter(nameable)).toEqual([]);
+  expect(["In", "_a", "total"].filter(nameable)).toEqual(["In", "_a", "total"]);
+});
+
+test("a line separator in a name does not end its line", () => {
+  for (const odd of ["a\u2028b", "a\u2029b"]) {
+    const written = source("a", `${odd}.csv`, readCsv("a.csv", `${odd},c\n1,2\n`));
+    expect(written).not.toMatch(/[\u2028\u2029]/);
+    expect(JSON.parse(scalar(odd))).toBe(odd);
+  }
+});
+
 test("a pipeline started from a file reads back, and takes another input", () => {
   const csv = readCsv("null.csv", "id\tname\n1\tx\n");
-  const text = starter("null.csv", csv);
+  const text = starter("yes.csv", csv);
   const pipeline = read(text)!;
-  expect(pipeline.stages.map((s) => [s.name, s.kind, s.inputs.map((i) => i.stage)])).toEqual([["null", "source", []], ["result", "sink", ["null"]]]);
+  expect(pipeline.stages.map((s) => [s.name, s.kind, s.inputs.map((i) => i.stage)])).toEqual([["yes", "source", []], ["result", "sink", ["yes"]]]);
   expect(string(at(pipeline.stages[0].config, "options"), "delimiter")).toBe("\t");
   expect(stepName("Order Lines (May).csv")).toBe("order_lines_may");
   for (const file of ["2024.csv", "2024-01.csv", "100%.csv"]) {
@@ -833,17 +860,19 @@ test("a division that loses its decimals is pointed out", () => {
   expect(uncut("f + m/n", fields)).toBe("m.to_float() / n");
   expect(uncut("n * m / 100", fields)).toBe("m.to_float() / 100");
   expect(uncut("n / m / 2", fields)).toBe("n.to_float() / m");
-  for (const kept of ["n / 10.0", "f / 10", "n / f", "n.to_float() / 10", "a.n / 10", 'concat("n / 10")', "n * 10", "n / m.to_float()", "f * n / 100", "1.5 * n / 100", "n.to_float() * m / 100", "f / n / 2"])
+  expect(uncut("n * 2 / 3", fields)).toBe("n.to_float() * 2 / 3");
+  expect(uncut("10 * n * 2 / 3", fields)).toBe("10 * n.to_float() * 2 / 3");
+  for (const kept of ["n / 10.0", "f / 10", "n / f", "n.to_float() / 10", "a.n / 10", 'concat("n / 10")', "n * 10", "n / m.to_float()", "f * n / 100", "1.5 * n / 100", "n.to_float() * m / 100", "f / n / 2", "5 / 2", "f * 2 / 3", "n * 2.5 / 3"])
     expect(uncut(kept, fields), kept).toBeUndefined();
 });
 
 test("why a run ended is said in plain words where the engine lists details", () => {
   const say = (type: string, value: string, bytes = value.length) =>
     reason(`format error: invalid record at row 24: [E126] source="readings" file="./r.csv" row=24 column=4 field="celsius" declared_type=${type} preview="${value}" original_bytes=${bytes}: value cannot be parsed as ${type}`);
-  expect(say("Float", "n/a")).toBe('Record 24 of readings has "n/a" in celsius, which is not a number.');
-  expect(say("Nullable(Int)", "x")).toBe('Record 24 of readings has "x" in celsius, which is not a whole number.');
-  expect(say("Date", "")).toBe("Record 24 of readings has nothing in celsius, which must be a date.");
-  expect(say("Bool", "aaa…", 400)).toBe("Record 24 of readings has a value in celsius, which is not true or false.");
+  expect(say("Float", "n/a")).toBe('Record 24 of readings, from r.csv, has "n/a" in celsius, which is not a number.');
+  expect(say("Nullable(Int)", "x")).toBe('Record 24 of readings, from r.csv, has "x" in celsius, which is not a whole number.');
+  expect(say("Date", "")).toBe("Record 24 of readings, from r.csv, has nothing in celsius, which must be a date.");
+  expect(say("Bool", "aaa…", 400)).toBe("Record 24 of readings, from r.csv, has a value in celsius, which is not true or false.");
   // Anything else stays as the engine says it.
   expect(say("Array", "x")).toContain("[E126]");
   expect(reason("no match\nmore")).toBe("no match");

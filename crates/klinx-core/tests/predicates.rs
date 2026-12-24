@@ -67,12 +67,14 @@ fn reads<'a>(view: &'a PipelineView, stage: &str, kind: Kind) -> Vec<(&'a str, &
     reads
 }
 
-fn check_flow(view: PipelineView) {
+/// `filters` are the fields that decide which groups the Cull removes. The view
+/// made from the text alone knows only those that its rules read.
+fn check_flow(view: PipelineView, filters: &[&str]) {
     let route = reads(&view, "split", Kind::Conditional);
     assert_eq!(route, [("prune", "units"), ("prune", "amount")]);
     let filter = reads(&view, "prune", Kind::Filter);
-    assert_eq!(filter.len(), 1);
-    assert_eq!(filter[0].1, "amount");
+    let filter: Vec<_> = filter.into_iter().map(|(_, field)| field).collect();
+    assert_eq!(filter, filters);
     assert!(reads(&view, "combined", Kind::JoinKey).is_empty());
 }
 
@@ -125,8 +127,8 @@ fn route_order_cull_aggregate_and_merge() {
         - { name: units, type: int }"#,
         "      events: events",
     );
-    check_flow(top);
-    check_flow(body);
+    check_flow(top, &["amount", "gid"]);
+    check_flow(body, &["amount", "gid"]);
 }
 
 fn join_views(names: &[&str], operators: &str) -> (PipelineView, PipelineView) {
@@ -257,7 +259,10 @@ fn authored_approximation() {
         "pipeline:\n  name: example\nnodes:{SOURCE}{OPS}{SINK}"
     ))
     .unwrap();
-    check_flow(klinx_core::pipeline_view::derive_pipeline_view(&config));
+    check_flow(
+        klinx_core::pipeline_view::derive_pipeline_view(&config),
+        &["amount"],
+    );
 }
 
 #[test]

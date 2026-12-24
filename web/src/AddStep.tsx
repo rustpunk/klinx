@@ -4,7 +4,7 @@ import { freeName, insert, insertBefore } from "./edits";
 import { APART } from "./StageForm";
 import type { FormProps } from "./StageForm";
 import { Pick, Tabs } from "./parts";
-import { apart, expression, following, isNumber, nameable, typed } from "./pipeline";
+import { apart, expression, following, isNumber, nameable, reserved, typed } from "./pipeline";
 import type { Test } from "./pipeline";
 import { list, noValue } from "./words";
 import { scalar } from "./yaml";
@@ -74,14 +74,16 @@ export function AddStep(props: FormProps) {
 
   let body = "";
   let missing = "";
-  if (!nameable(name)) missing = "Use letters, numbers and _ in the step name.";
+  if (reserved(name)) missing = `Clinker uses the word ${name} itself. Give the step another name.`;
+  else if (!nameable(name)) missing = "Use letters, numbers and _ in the step name.";
   else if (pipeline.stages.some((s) => s.name === name)) missing = `Another step is already called ${name}.`;
   else if (kind === "filter") {
     if (!field) missing = `A condition cannot name ${list(lost)}. ${PLAIN}`;
     else if (!noValue(test.op) && !test.value.trim()) missing = "Enter a value to compare with.";
     else body = `cxl: |\n  filter ${expression({ tests: [typed({ ...test, field }, type)], join: "and" })}`;
   } else if (kind === "calculate") {
-    if (!nameable(out)) missing = "Name the new field.";
+    if (reserved(out)) missing = `Clinker uses the word ${out} itself. Give the field another name.`;
+    else if (!nameable(out)) missing = "Name the new field.";
     else if (!value.trim()) missing = "Enter how it is worked out.";
     else body = `cxl: |\n  emit ${out} = ${value.trim()}`;
   } else if (kind === "total") {

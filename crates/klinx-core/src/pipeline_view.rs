@@ -1865,8 +1865,12 @@ fn raw_emit_predicate_influence_edges(
         emit_influence_from_column(
             acc,
             idx,
-            member,
-            kind,
+            &Influence {
+                column: member.clone(),
+                kind,
+                only: None,
+                precision: Precision::Approximate,
+            },
             surviving_rows,
             producers_of,
             input_aliases,
@@ -1878,12 +1882,18 @@ fn raw_emit_predicate_influence_edges(
 fn emit_influence_from_column(
     acc: &mut EdgeAccumulator,
     idx: usize,
-    member: &str,
-    kind: FieldEdgeKind,
+    influence: &Influence,
     surviving_rows: &[FieldRow],
     producers_of: &std::collections::HashMap<String, Vec<usize>>,
     input_aliases: &std::collections::HashMap<String, usize>,
 ) {
+    let Influence {
+        column,
+        kind,
+        only,
+        precision,
+    } = influence;
+    let (member, kind) = (column.as_str(), *kind);
     // An unresolved synthetic join qualifier cannot identify a visible input.
     if (kind == FieldEdgeKind::JoinKey
         || (kind == FieldEdgeKind::Filter && !input_aliases.is_empty()))
@@ -1893,16 +1903,20 @@ fn emit_influence_from_column(
         return;
     }
     for (p, from_field) in resolve_support_anchors(member, producers_of, input_aliases) {
-        for row in surviving_rows {
-            // INDIRECT influence edges are always Approximate (#148): the
-            // predicate column states which rows survive, not a value.
-            acc.push_deduped(FieldEdge::influence(
-                p,
-                from_field.clone(),
-                idx,
-                row.name.clone(),
-                kind,
-            ));
+        // Fields of the engine's own, such as audit fields, are in no group.
+        let reached = |row: &&FieldRow| {
+            only.as_ref().is_none_or(|all| all.contains(&row.name))
+                && !(kind == FieldEdgeKind::GroupBy && row.name.starts_with('$'))
+        };
+        for row in surviving_rows.iter().filter(reached) {
+            // A predicate column states which rows survive, not a value (#148).
+            let name = row.name.clone();
+            let mut edge = FieldEdge::influence(p, from_field.clone(), idx, name, kind);
+            if *precision == Precision::Exact {
+                edge.precision = Precision::Exact;
+                edge.precision_reason = "".into();
+            }
+            acc.push_deduped(edge);
         }
     }
 }
@@ -2901,7 +2915,7 @@ fn resolved_pipeline_field_lineage(
             } => name.as_str(),
             _ => node.name(),
         };
-        for read in compiled_predicate_columns(node) {
+        for read in compiled_influences(node) {
             predicates.entry(stage).or_default().push(read);
         }
     }
@@ -3010,10 +3024,7 @@ fn resolved_pipeline_field_lineage(
                 reshape::mark_writes(&mut out_fields[idx], rules);
                 reshape::links(&mut acc, idx, rules, &producers_of, &out_fields[idx]);
             }
-            continue;
-        }
-
-        if let Some(program) = &parsed {
+        } else if let Some(program) = &parsed {
             // The shared stage analyzer (#180): the engine row set is authoritative,
             // so emits/carries are gated on `output_names` (`OutputGate::Resolved`)
             // and the aggregate's group keys (skipped by the emit/carry loops, drawn
@@ -3059,12 +3070,11 @@ fn resolved_pipeline_field_lineage(
         }
 
         if let Some(reads) = predicates.get(node.name()) {
-            for (column, kind) in reads {
+            for influence in reads {
                 emit_influence_from_column(
                     &mut acc,
                     idx,
-                    column,
-                    *kind,
+                    influence,
                     &out_fields[idx],
                     &producers_of,
                     &input_aliases[idx],
@@ -4500,6 +4510,16 @@ fn body_field_edges(
             &body.graph[body.topo_order[to]]
         {
             reshape::links(&mut acc, to, compiled_rules, &producers_of, &stage.fields);
+            for influence in compiled_influences(&body.graph[body.topo_order[to]]) {
+                emit_influence_from_column(
+                    &mut acc,
+                    to,
+                    &influence,
+                    &stage.fields,
+                    &producers_of,
+                    &std::collections::HashMap::new(),
+                );
+            }
             continue;
         }
 
@@ -4583,12 +4603,11 @@ fn body_field_edges(
         // added AFTER the node's DIRECT carries so they land on the real surviving
         // output rows. Combine join keys resolve through the body aliases above.
         if let Some((_, plan_node)) = resolved {
-            for (column, kind) in compiled_predicate_columns(plan_node) {
+            for influence in compiled_influences(plan_node) {
                 emit_influence_from_column(
                     &mut acc,
                     to,
-                    &column,
-                    kind,
+                    &influence,
                     &stage.fields,
                     &producers_of,
                     &aliases,
@@ -4615,12 +4634,21 @@ fn body_node_group_keys(
     }
 }
 
-/// Read retained predicates in the current plan scope. The default Route
-/// branch has no predicate. Cull support already resolves decision aggregates
-/// to upstream columns.
-fn compiled_predicate_columns(
-    node: &clinker_plan::plan::execution::PlanNode,
-) -> Vec<(String, FieldEdgeKind)> {
+/// A column that decides something at a stage without being part of a value.
+struct Influence {
+    column: String,
+    kind: FieldEdgeKind,
+    /// The output fields it decides about, where those are not all of them.
+    only: Option<std::collections::BTreeSet<String>>,
+    precision: Precision,
+}
+
+/// Read retained predicates in the current plan scope, and the columns that
+/// form or order the groups which those go by. The default Route branch has no
+/// predicate. Cull support already resolves decision aggregates to upstream
+/// columns.
+fn compiled_influences(node: &clinker_plan::plan::execution::PlanNode) -> Vec<Influence> {
+    use clinker_plan::plan::execution::PlanNode;
     use clinker_plan::plan::{PredicateSupport, predicate_support};
 
     let mut columns: Vec<_> = match predicate_support(node) {
@@ -4645,18 +4673,91 @@ fn compiled_predicate_columns(
             .into_iter()
             .map(|column| (column, FieldEdgeKind::Filter)),
     );
-    if let clinker_plan::plan::execution::PlanNode::Transform {
-        resolved: Some(payload),
-        ..
-    } = node
-    {
-        columns.extend(
-            field_lineage::distinct_support(&payload.typed.program.statements)
-                .into_iter()
-                .map(|column| (column, FieldEdgeKind::Filter)),
-        );
+    let ordered = |by: &[clinker_plan::config::OrderField]| {
+        let columns = by
+            .iter()
+            .map(|by| (by.field.clone(), FieldEdgeKind::GroupBy));
+        columns.collect::<Vec<_>>()
+    };
+    let mut partial = vec![];
+    match node {
+        PlanNode::Transform {
+            resolved: Some(payload),
+            ..
+        } => {
+            let statements = &payload.typed.program.statements;
+            columns.extend(
+                field_lineage::distinct_support(statements)
+                    .into_iter()
+                    .map(|column| (column, FieldEdgeKind::Filter)),
+            );
+            if let Some(window) = &payload.analytic_window {
+                let reach = field_lineage::window_reach(statements);
+                // The compiler names both ends when no record is left out by it,
+                // so a value made from a window stays as certain as it was.
+                let (kind, precision) = match reach {
+                    None => (FieldEdgeKind::Filter, Precision::Approximate),
+                    Some(_) => (FieldEdgeKind::GroupBy, Precision::Exact),
+                };
+                partial.extend(window_columns(window).map(|column| Influence {
+                    column: column.clone(),
+                    kind,
+                    only: reach.clone(),
+                    precision,
+                }));
+            }
+        }
+        // A rule looks at whole groups, so what makes a group decides too. Its
+        // order is that in which the records of the group go on.
+        PlanNode::Cull {
+            config, order_by, ..
+        } => {
+            let grouped = config.partition_by.iter();
+            columns.extend(grouped.map(|column| (column.clone(), FieldEdgeKind::Filter)));
+            columns.extend(ordered(order_by));
+        }
+        // Like the condition of a rule, the group it looks at decides about the
+        // fields that the rules write. The other fields go on as they came.
+        PlanNode::Reshape {
+            config,
+            order_by,
+            compiled_rules,
+            ..
+        } => {
+            let written = reshape::written(compiled_rules);
+            let grouped = config.partition_by.iter();
+            let grouped = grouped.map(|column| (column.clone(), FieldEdgeKind::GroupBy));
+            let read = grouped.chain(ordered(order_by));
+            partial.extend(read.map(|(column, kind)| Influence {
+                column,
+                kind,
+                only: Some(written.iter().map(|field| field.to_string()).collect()),
+                precision: Precision::Approximate,
+            }));
+        }
+        _ => {}
     }
-    columns
+    let everywhere = columns.into_iter().map(|(column, kind)| Influence {
+        column,
+        kind,
+        only: None,
+        precision: Precision::Approximate,
+    });
+    everywhere.chain(partial).collect()
+}
+
+/// The columns of an arriving record that place it in a window.
+fn window_columns(
+    window: &clinker_plan::plan::index::AnalyticWindowSpec,
+) -> Box<dyn Iterator<Item = &String> + '_> {
+    match (&window.source, &window.on) {
+        // The window holds records of another input, in the order of its fields.
+        (Some(_), Some(on)) => Box::new(std::iter::once(on)),
+        (Some(_), None) => Box::new(window.group_by.iter()),
+        (None, _) => {
+            Box::new((window.group_by.iter()).chain(window.sort_by.iter().map(|by| &by.field)))
+        }
+    }
 }
 
 #[cfg(test)]
@@ -5169,14 +5270,15 @@ nodes:
                     .map(|e| (e.from_field.as_str(), e.kind, e.precision))
                     .collect::<Vec<_>>()
             };
-            use FieldEdgeKind::{Conditional, Derive, Passthrough};
+            use FieldEdgeKind::{Conditional, Derive, GroupBy, Passthrough};
             use Precision::{Approximate, Exact};
             assert_eq!(
                 incoming("price"),
                 vec![
                     ("price", Passthrough, Approximate),
                     ("cost", Derive, Approximate),
-                    ("k", Conditional, Approximate)
+                    ("k", Conditional, Approximate),
+                    ("k", GroupBy, Approximate)
                 ]
             );
             assert_eq!(
@@ -5184,7 +5286,8 @@ nodes:
                 vec![
                     ("price", Derive, Approximate),
                     ("total", Derive, Approximate),
-                    ("k", Conditional, Approximate)
+                    ("k", Conditional, Approximate),
+                    ("k", GroupBy, Approximate)
                 ]
             );
             assert!(incoming("cost").contains(&(
@@ -5288,7 +5391,8 @@ nodes:
             [
                 ("cost", FieldEdgeKind::Derive),
                 ("rate", FieldEdgeKind::Derive),
-                ("rate", FieldEdgeKind::Conditional)
+                ("rate", FieldEdgeKind::Conditional),
+                ("k", FieldEdgeKind::GroupBy)
             ]
         );
         assert_eq!(
@@ -8483,6 +8587,80 @@ nodes:
         assert!(view.field_edges.iter().any(|e| e.from_field == "amount"
             && e.to_field == "total"
             && e.kind == FieldEdgeKind::Derive));
+    }
+
+    #[test]
+    fn a_field_that_forms_or_orders_groups_influences_what_they_decide() {
+        let yaml = r#"
+pipeline: {name: groups}
+nodes:
+  - type: source
+    name: a
+    config: {name: a, type: csv, path: a.csv, schema: [{name: g, type: string}, {name: t, type: int}, {name: n, type: int}, {name: s, type: string}]}
+  - type: transform
+    name: windowed
+    input: a
+    config:
+      analytic_window: {group_by: [g], sort_by: [{field: t}]}
+      cxl: |
+        emit share = n / $window.sum(n)
+        emit twice = n * 2
+  - type: transform
+    name: few
+    input: windowed
+    config:
+      analytic_window: {group_by: [g]}
+      cxl: |
+        filter $window.count() > 1
+  - type: cull
+    name: kept
+    input: few
+    config:
+      partition_by: [g]
+      removed_to: gone
+      rules: [{name: big, drop_group_when: "sum(n) > 100"}]
+  - type: reshape
+    name: marked
+    input: kept
+    config:
+      partition_by: [g]
+      order_by: [{field: t}]
+      rules: [{name: low, when: "n < 5", synthesize: {copy_from: trigger, overrides: {s: "'low'"}}}]
+  - type: sink
+    name: out
+    input: marked
+    config: {name: out, type: csv, path: out.csv}
+  - type: sink
+    name: gone
+    input: kept.gone
+    config: {name: gone, type: csv, path: gone.csv}
+"#;
+        let plan = parse_config(yaml)
+            .unwrap()
+            .compile(&CompileContext::default())
+            .unwrap();
+        let view = derive_resolved_pipeline_view(&plan);
+        let decided = |stage: &str, from: &str, kind: FieldEdgeKind| {
+            let at = stage_idx(&view, stage);
+            let mut fields: Vec<_> = (view.field_edges.iter())
+                .filter(|e| e.to_node == at && e.from_field == from && e.kind == kind)
+                .map(|e| e.to_field.as_str())
+                .filter(|name| !name.starts_with('$'))
+                .collect();
+            fields.sort_unstable();
+            fields
+        };
+        for by in ["g", "t"] {
+            assert_eq!(decided("windowed", by, FieldEdgeKind::GroupBy), ["share"]);
+        }
+        let all = ["g", "n", "s", "share", "t", "twice"];
+        assert_eq!(decided("few", "g", FieldEdgeKind::Filter), all);
+        assert_eq!(decided("kept", "g", FieldEdgeKind::Filter), all);
+        assert!(decided("kept", "t", FieldEdgeKind::Filter).is_empty());
+        for by in ["g", "t"] {
+            assert_eq!(decided("marked", by, FieldEdgeKind::GroupBy), ["s"]);
+        }
+        assert_eq!(decided("marked", "n", FieldEdgeKind::Conditional), ["s"]);
     }
 
     #[test]

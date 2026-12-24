@@ -301,7 +301,7 @@ function Source(props: FormProps) {
         </div>
         {problem ? <span className="problem-text">{problem}</span> : <span className="hint">Only this test uses it. The pipeline and its real input stay as they are.</span>}
       </Line>
-      {used && (used.files.length > 1 || used.left_out.length > 0 || used.guessed) && (
+      {used && (used.files.length > 1 || used.left_out.length > 0 || used.guessed || used.by_start) && (
         <Line label="Read in this test">
           <ol className="files code">
             {used.files.slice(0, SHOWN_FILES).map((f) => (
@@ -309,10 +309,16 @@ function Source(props: FormProps) {
             ))}
           </ol>
           {used.files.length > SHOWN_FILES && <span className="hint">and {count(used.files.length - SHOWN_FILES)} more.</span>}
-          {used.guessed && <span className="hint">A browser does not tell which folder a file is in, so this one is a guess that fits.</span>}
+          {used.guessed && <span className="hint">A browser does not tell which folder a file is in, so this one is a guess.</span>}
+          {used.by_start && (
+            <span className="hint">
+              This is for a run that is started in the folder of the pipeline. Started elsewhere, or with ./ before the name of the pipeline, its <span className="code">exclude</span> leaves out other files. One that begins with <span className="code">**/</span> is the same for all.
+            </span>
+          )}
+          {used.tied && <span className="hint">Some of the files were changed in the same millisecond. A real run may take them in another order.</span>}
           {used.left_out.length > 0 && (
             <span className="hint">
-              Not read, because {used.left_out.length === 1 ? "it does" : "they do"} not fit the settings of this source: {list(used.left_out.length > SHOWN_FILES ? [...used.left_out.slice(0, SHOWN_FILES), `${count(used.left_out.length - SHOWN_FILES)} more`] : used.left_out)}.
+              Not read, because {used.guessed ? `no folder was found in which ${used.left_out.length === 1 ? "it fits" : "they fit"}` : used.left_out.length === 1 ? "it does not fit" : "they do not fit"} the settings of this source: {list(used.left_out.length > SHOWN_FILES ? [...used.left_out.slice(0, SHOWN_FILES), `${count(used.left_out.length - SHOWN_FILES)} more`] : used.left_out)}.
             </span>
           )}
         </Line>

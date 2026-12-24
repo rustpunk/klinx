@@ -322,8 +322,12 @@ export function rename(cxl: string, s: Statement, name: string) {
 }
 
 /** Whether an expression can name a field. The engine has no way to write
- * a name with a space or a dot in it. */
-export const nameable = (name: string) => /^[A-Za-z_]\w*$/.test(name);
+ * a name with a space or a dot in it, or one of its own words. */
+export const nameable = (name: string) => /^(?!_$)[A-Za-z_]\w*$/.test(name) && !reserved(name);
+
+/** Words that mean something else in an expression. */
+const RESERVED = new Set("let emit if then else and or not match use as fn trace null true false now it filter distinct by for in".split(" "));
+export const reserved = (name: string) => RESERVED.has(name);
 
 export type Test = { field: string; op: string; value: string; text: boolean; date?: boolean; decimal?: boolean };
 export type Condition = { tests: Test[]; join: "and" | "or" };
@@ -420,8 +424,12 @@ export function uncut(source: string, fields: { name: string; type?: string }[])
   const code = source.replace(new RegExp(TEXT, "g"), '""');
   const cut = (name: string) => /^\d+$/.test(name) || whole(name);
   // What is multiplied before it counts too: one decimal there keeps the rest.
-  for (const [, before, a, b] of code.matchAll(/(?<![\w.]|[*/%]\s*)((?:[\w.]+\s*[*/%]\s*)*?)([A-Za-z_]\w*)\s*\/\s*(\w+)(?![\w.(])/g))
-    if (whole(a) && cut(b) && before.split(/[*/%]/).every((x) => !x.trim() || cut(x.trim()))) return `${a}.to_float() / ${b}`;
+  for (const [, before, a, b] of code.matchAll(/(?<![\w.]|[*/%]\s*)((?:[\w.]+\s*[*/%]\s*)*?)(\w+)\s*\/\s*(\w+)(?![\w.(])/g)) {
+    if (!cut(a) || !cut(b) || !before.split(/[*/%]/).every((x) => !x.trim() || cut(x.trim()))) continue;
+    if (whole(a)) return `${a}.to_float() / ${b}`;
+    const field = before.match(/[A-Za-z_]\w*/)?.[0];
+    if (field) return `${before.replace(field, `${field}.to_float()`)}${a} / ${b}`;
+  }
 }
 
 /** The files that a run of the pipeline replaces, as far as their names tell. */

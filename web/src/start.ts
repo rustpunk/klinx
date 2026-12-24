@@ -1,8 +1,8 @@
 // Turns a CSV file into the first lines of a pipeline.
 import type { Data } from "./host";
 import { count } from "./words";
-import { DATE } from "./pipeline";
-import { scalar } from "./yaml";
+import { DATE, nameable } from "./pipeline";
+import { double, scalar } from "./yaml";
 
 export const MOST_BYTES = 24 * 1024 * 1024;
 
@@ -82,7 +82,8 @@ function isDay(text: string) {
 /** Only what the engine reads as the same value. A code such as 007 is text. */
 const FORMS: [string, (cell: string) => boolean][] = [
   ["int", (c) => /^(0|-?[1-9]\d{0,14})$/.test(c)],
-  ["float", (c) => /^-?(0|[1-9]\d{0,14})(\.\d{1,15})?$/.test(c)],
+  // A float keeps 15 digits in all.
+  ["float", (c) => /^-?(0|[1-9]\d*)(\.\d+)?$/.test(c) && c.replace(/\D/g, "").replace(/^0+/, "").length <= 15],
   ["bool", (c) => /^(true|false)$/i.test(c)],
   ["date", isDay],
 ];
@@ -95,7 +96,7 @@ export function plainName(text: string, other: string) {
     .replace(/[^A-Za-z0-9_]+/g, "_")
     .replace(/^_+|_+$/g, "")
     .toLowerCase();
-  return !name ? other : /^\d/.test(name) ? `_${name}` : name;
+  return !name ? other : /^\d/.test(name) ? `_${name}` : nameable(name) ? name : `${name}_`;
 }
 
 export function readCsv(file: string, text: string): Csv {
@@ -107,6 +108,9 @@ export function readCsv(file: string, text: string): Csv {
   if (blank >= 0) throw new Error(`Column ${count(blank + 1)} of ${file} has no name. The first row must name every column.`);
   const twice = head.find((h, i) => head.indexOf(h) < i);
   if (twice !== undefined) throw new Error(`${file} has two columns named ${twice}. Every column needs a name of its own.`);
+  // Clinker puts a value of the machine in place of such a name.
+  const named = [file, ...head].find((name) => name.includes("${"));
+  if (named !== undefined) throw new Error(`${named} has \${ in it, which Clinker takes for a value of the machine it runs on. Use another name in the file.`);
   const fits = head.map(() => FORMS.map(() => true));
   const seen = head.map(() => ({ empty: false, filled: false }));
   for (const row of all)
@@ -122,7 +126,7 @@ export function readCsv(file: string, text: string): Csv {
   const taken = new Set<string>();
   const columns = head.map((h, c): Column => {
     // Expressions can use a name of one word only. The file keeps its own.
-    const base = /^[A-Za-z_]\w*$/.test(h) ? h : plainName(h, `column_${c + 1}`);
+    const base = nameable(h) ? h : plainName(h, `column_${c + 1}`);
     let name = base;
     for (let i = 2; taken.has(name) || (name !== h && head.includes(name)); i++) name = `${base}_${i}`;
     taken.add(name);
@@ -146,11 +150,11 @@ export function source(name: string, file: string, csv: Csv) {
     `    path: ${scalar(`./${file}`, true)}`,
     "    options:",
     "      has_header: true",
-    ...(csv.delimiter === "," ? [] : [`      delimiter: ${JSON.stringify(csv.delimiter)}`]),
+    ...(csv.delimiter === "," ? [] : [`      delimiter: ${double(csv.delimiter)}`]),
     "    schema:",
     ...csv.columns.map(
       (c) =>
-        `      - { name: ${scalar(c.name, true)}${c.source_name === undefined ? "" : `, source_name: ${JSON.stringify(c.source_name)}`}, type: ${c.empty ? `{ nullable: ${c.type} }` : c.type} }`,
+        `      - { name: ${scalar(c.name, true)}${c.source_name === undefined ? "" : `, source_name: ${double(c.source_name)}`}, type: ${c.empty ? `{ nullable: ${c.type} }` : c.type} }`,
     ),
   ].join("\n");
 }

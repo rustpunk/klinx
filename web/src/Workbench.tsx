@@ -79,8 +79,10 @@ function character(text: string, byte: number) {
 
 function unfit(stage: string, why: Unfit) {
   if (why === "several") return `${stage} reads one file. Choose one to test it with.`;
+  if (why === "age") return `${stage} goes by the age of its files, which is not known for data kept on the server. Choose a file to test it with.`;
   if (why === "created") return `${stage} puts its files in order by when they were made, which a browser does not tell. Test it with one file.`;
   if (why === "none") return `${stage} would not read any of these files. Their names, sizes or dates do not fit its settings.`;
+  if (why === "folder") return `No folder could be worked out in which ${stage} reads any of these files. Check its pattern, and the names, sizes and dates of the files. If they are right, a real run can still find them.`;
   if ("alike" in why) return `${stage} reads files named ${why.alike} from more than one folder. A test cannot tell those apart.`;
   return `${stage} also reads ${list(why.missing)}. Choose all of its files to test it with.`;
 }
@@ -371,7 +373,9 @@ export function Workbench({
   const sources = shown?.result.stages.filter((s) => s.kind === "source") ?? [];
   const tested = sources.length ? `Tested on every record: ${list(sources.map((s) => `${count(s.received)} from ${s.name}`))}.` : "";
   const guessed = shown?.result.inputs.filter((u) => u.guessed).map((u) => u.stage) ?? [];
-  const guess = guessed.length > 0 && `The folder of the files of ${list(guessed)} is a guess. In a real run, their order and rules that read their path can give another result.`;
+  const other = shown?.result.inputs.filter((u) => u.by_start || u.tied).map((u) => u.stage) ?? [];
+  const unlike = other.length > 0 && `A real run can read other files for ${list(other)}. The form of that step says why.`;
+  const guess = guessed.length > 0 && `The folder of the files of ${list(guessed)} is a guess. A real run can read other ones of them or in another order, and rules that read their path can give another result.`;
   const which = fresh ? "Your new pipeline." : dirty ? "Your unsaved draft." : "The saved version.";
   const refused = run.state === "refused" ? whyRefused(run.why) : undefined;
   const missing = run.state === "refused" && typeof run.why === "object" && "missing_input" in run.why ? run.why.missing_input : undefined;
@@ -438,11 +442,11 @@ export function Workbench({
           </span>
         ) : failure ? (
           <span>
-            <strong>{fails(varies)}.</strong> No output would be finished. {reason(failure)} {again(varies)} {guess}
+            <strong>{fails(varies)}.</strong> No output would be finished. {reason(failure)} {again(varies)} {guess} {unlike}
           </span>
         ) : (
           <span>
-            <strong>{which}</strong> {tested} Nothing was written to the outputs. {again(varies)} {guess}
+            <strong>{which}</strong> {tested} Nothing was written to the outputs. {again(varies)} {guess} {unlike}
           </span>
         )}
         {(run.state === "failed" || runs.waiting) && <button onClick={runs.start}>Test {runs.waiting ? "this draft" : "again"}</button>}

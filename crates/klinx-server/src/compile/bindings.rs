@@ -1274,6 +1274,41 @@ nodes:
     }
 
     #[test]
+    fn a_window_in_the_caller_keeps_the_values_it_reads_linked() {
+        let mut request = sample();
+        let sink = "    input: clean\n    config:";
+        request.root.text = request
+            .root
+            .text
+            .replace(sink, "    input: ranked\n    config:")
+            .replace(
+                "  - type: sink",
+                r#"  - type: transform
+    name: ranked
+    input: clean
+    config:
+      analytic_window: {group_by: [name_key], sort_by: [{field: last_name}]}
+      cxl: |
+        emit before = $window.lag(1).full_name ?? full_name
+        emit alike = $window.count()
+  - type: sink"#,
+            );
+        let result = evaluate(request, &directory().0).unwrap();
+        let exits: Vec<_> = result["calls"][0]["crossings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|c| c["outer_stage"] == "ranked")
+            .map(|c| ["inner_field", "outer_field", "kind"].map(|part| c[part].as_str().unwrap()))
+            .collect();
+        assert!(
+            exits.contains(&["full_name", "before", "derive"]),
+            "{exits:?}"
+        );
+        assert!(exits.iter().all(|[_, to, _]| *to != "alike"), "{exits:?}");
+    }
+
+    #[test]
     fn caller_reshape_rejects_disagreement_on_original_row_type() {
         let request = caller_reshape("name_key.trim()");
         let scratch = directory();

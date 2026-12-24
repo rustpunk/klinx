@@ -1094,8 +1094,21 @@ test("a source that finds its files by a pattern is tested with several", async 
     await pattern.press("Enter");
     await expect(form.locator(".files li")).toHaveText(["x/may_1.csv", "x/may_2.csv"]);
     await expect(page.locator(".run")).toContainText("The folder of the files of scans is a guess.");
-    await expect(form).toContainText("this one is a guess that fits.");
+    await expect(form).toContainText("this one is a guess.");
   }, parcels.replace("path: ./scans.csv", "glob: ./in/may_*.csv"));
+});
+
+test("a test says when a run that starts elsewhere would read other files", async ({ page }) => {
+  await workspace(async (at) => {
+    await signIn(page, at);
+    await row(page, "scans").locator(".stage-name").click();
+    await button(page, "Form").click();
+    const form = page.locator(".form");
+    await form.locator("input[type=file]").setInputFiles(["may_1.csv", "may_2.csv"].map((name, i) => ({ name, mimeType: "text/csv", buffer: Buffer.from(`parcel,at\nP${i},2026-05-01\n`) })));
+    await expect(form.locator(".files li")).toHaveText(["in/may_2.csv"]);
+    await expect(form).toContainText("This is for a run that is started in the folder of the pipeline.");
+    await expect(page.locator(".run")).toContainText("A real run can read other files for scans. The form of that step says why.");
+  }, parcels.replace("path: ./scans.csv", "glob: ./in/may_*.csv\n      exclude: ['in/may_1*']"));
 });
 
 test("a large file is tested as truly as a small one", async ({ page }) => {
@@ -1224,7 +1237,7 @@ test("errors and records held back by rules are listed apart, with where they go
     const rows = ["id,day,minutes,status", "1,2026-01-01,30,done", "2,2026-01-02,an hour,done", "3,2026-01-03,20,cancelled", "4,2026-01-04,500,done", ...bad];
     await row(page, "visits").locator("input[type=file]").setInputFiles({ name: "visits.csv", mimeType: "text/csv", buffer: Buffer.from(rows.join("\n")) });
     // With no errors file, one record its source cannot read stops the run.
-    await expect(page.locator(".run")).toContainText('This run would fail. No output would be finished. Record 2 of visits has "an hour" in minutes, which is not a whole number.');
+    await expect(page.locator(".run")).toContainText('This run would fail. No output would be finished. Record 2 of visits, from visits.csv, has "an hour" in minutes, which is not a whole number.');
     const view = details(page);
     await row(page, "visits").locator(".stage-name").click();
     await expect(view).toContainText("This run would fail, so it would finish no output and no errors file.");

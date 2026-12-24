@@ -491,6 +491,10 @@ fn run(most: u64, pass: Pass, request: &Request, root: &Path) -> Outcome {
     }
     let (texts, inputs) = use_own_files(&mut config, &request.inputs, root)?;
     let mut stages: Vec<Stage> = config.nodes.iter().map(|n| stage(&n.value)).collect();
+    let aging = files::aging(&request.text);
+    for stage in &mut stages {
+        stage.by_time = stage.kind == Kind::Source && aging.contains(&stage.name);
+    }
     settle_ports(&mut stages);
     trace(&config, &mut stages);
     let varies = varies(&config, &stages);
@@ -1181,7 +1185,8 @@ fn trace_with(config: &PipelineConfig, stages: &mut [Stage], early: &Early) -> E
             let own = by_time(&node.value, &given, |name| {
                 known.get(name).map(|l| &l.timed)
             });
-            stage.by_time = any(|l| l.by_time) || own.decides;
+            // A source is marked before, if it goes by the age of its files.
+            stage.by_time |= any(|l| l.by_time) || own.decides;
             if let PipelineNode::Transform { config, .. } = &node.value
                 && config.phase == Phase::Init
             {

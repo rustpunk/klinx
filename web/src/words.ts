@@ -191,7 +191,6 @@ export const again = (varies: Varies) =>
         ? "Another run can end differently, because a total could not be worked out."
         : "";
 
-/** That a draft fails, said no more firmly than is known. */
 const NEEDED: { [type: string]: string } = {
   Int: "a whole number",
   Float: "a number",
@@ -205,15 +204,18 @@ const NEEDED: { [type: string]: string } = {
  * details; any other message is a sentence already. */
 export function reason(failure: string) {
   const line = failure.split("\n")[0];
-  const m = /\[E126\] source="([^"\\]*)" .*?\brow=(\d+) .*?field="([^"\\]*)" declared_type=(?:Nullable\()?(\w+)\)? preview="([^"\\]*)" original_bytes=(\d+):/.exec(line);
-  const type = m && NEEDED[m[4]];
+  const m = /\[E126\] source="([^"\\]*)" file="([^"\\]*)" row=(\d+) .*?field="([^"\\]*)" declared_type=(?:Nullable\()?(\w+)\)? preview="([^"\\]*)" original_bytes=(\d+):/.exec(line);
+  const type = m && NEEDED[m[5]];
   if (!type) return line;
-  const [, source, row, field, , value, bytes] = m;
+  const [, source, path, row, field, , value, bytes] = m;
+  // A source can read several files, and counts its records over all of them.
+  const name = path.split("/").at(-1);
   // A long value is cut short in the message.
   const whole = new TextEncoder().encode(value).length === Number(bytes);
-  return `Record ${row} of ${source} ${value ? `has ${whole ? `"${value}"` : "a value"} in ${field}, which is not ${type}` : `has nothing in ${field}, which must be ${type}`}.`;
+  return `Record ${row} of ${source}${name ? `, from ${name},` : ""} ${value ? `has ${whole ? `"${value}"` : "a value"} in ${field}, which is not ${type}` : `has nothing in ${field}, which must be ${type}`}.`;
 }
 
+/** That a draft fails, said no more firmly than is known. */
 export const fails = (varies: Varies) => (varies ? "This run failed" : "This run would fail");
 
 /** Outcomes that mean something went wrong, not that a rule was applied. */

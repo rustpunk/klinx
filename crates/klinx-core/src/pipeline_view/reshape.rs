@@ -14,16 +14,17 @@ struct Write {
     guards: BTreeSet<String>,
 }
 
+/// The fields that a rule can give a value.
+pub(super) fn written(rules: &[CompiledReshapeRule]) -> BTreeSet<&str> {
+    let programs = rules.iter().flat_map(|rule| {
+        let made = rule.synth.iter().flat_map(|s| &s.overrides);
+        rule.set.iter().chain(made)
+    });
+    programs.map(|(field, _)| field.as_str()).collect()
+}
+
 pub(super) fn mark_writes(rows: &mut [FieldRow], rules: &[CompiledReshapeRule]) {
-    let written: HashSet<_> = rules
-        .iter()
-        .flat_map(|rule| {
-            rule.set
-                .iter()
-                .chain(rule.synth.iter().flat_map(|s| &s.overrides))
-                .map(|(field, _)| field.as_str())
-        })
-        .collect();
+    let written = written(rules);
     for row in rows {
         // A second Reshape stamps the same names again. The incoming
         // audit columns are not the source of those output values.

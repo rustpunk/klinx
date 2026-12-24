@@ -44,7 +44,7 @@ const view = {
   stages: [
     { id: "scans", fields: fields("raw zone") },
     { id: "tidy", fields: fields("raw zone load size note") },
-    { id: "totals", fields: fields("zone all") },
+    { id: "totals", kind: "aggregate", fields: fields("zone all") },
   ],
   field_edges: [
     edge("scans.raw", "tidy.raw", "passthrough"),
@@ -53,7 +53,6 @@ const view = {
     edge("scans.raw", "tidy.size", "derive"),
     ...["raw", "zone", "load", "size", "note"].map((f) => edge("scans.zone", `tidy.${f}`, "filter")),
     edge("tidy.zone", "totals.zone", "group_by"),
-    edge("tidy.zone", "totals.all", "group_by"),
     edge("tidy.load", "totals.all", "derive"),
   ],
 } as unknown as View;
@@ -71,14 +70,19 @@ test("a field is followed back to its files and on to its last use", () => {
   expect(decided(path, stages[2])).toEqual([]);
 });
 
+test("a total says by what its records are grouped", () => {
+  const path = trace(view, { stage: "totals", field: "all" })!;
+  expect(decided(path, stages[2])).toEqual(["Records are grouped by zone"]);
+  expect(path.deciders.get("tidy")).toEqual(["zone"]);
+  const two = { ...view, field_edges: [...view.field_edges, edge("tidy.raw", "totals.raw", "group_by")] } as View;
+  expect(decided(trace(two, { stage: "totals", field: "zone" })!, stages[2])).toEqual([]);
+});
+
 test("a field that only decides something does not become part of other values", () => {
   const path = trace(view, { stage: "scans", field: "zone" })!;
   expect(Object.fromEntries(path.fields)).toEqual({ scans: ["zone"], tidy: ["zone"], totals: ["zone"] });
   expect(how(path, stages[2], "zone")).toBe("one group for each value");
-  expect(path.decisions).toEqual([
-    { from: "scans", field: "zone", to: "tidy", kind: "filter" },
-    { from: "tidy", field: "zone", to: "totals", kind: "group_by" },
-  ]);
+  expect(path.decisions).toEqual([{ from: "scans", field: "zone", to: "tidy", kind: "filter" }]);
   expect(path.deciders.size).toBe(0);
 });
 
@@ -108,8 +112,10 @@ nodes:
   } as unknown as View;
   const path = trace(known, { stage: "orders", field: "state" })!;
   expect(how(path, ruled[1], "state")).toBe("kept, or changed by a rule");
-  expect(decided(path, ruled[1])).toEqual(["total decides when a rule applies"]);
+  expect(decided(path, ruled[1])).toEqual(["total decides what a rule does"]);
   expect(Object.fromEntries(path.deciders)).toEqual({ orders: ["total"] });
+  const grouped = { ...known, field_edges: [...known.field_edges, link("id", "state", "group_by", "approximate"), link("at", "state", "group_by", "approximate")] } as View;
+  expect(decided(trace(grouped, { stage: "reviewed", field: "state" })!, ruled[1])[1]).toBe("Records are grouped by id. The records of a group are put in order by at");
   const other = trace(known, { stage: "orders", field: "total" })!;
   expect(how(other, ruled[1], "total")).toBe("");
   expect(other.unsure).toBe(false);
@@ -122,6 +128,34 @@ test("a step that removes repeats says by what", () => {
   const path = trace(view, { stage: "scans", field: "raw" })!;
   expect(decided(path, step("distinct"))[0]).toBe("Of records that are the same in every field, only the first stays");
   expect(decided(path, step("distinct by zone"))).toEqual(decided(path, stages[1]));
+});
+
+test("a field that only places a record in its window is not grouped by it", () => {
+  const windowed = read(`pipeline: { name: t }
+nodes:
+  - type: source
+    name: a
+    config: { name: a, type: csv, path: ./a.csv, schema: [] }
+  - type: transform
+    name: w
+    input: a
+    config:
+      analytic_window: { group_by: [g] }
+      cxl: |
+        emit g = $window.first().g
+        emit x = $window.sum(n)
+`)!.stages;
+  const link = (to_field: string) => ({ from_node: 0, from_field: "g", to_node: 1, to_field, kind: "group_by" });
+  const known = {
+    stages: [
+      { id: "a", kind: "source", fields: fields("g n") },
+      { id: "w", kind: "transform", fields: fields("g x") },
+    ],
+    field_edges: [link("g"), link("x")],
+  } as unknown as View;
+  const path = trace(known, { stage: "a", field: "g" })!;
+  expect(Object.fromEntries(path.fields)).toEqual({ a: ["g"] });
+  expect(decided(path, windowed[1])).toEqual(["g decides which other records are looked at"]);
 });
 
 test("a field that comes from nowhere and one that does not exist", () => {

@@ -4,7 +4,7 @@ import type { Compiled, FieldEdge } from "./api";
 import { statements } from "./pipeline";
 import type { Stage } from "./pipeline";
 import { list } from "./words";
-import { string } from "./yaml";
+import { at, string, strings } from "./yaml";
 
 export type Pin = { stage: string; field: string };
 export type View = NonNullable<Compiled["outcome"]["view"]>;
@@ -24,9 +24,6 @@ export type Path = {
 };
 
 const DECIDES = new Set(["filter", "join_key", "conditional", "group_by"]);
-// A field that makes the groups is also written with them, under its own name.
-const decides = (e: FieldEdge) => DECIDES.has(e.kind) && !(e.kind === "group_by" && e.from_field === e.to_field);
-
 export function trace(view: View | undefined, pin: Pin): Path | undefined {
   const start = view?.stages.findIndex((s) => s.id === pin.stage) ?? -1;
   if (!view || !view.stages[start]?.fields?.some((f) => f.name === pin.field)) return;
@@ -38,6 +35,9 @@ export function trace(view: View | undefined, pin: Pin): Path | undefined {
     put(into, key(e.to_node, e.to_field), e);
     put(from, key(e.from_node, e.from_field), e);
   }
+
+  // A field that makes the groups is also written with them, under its own name.
+  const decides = (e: FieldEdge) => DECIDES.has(e.kind) && !(e.kind === "group_by" && e.from_field === e.to_field && view.stages[e.to_node].kind === "aggregate");
 
   const taken = new Set<FieldEdge>();
   // Only back from the field and only on from it. A field that is made beside
@@ -71,8 +71,12 @@ export function trace(view: View | undefined, pin: Pin): Path | undefined {
   const decisions = new Map<string, Path["decisions"][number]>();
   // A rule can write over the field on its way on.
   const rewrites = (e: FieldEdge) => e.kind === "conditional" && view.stages[e.to_node].kind === "reshape" && after.has(key(e.to_node, e.to_field));
+  // The fields that form the groups decide about every total made of them.
+  const forms = (e: FieldEdge) => e.kind === "group_by" && !decides(e);
+  const totals = new Set([...before].filter((at) => !into.get(at)?.some(forms)).map((at) => Number(at.split(" ")[0])));
+  const groups = (e: FieldEdge) => forms(e) && totals.has(e.to_node);
   for (const e of view.field_edges)
-    if (decides(e) && (after.has(key(e.from_node, e.from_field)) || before.has(key(e.to_node, e.to_field)) || rewrites(e))) {
+    if (groups(e) || (decides(e) && (after.has(key(e.from_node, e.from_field)) || before.has(key(e.to_node, e.to_field)) || rewrites(e)))) {
       const link = { from: name(e.from_node), field: e.from_field, to: name(e.to_node), kind: e.kind };
       decisions.set(JSON.stringify(link), link);
       if (!fields.get(link.from)?.includes(link.field)) add(deciders, link.from, link.field);
@@ -119,7 +123,13 @@ export function decided(path: Path, stage: Stage): string[] {
     const one = fields.length === 1;
     if (kind === "join_key") return `Records are matched by ${names}`;
     if (kind === "filter") return `${names} ${one ? "decides" : "decide"} which records stay`;
-    if (kind === "group_by") return `Records are grouped by ${names}`;
-    return stage.kind === "route" ? `${names} ${one ? "decides" : "decide"} the branch` : `${names} ${one ? "decides" : "decide"} when a rule applies`;
+    if (kind === "group_by" && stage.kind === "transform") return `${names} ${one ? "decides" : "decide"} which other records are looked at`;
+    if (kind === "group_by") {
+      const groups = [...strings(at(stage.config, "partition_by")), ...strings(at(stage.config, "group_by"))];
+      const order = groups.length ? fields.filter((f) => !groups.includes(f)) : [];
+      const by = fields.filter((f) => !order.includes(f));
+      return [by.length && `Records are grouped by ${list(by)}`, order.length && `The records of a group are put in order by ${list(order)}`].filter(Boolean).join(". ");
+    }
+    return stage.kind === "route" ? `${names} ${one ? "decides" : "decide"} the branch` : `${names} ${one ? "decides" : "decide"} what a rule does`;
   })];
 }
