@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import { readdirSync, readFileSync } from "node:fs";
 import { insert, insertBefore, note, onError, option, removable, remove, setting } from "../src/edits";
 import { besides, condition, crowded, expression, read, rename, rewritten, setStatement, statements, typed } from "../src/pipeline";
-import { addValue, at, dropValue, insertItem, parse, removeItem, scalar, setKey, setLiteral, setScalar, string } from "../src/yaml";
+import { addValue, at, contentEnd, dropValue, insertItem, parse, removeItem, scalar, setKey, setLiteral, setScalar, string } from "../src/yaml";
 import type { Mapping, Scalar, Sequence } from "../src/yaml";
 import { lanes } from "../src/lanes";
 import { does } from "../src/words";
@@ -581,3 +581,70 @@ for (const eol of ["\n", "\r\n"])
         text.replace(text.slice(stage.from - 2, text.indexOf("  - type: sink")), "").replace("input: t", "input: a"),
       );
     });
+
+test("a comment never becomes a part of a text when steps come and go", () => {
+  const texts = (t: string) => Object.fromEntries(read(t)!.stages.map((s) => [s.name, string(s.config, "cxl")]));
+  const step = { name: "extra_step", kind: "transform", body: "cxl: |\n  filter true" };
+  let removed = 0;
+  let refused = 0;
+  for (const [file, original] of examples) {
+    const count = read(original)!.stages.length;
+    for (let i = 0; i < count; i++)
+      for (const depth of [0, 2, 4, 6, 8, 12])
+        for (const gap of ["", "\n"]) {
+          const where = `${file}, step ${i}, ${depth} spaces`;
+          // The comment goes at the end of a step, on a line of its own.
+          const at = original.indexOf("\n", contentEnd(original, read(original)!.stages[i].node));
+          const line = at < 0 ? original.length : at;
+          const text = `${original.slice(0, line)}\n${gap}${" ".repeat(depth)}#2 more, later${original.slice(line)}`;
+          const pipeline = read(text);
+          // In a text at the end of the step, it is a line of that text.
+          if (!pipeline || pipeline.stages.length !== count) continue;
+          const before = texts(text);
+          const stage = pipeline.stages[i];
+          const more = insert(text, pipeline, stage, stage.ports[0], step);
+          if (more) expect(texts(more), where).toEqual({ ...before, extra_step: "filter true" });
+          for (const s of pipeline.stages.slice(i, i + 2)) {
+            const less = remove(text, pipeline, s);
+            if (!less) {
+              refused++;
+              continue;
+            }
+            const { [s.name]: _, ...others } = before;
+            expect(texts(less), where).toEqual(others);
+            removed++;
+          }
+        }
+  }
+  expect(removed).toBeGreaterThan(100);
+  expect(refused).toBeGreaterThan(0);
+});
+
+test("a comment stays with the step it is in", () => {
+  const text = "nodes:\n  - a: |\n      one\n    # deep\n\n      #2 more\n  # next\n  - b: 2\n      # own\n  - c: 3\n";
+  const list = at(parse(text), "nodes") as Sequence;
+  expect(insertItem(text, list, 0, "- x: |\n    two")).toBe(text.replace("#2 more\n", "#2 more\n  - x: |\n      two\n"));
+  expect(insertItem(text, list, 1, "- x: |\n    two")).toBe(text.replace("# own\n", "# own\n  - x: |\n      two\n"));
+  // A comment in between already ends the text.
+  expect(removeItem(text, list, 1)).toBe(text.replace("  - b: 2\n", ""));
+  const bare = "nodes:\n  - a: |\n      one\n  - b: 2\n\n      # own\n  - c: 3\n";
+  expect(removeItem(bare, at(parse(bare), "nodes") as Sequence, 1)).toBeUndefined();
+  const less = bare.replace("      # own", "    # own");
+  expect(removeItem(less, at(parse(less), "nodes") as Sequence, 1)).toBe(less.replace("  - b: 2\n", ""));
+});
+
+test("a decimal field is compared with an exact value", () => {
+  const write = (source: string, type?: string, part = {}) =>
+    expression({ tests: [typed({ ...condition(source)!.tests[0], ...part }, type)], join: "and" });
+  expect(write("d >= 2", "decimal", { value: "2.5" })).toBe('d >= "2.5".to_decimal()');
+  expect(write("d >= 2", "decimal?", { value: "-0.5" })).toBe('d >= "-0.5".to_decimal()');
+  expect(write('d >= "2.5".to_decimal()', "decimal", { value: "3" })).toBe("d >= 3");
+  expect(write('d >= "2.5".to_decimal()', "float")).toBe("d >= 2.5");
+  // Without a type, it keeps being what it was.
+  expect(write('d >= "2.5".to_decimal()', undefined, { op: "<" })).toBe('d < "2.5".to_decimal()');
+  expect(write("d >= 2.5", undefined, { op: "<" })).toBe("d < 2.5");
+  const both = 'd >= "2.5".to_decimal() and c == "x"';
+  expect(condition(both)!.tests[0]).toEqual({ field: "d", op: ">=", value: "2.5", text: false, decimal: true });
+  expect(expression(condition(both)!)).toBe(both);
+  expect(condition('d >= "x".to_decimal()')).toBeUndefined();
+});

@@ -368,7 +368,19 @@ export function insertItem(text: string, list: Sequence, after: number, entry: s
     const start = lineStart(text, first.from);
     return text.slice(0, start) + block + eol + text.slice(start);
   }
-  return append(text, list.items[after], eol + block);
+  // Its deeper comments stay with it. After the new item they could become a
+  // part of a text at the end of that one.
+  const own = ownComments(text, contentEnd(text, list.items[after]), pad.length);
+  return own ? text.slice(0, own) + eol + block + text.slice(own) : append(text, list.items[after], eol + block);
+}
+
+/** Where the last comment after an item ends that stands deeper than the item,
+ * if there is one. */
+function ownComments(text: string, from: number, depth: number) {
+  let end: number | undefined;
+  for (const line of text.slice(from).matchAll(/\r?\n(?:([ \t]*)#[^\r\n]*|[ \t]*(?=\r?\n|$))/gy))
+    if (line[1] !== undefined && line[1].length > depth) end = from + line.index + line[0].length;
+  return end;
 }
 
 export function removeItem(text: string, list: Sequence, index: number) {
@@ -408,6 +420,10 @@ function removeLines(text: string, node: Item, before?: Yaml) {
   // A text before it that keeps the blank lines after it would gain these.
   if (ends(before)?.keeps) end += text.slice(end).match(/^([ \t]*\r?\n)*/)![0].length;
   else if (blank && /(^|\n)[ \t]*\r?\n$/.test(text.slice(0, start))) end += blank[0].length;
+  // A comment that stays behind would become a part of the text before it.
+  const block = ends(before);
+  const next = /^(?:[ \t]*\r?\n)*( *)#/.exec(text.slice(end));
+  if (block && next && next[1].length >= block.depth && !/^\s*#/m.test(text.slice(before!.to, start))) return;
   return text.slice(0, start) + text.slice(end);
 }
 

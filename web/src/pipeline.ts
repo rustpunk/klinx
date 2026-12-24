@@ -297,12 +297,12 @@ export function rename(cxl: string, s: Statement, name: string) {
   return cxl.slice(0, at) + name + cxl.slice(at + s.name!.length);
 }
 
-export type Test = { field: string; op: string; value: string; text: boolean; date?: boolean };
+export type Test = { field: string; op: string; value: string; text: boolean; date?: boolean; decimal?: boolean };
 export type Condition = { tests: Test[]; join: "and" | "or" };
 
 const TEXT = String.raw`"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'`;
 const TEST = new RegExp(
-  String.raw`^\s*([A-Za-z_][\w.]*?)(?:\s*(==|!=|>=|<=|>|<)\s*(${TEXT}|-?\d+(?:\.\d+)?|#\d{4}-\d{2}-\d{2}#|true|false|\$vars\.\w+)|\.(contains|starts_with)\((${TEXT})\)|\.(is_null|is_empty)\(\))\s*(and\b|or\b|$)`,
+  String.raw`^\s*([A-Za-z_][\w.]*?)(?:\s*(==|!=|>=|<=|>|<)\s*("-?\d+(?:\.\d+)?"\.to_decimal\(\)|${TEXT}|-?\d+(?:\.\d+)?|#\d{4}-\d{2}-\d{2}#|true|false|\$vars\.\w+)|\.(contains|starts_with)\((${TEXT})\)|\.(is_null|is_empty)\(\))\s*(and\b|or\b|$)`,
 );
 
 // The engine knows these escapes and keeps the backslash of any other.
@@ -320,14 +320,16 @@ export function condition(source: string): Condition | undefined {
     const m = TEST.exec(rest);
     if (!m) return;
     const raw = m[3] ?? m[5] ?? "";
-    const text = /^["']/.test(raw);
+    const decimal = raw.endsWith(".to_decimal()");
+    const text = /^["']/.test(raw) && !decimal;
     const date = raw.startsWith("#");
     tests.push({
       field: m[1],
       op: m[2] ?? m[4] ?? m[6],
-      value: text ? bare(raw) : date ? raw.slice(1, -1) : raw,
+      value: text ? bare(raw) : date ? raw.slice(1, -1) : decimal ? raw.split('"')[1] : raw,
       text,
       ...(date && { date }),
+      ...(decimal && { decimal }),
     });
     rest = rest.slice(m[0].length);
     if (m[7]) joins.add(m[7]);
@@ -340,9 +342,9 @@ export function condition(source: string): Condition | undefined {
 
 export function expression({ tests, join }: Condition) {
   return tests
-    .map(({ field, op, value, text, date }) => {
+    .map(({ field, op, value, text, date, decimal }) => {
       if (op === "is_null" || op === "is_empty") return `${field}.${op}()`;
-      const written = text ? quoted(value) : date ? `#${value}#` : value;
+      const written = text ? quoted(value) : date ? `#${value}#` : decimal ? `"${value}".to_decimal()` : value;
       return op === "contains" || op === "starts_with"
         ? `${field}.${op}(${written})`
         : `${field} ${op} ${written}`;
@@ -367,14 +369,18 @@ export function besides(value: string, type?: string) {
 }
 
 /** Write a value the way its field's type needs it. */
-export function typed({ date: _, ...test }: Test, type?: string): Test {
+export function typed({ date: _, decimal, ...test }: Test, type?: string): Test {
   const value = test.value.trim();
   if (test.op === "contains" || test.op === "starts_with") return { ...test, text: true };
   if (value.startsWith("$vars.")) return { ...test, value, text: false };
   // Without a type that settles it, text stays text and anything else does not become it.
   const loose = !test.text && !!besides(value, type);
   if (DATE.test(value) && (isDate(type) || loose)) return { ...test, value, text: false, date: true };
-  if (NUMBER.test(value) && (isNumber(type) || loose)) return { ...test, value, text: false };
+  if (NUMBER.test(value) && (isNumber(type) || loose)) {
+    // The engine does not compare a decimal with a plain number that has a fraction.
+    const exact = value.includes(".") && (type ? /^decimal\??$/i.test(type) : decimal);
+    return { ...test, value, text: false, ...(exact && { decimal: true }) };
+  }
   if (TRUTH.test(value) && (/^bool/i.test(type ?? "") || loose)) return { ...test, value, text: false };
   return { ...test, text: true };
 }
