@@ -591,6 +591,24 @@ fn prepare(
     }
 }
 
+/// Fill in the names that an output path is made of, as the command line does
+/// before it compiles, or say why it cannot. Two outputs of one name are only
+/// found then.
+fn name_outputs(config: &mut PipelineConfig, channel: Option<&str>) -> Result<(), String> {
+    use clinker_plan::config::path_template::{
+        TemplateContext, resolve_output_path_templates_in_place,
+    };
+    let context = TemplateContext {
+        channel,
+        pipeline_hash: config.source_hash,
+        timestamp: Some("2000-01-01T00-00-00Z"),
+        execution_id: Some("test-run"),
+        batch_id: Some("test-run"),
+        ..Default::default()
+    };
+    resolve_output_path_templates_in_place(config, &context).map_err(|e| e.to_string())
+}
+
 fn evaluate_with(
     request: CompileRequest,
     schemas: &Schemas,

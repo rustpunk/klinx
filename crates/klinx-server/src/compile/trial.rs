@@ -35,7 +35,6 @@ use clinker_plan::{
     config::{
         ConfigError, DlqConfig, DlqGranularity, IfExistsPolicy, MergeMode, NodeInput, NullOrder,
         Phase, SinkConfig, SortFieldSpec, SplitOversizeGroupPolicy,
-        path_template::{TemplateContext, resolve_output_path_templates_in_place},
         pipeline_node::{MatchMode, OnMiss},
     },
     error::PipelineError,
@@ -526,7 +525,8 @@ fn run(most: u64, pass: Pass, request: &Request, root: &Path) -> Outcome {
         )));
     }
     let context = CompileContext::new(root);
-    ready(&mut config).map_err(Refusal::Invalid)?;
+    let channel = request.channel.as_ref().map(|channel| channel.id.as_str());
+    ready(&mut config, channel).map_err(Refusal::Invalid)?;
     let compile = |config: &PipelineConfig| {
         config
             .compile(&context)
@@ -1544,19 +1544,11 @@ fn misnamed(node: &PipelineNode) -> Option<&str> {
 
 /// What the command line does and checks before it runs a pipeline, and the
 /// engine leaves to its caller. The attached outputs would hide some of it.
-fn ready(config: &mut PipelineConfig) -> Result<(), String> {
+fn ready(config: &mut PipelineConfig, channel: Option<&str>) -> Result<(), String> {
     if config.sink_configs().next().is_none() {
         return Err("The pipeline has no output. A real run needs at least one.".into());
     }
-    // Fills in the names an output path is made of, or says why it cannot.
-    let context = TemplateContext {
-        pipeline_hash: config.source_hash,
-        timestamp: Some("2000-01-01T00-00-00Z"),
-        execution_id: Some("test-run"),
-        batch_id: Some("test-run"),
-        ..Default::default()
-    };
-    resolve_output_path_templates_in_place(config, &context).map_err(|e| e.to_string())?;
+    super::name_outputs(config, channel)?;
     for output in config.sink_configs() {
         if names_folder(Path::new(&output.path)) {
             return Err(format!(

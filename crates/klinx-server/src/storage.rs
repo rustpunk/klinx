@@ -202,6 +202,19 @@ impl Storage {
         Ok(found)
     }
 
+    /// Whether a workspace file is there, without reading it.
+    pub(crate) fn has(&self, path: &str) -> Result<bool, WorkspaceError> {
+        let (dir, name) = path.rsplit_once('/').unwrap_or((".", path));
+        let found = openat2(&self.root, dir, DIRECTORY, Mode::empty(), CONFINED)
+            .map_err(error)
+            .and_then(|dir| entry_handle(&dir.into(), name));
+        match found {
+            Ok(_) => Ok(true),
+            Err(WorkspaceError::NotFound) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
     /// The text of a workspace file that is not opened as a document.
     pub(crate) fn text(&self, path: &str, most: usize) -> Result<String, WorkspaceError> {
         let (dir, name) = path.rsplit_once('/').unwrap_or((".", path));

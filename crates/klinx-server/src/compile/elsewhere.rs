@@ -5,6 +5,7 @@
 //! and moved back wherever its name is shown.
 use clinker_plan::config::{PipelineConfig, PipelineNode, SourceConfig};
 use std::borrow::Cow;
+use std::cell::RefCell;
 
 /// Folders that stand for the top of the disk and for the one above. Names that
 /// begin like these are reserved in a test.
@@ -14,6 +15,7 @@ const ABOVE: &str = "klinx_tap_above/";
 /// folder, which the names of the computer and the folder follow.
 const DRIVE: &str = "klinx_tap_drive_";
 const SHARE: &str = "klinx_tap_share/";
+const MARKS: [&str; 3] = [TOP, DRIVE, SHARE];
 
 /// The place of a path that Windows takes from the top of a drive or a share.
 /// `Z:a.csv` is none, because it goes by the folder a program is in.
@@ -28,8 +30,45 @@ fn of_windows(path: &str) -> Option<String> {
     Some(format!("{DRIVE}{letter}/{}", rest.trim_start_matches('/')))
 }
 
+thread_local! {
+    /// Folders that were moved, with their names as they were written. A place
+    /// alone does not tell where a path ends inside a message, or which slashes
+    /// it had. A worker prepares one pipeline, on one thread.
+    static MOVED: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Keep how the folder of a path was written. The first way counts.
+fn remember(place: &str, path: &str) {
+    let (Some(end), Some(cut)) = (place.rfind('/'), path.rfind(['/', '\\'])) else {
+        return;
+    };
+    let (place, path) = (&place[..=end], &path[..=cut]);
+    MOVED.with_borrow_mut(|moved| {
+        if !moved.iter().any(|(known, _)| known == place) {
+            moved.push((place.to_owned(), path.to_owned()));
+        }
+    });
+}
+
+/// Keep the folder of a file that a search found, which can be below the one
+/// that a pattern names.
+#[cfg(any(test, feature = "debugger"))]
+pub(super) fn found(place: &str) {
+    if MARKS.iter().any(|mark| place.starts_with(mark)) {
+        remember(place, &outside(place));
+    }
+}
+
 /// Where a path is in the private directory. One that is there stays as it is.
 pub(super) fn inside(path: &str) -> Cow<'_, str> {
+    let place = place_of(path);
+    if MARKS.iter().any(|mark| place.starts_with(mark)) {
+        remember(&place, path);
+    }
+    place
+}
+
+fn place_of(path: &str) -> Cow<'_, str> {
     if let Some(place) = of_windows(path) {
         return place.into();
     }
@@ -38,7 +77,7 @@ pub(super) fn inside(path: &str) -> Cow<'_, str> {
     }
     if path.contains('\\') && !path.starts_with('\\') {
         let plain = path.replace('\\', "/");
-        return inside(&plain).into_owned().into();
+        return place_of(&plain).into_owned().into();
     }
     let (mut rest, mut levels) = (path, 0);
     loop {
@@ -67,23 +106,43 @@ pub(super) fn outside_json(text: &str) -> String {
 
 fn put_back(text: &str, slash: &str) -> String {
     let text = text
-        .replace(&format!("./{TOP}"), "/")
-        .replace(TOP, "/")
         .replace(&format!("./{ABOVE}"), "../")
         .replace(ABOVE, "../");
     let mut result = String::with_capacity(text.len());
     let mut rest = text.as_str();
-    while let Some(at) = [DRIVE, SHARE].iter().filter_map(|m| rest.find(m)).min() {
-        let (before, found) = rest.split_at(at);
+    while let Some(at) = MARKS.iter().filter_map(|mark| rest.find(mark)).min() {
+        let (before, place) = rest.split_at(at);
         result.push_str(before.strip_suffix("./").unwrap_or(before));
-        // The path ends where a message goes on.
-        let ends = |c: char| "\"'`\\,;:()\n".contains(c);
-        let (path, after) = found.split_at(found.find(ends).unwrap_or(found.len()));
-        let path = match path.strip_prefix(DRIVE) {
-            Some(drive) => drive.replacen('/', ":/", 1),
-            None => path.replacen(SHARE, "//", 1),
+        let folder = MOVED.with_borrow(|moved| {
+            let here = moved.iter().filter(|(known, _)| place.starts_with(known));
+            here.max_by_key(|(known, _)| known.len()).cloned()
+        });
+        let (written, after) = match folder {
+            Some((known, written)) => (written, &place[known.len()..]),
+            // Only a folder above the one that was moved.
+            None => {
+                let mark = MARKS.iter().find(|mark| place.starts_with(*mark));
+                let after = &place[mark.map_or(0, |mark| mark.len())..];
+                if place.starts_with(TOP) {
+                    ("/".to_owned(), after)
+                } else if place.starts_with(SHARE) {
+                    (r"\\".to_owned(), after)
+                } else {
+                    let end = after.find('/').map_or(after.len(), |end| end + 1);
+                    let letter = after[..end].trim_end_matches('/');
+                    (format!(r"{letter}:\"), &after[end..])
+                }
+            }
         };
-        result.push_str(&path.replace('/', slash));
+        result.push_str(&written.replace('\\', slash));
+        // What a search found below it goes on in the same way, up to where a
+        // message does.
+        let ends = |c: char| "\"'`\\,;:()\n".contains(c);
+        let (path, after) = after.split_at(after.find(ends).unwrap_or(after.len()));
+        result.push_str(&match written.contains('\\') {
+            true => path.replace('/', slash),
+            false => path.to_owned(),
+        });
         rest = after;
     }
     result + rest
@@ -136,7 +195,7 @@ pub(super) fn only_from_top(source: &SourceConfig) -> bool {
         .chain(&source.path)
         .chain(source.paths.iter().flatten())
         .peekable();
-    let top = |place: &String| [TOP, DRIVE, SHARE].iter().any(|top| place.starts_with(top));
+    let top = |place: &String| MARKS.iter().any(|top| place.starts_with(top));
     places.peek().is_some() && places.all(top)
 }
 
@@ -213,7 +272,6 @@ mod tests {
                 "/mnt/share/in/a_*.csv",
                 "klinx_tap_top/mnt/share/in/a_*.csv",
             ),
-            ("//share/a.csv", "klinx_tap_top/share/a.csv"),
             ("../in/*.csv", "klinx_tap_above/in/*.csv"),
             ("./../../*.csv", "klinx_tap_above/klinx_tap_above/*.csv"),
         ] {
@@ -253,6 +311,22 @@ mod tests {
                 serde_json::json!({ "from": path }).to_string().into_bytes()
             );
         }
+        for path in [
+            r"Z:\orders (new)\a_1.csv",
+            r"Z:\Smith, Jones's\in\a_1.csv",
+            "Z:/orders/in/a_1.csv",
+            "//files/orders/a_1.csv",
+            "/mnt/a (b)/a_1.csv",
+        ] {
+            let place = inside(path);
+            assert_eq!(outside(&format!("no {place}: b/c")), format!("no {path}: b/c"));
+            assert_eq!(inside(&for_rules(&place)), place);
+        }
+        // A search goes on below the folder of a pattern.
+        inside(r"Z:\all (of them)\**\*.csv");
+        let below = "klinx_tap_drive_Z/all (of them)/may, june/a.csv";
+        found(below);
+        assert_eq!(outside(below), r"Z:\all (of them)\may, june\a.csv");
         for path in ["Z:a.csv", r"\in\a.csv", r"\\?\Z:\a.csv"] {
             assert!(matches!(inside(path), Cow::Borrowed(_)), "{path}");
         }

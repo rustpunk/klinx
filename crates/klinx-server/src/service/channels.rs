@@ -575,10 +575,21 @@ fn common(
         Err(Error::NotFound) => {}
         Err(error) => return Err(error),
     }
-    wanted.extend(steps.into_values().chain(pipelines.into_values()));
-    wanted.retain(|one| !one.is_empty() && *one != path);
     room.1 = (room.1.checked_sub(settings.len())).ok_or(Error::Unavailable)?;
-    let files = texts(checkout, root, wanted, room)?;
+    let mut files = texts(checkout, root, wanted, room)?;
+    // The engine only looks whether these are there. A run opens none of them,
+    // and refuses shared steps for a channel before it would.
+    let mut others: Vec<_> = steps.into_values().chain(pipelines.into_values()).collect();
+    others.retain(|one| !one.is_empty() && *one != path);
+    others.sort();
+    others.dedup();
+    let left = room.0.checked_sub(others.len());
+    room.0 = left.ok_or(Error::Unavailable)?;
+    for other in others {
+        if checkout.store.has(&format!("{root}{other}"))? {
+            files.insert(other, String::new());
+        }
+    }
     Ok(Common {
         pipeline,
         path,

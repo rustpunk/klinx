@@ -109,6 +109,7 @@ pub(super) fn choose(
     let found = search(source, folder)?;
     let mut chosen = vec![];
     for path in &found {
+        elsewhere::found(&path.to_string_lossy());
         let upload = places.iter().find(|(place, _)| same(place, path));
         let (_, upload) = upload.ok_or(Refusal::Engine)?;
         chosen.push((path.to_string_lossy().into_owned(), *upload));

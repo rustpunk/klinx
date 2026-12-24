@@ -202,11 +202,14 @@ fn verdict(text: &str, schemas: &super::Schemas, root: &Path, channel: &Selectio
     if klinx_core::sync::is_composition_yaml(text) {
         return Verdict::Unsure("A shared step does not run for a channel by itself.".into());
     }
-    let (config, resolution) = match super::prepare(text, schemas, root, Some(channel)) {
+    let (mut config, resolution) = match super::prepare(text, schemas, root, Some(channel)) {
         Ok(ready) => ready,
         Err(Stop::Wrong(messages)) => return Verdict::Fails(messages),
         Err(Stop::Unable(message)) => return Verdict::Unsure(message),
     };
+    if let Err(problem) = super::name_outputs(&mut config, Some(&channel.id)) {
+        return Verdict::Fails(vec![clip_problem(problem)]);
+    }
     let wrong = |found: Vec<Diagnostic>| -> Vec<String> {
         (found.into_iter())
             .filter(|one| one.severity == Severity::Error)
