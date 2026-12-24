@@ -1,6 +1,6 @@
 // Where pipelines come from: the bundled demo, or a signed-in workspace.
 import { Failed, post } from "./api";
-import type { Channel, ChannelPage, Clause, Compiled, Document, Id, Ref, Refused, SchemaCheck, Trial } from "./api";
+import type { Channel, ChannelPage, ChannelTurn, Clause, Compiled, Document, Id, Ref, Refused, SchemaCheck, Trial } from "./api";
 import type { Schemas } from "./schemas";
 
 export type Opened = {
@@ -53,7 +53,9 @@ export type Host = {
   /** What a draft of a list does to each pipeline that uses it, with drafts of
    * some of those, and the new names of fields. */
   check: (from: Opened, draft: { text: string; pipelines: { path: string; text: string }[]; renames: [string, string][] }, signal: AbortSignal) => Promise<SchemaCheck>;
-  channels: (from: Opened, query: { words: string; place?: string; after?: string }, signal?: AbortSignal) => Promise<ChannelPage>;
+  channels: (from: Opened, query: ChannelQuery, signal?: AbortSignal) => Promise<ChannelPage>;
+  /** Compile a draft for the next few of the channels that a search finds. */
+  checkChannels: (from: Opened, text: string, schemas: Schemas, query: ChannelQuery, signal: AbortSignal) => Promise<ChannelTurn>;
   channel: (from: Opened, id: string) => Promise<Channel>;
   saveChannel: (from: Opened, id: string, text: string, hash: string | null) => Promise<unknown>;
   createChannel: (from: Opened, id: string, labels: [string, string][]) => Promise<unknown>;
@@ -68,6 +70,9 @@ export type Host = {
   version: (id: Id, revision: string) => Promise<string>;
   ask: <T>(id: Id, trial: string, ask: unknown, only: Clause[], signal?: AbortSignal) => Promise<T>;
 };
+
+/** Which channels, by words in a name or label, and by what they change. */
+export type ChannelQuery = { words: string; place?: string; value?: string; after?: string };
 
 let revision = 0;
 
@@ -99,6 +104,7 @@ export function host(demo: boolean): Host {
     },
     check: ({ document, git_ref }, draft, signal) => post("schema-check", { document: document.id, git_ref: git_ref ?? undefined, path: document.id.path, ...draft }, signal),
     channels: ({ document, git_ref }, query, signal) => post("channels", { document: document.id, git_ref: git_ref ?? undefined, query }, signal),
+    checkChannels: ({ document }, text, schemas, query, signal) => post("channel-check", { document: document.id, text, schemas, query }, signal),
     channel: ({ document, git_ref }, id) => post("channel", { document: document.id, git_ref: git_ref ?? undefined, id }),
     saveChannel: ({ document }, id, text, hash) => post("channel-save", { document: document.id, id, text, expected: hash === null ? "create" : { match: hash } }),
     createChannel: ({ document }, id, labels) => post("channel-create", { document: document.id, id, labels }),

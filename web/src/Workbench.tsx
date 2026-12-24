@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { Failed } from "./api";
 import type { Along, Clause, Refused, Unfit } from "./api";
+import { ChannelCheck, useChannelCheck } from "./ChannelCheck";
 import { ChooseChannel, ForChannel, useChannel } from "./Channels";
 import { Changes, FieldsLens, Records } from "./Details";
 import { Versions } from "./Versions";
@@ -168,6 +169,7 @@ export function Workbench({
   const versions = useMemo(() => [saved, text, ...(earlier ? [earlier.text] : [])], [saved, text, earlier]);
   const schemas = useSchemas(host, opened, versions);
   const channel = useChannel(host, opened);
+  const across = useChannelCheck(host, opened);
   const unsaved = dirty || fresh;
   const changing = !!channel.draft;
   useEffect(() => onDirty(unsaved || changing), [unsaved, changing, onDirty]);
@@ -426,7 +428,19 @@ export function Workbench({
             setFilters([]);
             channel.choose(id);
           }}
+          onCheck={schemas && ((query) => across.start(text, schemas, query))}
           onClose={() => setFinding(false)}
+        />
+      )}
+      {schemas && (
+        <ChannelCheck
+          check={across}
+          text={text}
+          schemas={schemas}
+          onChoose={(id) => {
+            setFilters([]);
+            channel.choose(id);
+          }}
         />
       )}
       {channel.chosen && (

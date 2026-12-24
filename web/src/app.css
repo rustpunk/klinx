@@ -285,7 +285,7 @@ dialog::backdrop { background: oklch(0 0 0 / 0.45); }
 }
 
 .kinds button { min-height: 32px; text-align: left; }
-.kinds button[aria-pressed="true"] { background: var(--fill-2); box-shadow: inset 0 0 0 1px var(--control-line); }
+:is(.kinds, .values) button[aria-pressed="true"] { background: var(--fill-2); box-shadow: inset 0 0 0 1px var(--control-line); }
 .handling { display: grid; gap: 8px; padding: 10px 0; border-block: 1px solid var(--line-2); }
 .rules.stale { opacity: 0.6; }
 .ruled { list-style: none; }
@@ -358,6 +358,11 @@ dialog.tall { height: min(720px, calc(100dvh - 28px)); }
 .channels > li { display: flex; flex-wrap: wrap; gap: 2px 12px; align-items: baseline; padding: 8px 0; border-bottom: 1px solid var(--line-2); overflow-wrap: anywhere; }
 .channels > li > :is(.files, .stage-problem) { flex-basis: 100%; margin: 0; }
 .channels [aria-current] { font-weight: 600; }
+.values { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; max-height: 124px; overflow: auto; padding: 3px; }
+.values .code { overflow-wrap: anywhere; }
+.findings { margin: 4px 0; padding: 0; list-style: none; max-height: 40vh; overflow: auto; }
+.findings > li { padding: 6px 0; border-top: 1px solid var(--line-2); }
+.findings p { margin: 0; }
 @media (max-width: 620px) { .for-channel { padding-inline: 14px; } }
 
 dialog.wide { width: min(860px, calc(100vw - 28px)); }

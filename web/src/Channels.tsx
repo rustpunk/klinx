@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Failed } from "./api";
 import type { Channel, ChannelPage } from "./api";
 import { explain } from "./host";
-import type { Host, Opened } from "./host";
+import type { ChannelQuery, Host, Opened } from "./host";
 import { blank, give, own, release } from "./overlay";
 import { Entry, Line } from "./parts";
 import type { Setting } from "./pipeline";
@@ -99,17 +99,18 @@ function Changed({ changes, more, step }: { changes: Channel["changes"]; more: n
 }
 
 /** Find one of many channels by its name, its labels or what it changes. */
-export function ChooseChannel({ host, opened, chosen, onChoose, onClose }: { host: Host; opened: Opened; chosen?: string; onChoose: (id: string) => void; onClose: () => void }) {
+export function ChooseChannel({ host, opened, chosen, onChoose, onCheck, onClose }: { host: Host; opened: Opened; chosen?: string; onChoose: (id: string) => void; onCheck?: (query: ChannelQuery) => void; onClose: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [words, setWords] = useState("");
   const [place, setPlace] = useState("");
+  const [value, setValue] = useState<string>();
   const [page, setPage] = useState<ChannelPage>();
   const [busy, setBusy] = useState(true);
   const [problem, setProblem] = useState("");
   const [tries, setTries] = useState(0);
   const [adding, setAdding] = useState(false);
   useEffect(() => dialog.current?.showModal(), []);
-  const query = useMemo(() => ({ words, place: place || undefined }), [words, place]);
+  const query = useMemo(() => ({ words, place: place || undefined, value }), [words, place, value]);
   const current = useRef(query);
   current.current = query;
   useEffect(() => {
@@ -153,7 +154,7 @@ export function ChooseChannel({ host, opened, chosen, onChoose, onClose }: { hos
         setBusy(false);
       });
   };
-  const { pipeline, channels = [], total = 0, matched = 0, problems = 0, places = [] } = page ?? { pipeline: undefined };
+  const { pipeline, channels = [], total = 0, matched = 0, problems = 0, places = [], values = [], hidden_values = 0 } = page ?? { pipeline: undefined };
   const narrowed = !!words.trim() || !!place;
   return (
     <dialog ref={dialog} className="tall" aria-labelledby="channels" onClose={onClose}>
@@ -192,7 +193,11 @@ export function ChooseChannel({ host, opened, chosen, onChoose, onClose }: { hos
               onChange={(e) => setWords(e.target.value)}
             />
             {(places.length > 0 || place) && (
-              <select aria-label="Only channels that change" value={place} onChange={(e) => setPlace(e.target.value)}>
+              <select aria-label="Only channels that change" value={place} onChange={(e) => {
+                  setPlace(e.target.value);
+                  setValue(undefined);
+                }}
+              >
                 <option value="">Any change</option>
                 {place && !places.some(([p]) => p === place) && <option value={place}>{setting(place)[0]}</option>}
                 {places.map(([p, n]) => (
@@ -203,6 +208,17 @@ export function ChooseChannel({ host, opened, chosen, onChoose, onClose }: { hos
               </select>
             )}
           </div>
+          {place && values.length > 0 && (
+            <div className="values" role="group" aria-label={`Values of ${setting(place)[0]}`}>
+              {values.map(([v, n]) => (
+                <button key={v} aria-pressed={v === value} onClick={() => setValue(v === value ? undefined : v)}>
+                  <span className="code">{setting(place, v)[1] || (v ? "changed" : "empty")}</span> in {count(n)} {n === 1 ? "channel" : "channels"}
+                </button>
+              ))}
+              {hidden_values > 0 && <span className="hint">and {count(hidden_values)} other values</span>}
+              {values[0][1] > 1 && <span className="hint">Channels that belong together can get a value from a group, so it is written only once.</span>}
+            </div>
+          )}
           <p role="status" className="hint">
             {!page
               ? "Reading the channels…"
@@ -226,11 +242,24 @@ export function ChooseChannel({ host, opened, chosen, onChoose, onClose }: { hos
               </li>
             ))}
           </ul>
-          {page?.more && (
-            <button disabled={busy} onClick={more}>
-              Show more
-            </button>
-          )}
+          <div className="row">
+            {page?.more && (
+              <button disabled={busy} onClick={more}>
+                Show more
+              </button>
+            )}
+            {onCheck && matched > 0 && (
+              <button
+                disabled={busy}
+                onClick={() => {
+                  onCheck(query);
+                  dialog.current?.close();
+                }}
+              >
+                {`Check the pipeline for ${narrowed ? `these ${count(matched)}` : `all ${count(matched)}`}`}
+              </button>
+            )}
+          </div>
         </>
       )}
       {problem && !adding && (

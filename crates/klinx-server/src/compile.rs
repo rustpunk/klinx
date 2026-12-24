@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
+use clinker_channel::OverlayResolution;
 use clinker_plan::config::{CompileContext, PipelineConfig, PipelineNode};
 use klinx_api::{
     AuthoringView, CompileOutcome, CompileRequest, CompileResponse, CompileSchema, ContentHash,
@@ -97,7 +98,7 @@ fn validate(
     let id = &request.identity;
     if id.draft_revision.trim().is_empty()
         || id.target.trim().is_empty()
-        || request.text.len() > MIB as usize
+        || request.text.len() > MAX_DRAFT
     {
         return Err(WorkspaceError::InvalidRequest);
     }
@@ -110,6 +111,9 @@ fn validate(
     }
     Ok(())
 }
+
+/// The longest pipeline that is compiled.
+pub(crate) const MAX_DRAFT: usize = MIB as usize;
 
 struct Scratch(PathBuf);
 
@@ -231,6 +235,7 @@ enum Job {
     },
     SchemaCheck(Box<stages::SchemaCheck>),
     Channels(Vec<(bool, String)>),
+    ChannelChecks(Box<channels::Checks>),
     Stages {
         query: String,
         sources: Vec<String>,
@@ -469,6 +474,11 @@ fn run_worker() -> io::Result<()> {
                 .collect();
             serde_json::to_writer(io::stdout().lock(), &result)?;
         }
+        Job::ChannelChecks(checks) => {
+            let result = checks.run(&std::env::current_dir()?);
+            let result = elsewhere::outside_json(&serde_json::to_string(&result)?);
+            io::stdout().lock().write_all(result.as_bytes())?;
+        }
         Job::Templates(sources) => {
             let result: Vec<_> = sources.iter().map(|s| describe(s)).collect();
             serde_json::to_writer(io::stdout().lock(), &result)?;
@@ -543,6 +553,42 @@ fn evaluate(
     key: Option<&[u8; 32]>,
 ) -> WorkerResponse {
     evaluate_with(request, &Schemas::new(), root, projection, key, None)
+}
+
+/// Why a draft cannot be compiled.
+enum Stop {
+    /// A run would fail as well.
+    Wrong(Vec<String>),
+    /// It needs what is not here, so a run could still succeed.
+    Unable(String),
+}
+
+/// Reads a draft with the steps and sources that a channel gives it, and with
+/// its schema files.
+fn prepare(
+    text: &str,
+    schemas: &Schemas,
+    root: &Path,
+    channel: Option<&channels::Selection>,
+) -> Result<(PipelineConfig, Option<OverlayResolution>), Stop> {
+    let mut config = klinx_core::sync::parse_yaml(text).map_err(Stop::Wrong)?;
+    // Before its schema files are read, as the command line does.
+    let resolution = (channel
+        .map(|one| one.apply(root, text, &mut config))
+        .transpose())
+    .map_err(|problem| match problem.as_str() {
+        channels::SHARED_STEP => Stop::Unable(problem),
+        _ => Stop::Wrong(vec![problem]),
+    })?;
+    klinx_core::snapshot::include_schemas(&mut config, schemas)
+        .map_err(|problem| Stop::Wrong(vec![schema_message(&problem)]))?;
+    // The engine looks for the files a pipeline names. It must not find those of
+    // this machine.
+    elsewhere::move_in(&mut config);
+    match klinx_core::snapshot::needs_beside_files(text, &config) {
+        Some((stage, needs)) => Err(Stop::Unable(cannot_check(stage, needs))),
+        None => Ok((config, resolution)),
+    }
 }
 
 fn evaluate_with(
@@ -644,36 +690,20 @@ fn evaluate_with(
         }
         return Ok(response);
     }
-    let mut config = match klinx_core::sync::parse_yaml(&request.text) {
-        Ok(config) => config,
-        Err(messages) => {
+    let (config, resolution) = match prepare(&request.text, schemas, root, channel) {
+        Ok(ready) => ready,
+        Err(stop) => {
+            let messages = match stop {
+                Stop::Wrong(messages) => messages,
+                Stop::Unable(message) => vec![message],
+            };
             response.diagnostics.extend(messages.into_iter().map(error));
             return Ok(response);
         }
     };
-    // Before its schema files are read, as the command line does.
-    let resolution = match channel.map(|one| one.apply(root, &request.text, &mut config)) {
-        Some(Err(problem)) => {
-            response.diagnostics.push(error(problem));
-            return Ok(response);
-        }
-        other => other.and_then(Result::ok),
-    };
-    if let Err(problem) = klinx_core::snapshot::include_schemas(&mut config, schemas) {
-        response.diagnostics.push(error(schema_message(&problem)));
-        return Ok(response);
-    }
     if response.identity.target != "$document" && response.identity.target != config.pipeline.name {
         return Err(WorkspaceError::InvalidRequest);
     }
-    // The engine looks for the files a pipeline names. It must not find those of
-    // this machine.
-    elsewhere::move_in(&mut config);
-    if let Some((stage, needs)) = klinx_core::snapshot::needs_beside_files(&request.text, &config) {
-        response.diagnostics.push(error(cannot_check(stage, needs)));
-        return Ok(response);
-    }
-
     if projection == Projection::Raw {
         let view = klinx_core::pipeline_view::derive_pipeline_view(&config);
         response.outcome = CompileOutcome::Partial(WorkerView {

@@ -199,7 +199,15 @@ export type ChannelPage = {
   channels?: { id: string; labels: [string, string][]; changes: Change[]; total: number; problem?: string }[];
   /** What the matching channels change, with their number. */
   places?: [string, number][];
+  /** The values they have at the place asked for, with their number, and how
+   * many other values there are. */
+  values?: [string, number][];
+  hidden_values?: number;
 };
+/** What is wrong for these channels, or worth knowing. The key is the same for
+ * messages that differ only in the name of the channel. */
+export type ChannelFinding = { kind: "fails" | "unsure" | "unused"; key: string; message: string; channels: string[] };
+export type ChannelTurn = { total: number; checked: number; failed: number; unsure: number; findings: ChannelFinding[]; after: string | null; more: boolean };
 
 export type Diagnostic = {
   message: string;

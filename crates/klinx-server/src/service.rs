@@ -81,6 +81,9 @@ pub(crate) struct Host {
     sessions: Mutex<HashMap<blake3::Hash, Session>>,
     searches: Arc<Semaphore>,
     compilers: Arc<Semaphore>,
+    /// Checks of many channels take turns, so that they never keep all of the
+    /// compilers from everyone else.
+    checks: Arc<Semaphore>,
     #[cfg(feature = "debugger")]
     testers: Arc<Semaphore>,
     #[cfg(feature = "debugger")]
@@ -125,6 +128,7 @@ impl Host {
             sessions: Mutex::default(),
             searches: Arc::new(Semaphore::new(2)),
             compilers: Arc::new(Semaphore::new(2)),
+            checks: Arc::new(Semaphore::new(1)),
             #[cfg(feature = "debugger")]
             testers: Arc::new(Semaphore::new(2)),
             #[cfg(feature = "debugger")]
@@ -286,6 +290,7 @@ impl Host {
             .route("/git/compare", post(history::compare))
             .route("/git/version", post(history::version))
             .route("/compile", post(build))
+            .route("/channel-check", post(check_channels))
             .layer(DefaultBodyLimit::max(7 * 1024 * 1024))
             .layer(middleware::from_fn_with_state(app.clone(), guard));
         let guarded = Router::new().nest(klinx_api::v1::PREFIX, guarded);
@@ -677,6 +682,51 @@ async fn build(
         ),
     )
     .await
+}
+
+/// A draft to compile for the channels that a search finds.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChannelCheck {
+    document: DocumentId,
+    text: String,
+    #[serde(default)]
+    schemas: compile::Schemas,
+    query: channels::Query,
+}
+
+async fn check_channels(
+    State(host): State<App>,
+    headers: HeaderMap,
+    Json(request): Json<ChannelCheck>,
+) -> Result<impl IntoResponse> {
+    let checkout = host.checkout(&headers)?;
+    if checkout.document != request.document || checkout.channels.is_none() {
+        return Err(Error::Forbidden.into());
+    }
+    if !request.query.valid()
+        || request.text.len() > compile::MAX_DRAFT
+        || !compile::schemas_fit(&request.schemas)
+    {
+        return Err(Error::InvalidRequest.into());
+    }
+    let slot = |slots: &Arc<Semaphore>| {
+        (slots.clone().try_acquire_owned()).map_err(|_| Failure(Error::Unavailable))
+    };
+    let held = (slot(&host.checks)?, slot(&host.compilers)?);
+    let active = checkout.clone();
+    let work = blocking(move || {
+        let _held = held;
+        channels::check(
+            &active,
+            &request.query,
+            &request.text,
+            &request.schemas,
+            &compile::channels::read,
+            &compile::channels::check,
+        )
+    });
+    jobs::respond(host.clone(), headers, checkout, "check", work).await
 }
 
 async fn run_projection(

@@ -161,6 +161,58 @@ test("one of thousands of channels is found, and the pipeline tested for it", as
   });
 });
 
+test("a pipeline is checked for thousands of channels while the user goes on", async ({ page }) => {
+  test.setTimeout(240_000);
+  await workspace(page, async ({ file }) => {
+    const press = (name: string) => page.getByRole("button", { name, exact: true }).click();
+    const dialog = page.getByRole("dialog");
+    const check = page.getByRole("region", { name: "Check of channels" });
+    const status = check.getByRole("status");
+    const only = (i: number, text: string) => writeFileSync(file(`channel/${name(i)}/daily.channel.yaml`), `channel: { target: daily }\n${text}`);
+    for (const i of [4001, 4003]) only(i, "overrides: [{ op: bypass, target: gone }]\n");
+    for (const [i, least] of [30, 30, 40].entries()) only(4101 + i, `vars: { static: { least: { type: int, default: ${least} } } }\n`);
+
+    // Which channels have which value.
+    await press("Choose a channel");
+    await dialog.getByLabel("Only channels that change").selectOption({ label: "Variable least (4)" });
+    const values = dialog.getByRole("group", { name: "Values of Variable least" });
+    await expect(values.getByRole("button")).toHaveText(["30 in 2 channels", "40 in 1 channel", "50 in 1 channel"]);
+    await values.getByRole("button", { name: "30 in 2 channels" }).click();
+    await expect(dialog.getByRole("status")).toHaveText("2 of 5,000 channels");
+    await accessible(page, "the values of a setting");
+    await press("Check the pipeline for these 2");
+    await expect(status).toHaveText("Checked 2 channels. It can start for all of them.");
+    await expect(check).toContainText("Only the channels you searched for.");
+
+    // All of them, with an edit on the way. The reply is about what was sent.
+    await press("Choose a channel");
+    await press("Check the pipeline for all 5,000");
+    await expect(status).toContainText("for 5,000 channels. You can go on working.");
+    await accessible(page, "a running check of channels");
+    await press("YAML");
+    await page.locator(".cm-line", { hasText: "level * 2" }).click();
+    await page.keyboard.press("End");
+    await page.keyboard.type("0");
+    await expect(check).toContainText("You have changed the pipeline since.");
+    await press("Undo");
+    await press("Stop");
+    await expect(status).toContainText("Stopped after");
+    await press("Go on");
+    await expect(status).toHaveText("Checked 5,000 channels. It would not start for 3.", { timeout: 180_000 });
+    const fails = check.locator("details", { hasText: "The pipeline would not start" });
+    await expect(fails).toContainText("3 channels");
+    await expect(fails).toContainText("gone");
+    await expect(fails.getByRole("button")).toHaveText([name(4001), name(4003), name(4323)]);
+    await check.getByText("Sets a variable that this pipeline does not have").click();
+    await expect(check).toContainText("1 channel: laest");
+    await accessible(page, "a finished check of channels");
+    await fails.getByRole("button", { name: name(4003) }).click();
+    await expect(page.getByRole("region", { name: "Channel", exact: true })).toContainText(`Shown for ${name(4003)}`);
+    await check.getByRole("button", { name: "Close" }).click();
+    await expect(check).toBeHidden();
+  });
+});
+
 test("what a channel changes is said in words", () => {
   const says = (place: string, value?: string) => setting(place, value).filter((p) => p !== undefined);
   expect(says("vars.static.least", "5")).toEqual(["Variable least", "5"]);

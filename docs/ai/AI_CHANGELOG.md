@@ -4,6 +4,13 @@
 
 This file is lightweight architecture/change memory for future agents. It should record durable facts, major changes, and resolved uncertainty. Do not invent past decisions.
 
+## 2026-12-24: One Pipeline Checked for Thousands of Channels
+
+- **The client drives a check, and the server keeps no state for it.** `check` in `service/channels.rs` does the next few channels and says where to go on. `useChannelCheck` in `web/src/ChannelCheck.tsx` asks until it is done. Stopping, leaving the page or losing the session ends it, and other work of the server goes in between.
+- **One worker compiles for many channels.** `Checks::run` in `compile/channels.rs` begins no further channel after two seconds. If a worker dies, the first channel is tried alone and reported as `unsure`, so one channel never stops the check of the others.
+- **`prepare` in `compile.rs` is the only way from a text to a config.** A compile and a check share it. It tells a draft that is wrong from one that cannot be checked here.
+- **Not covered:** values that come from groups, running a test for several channels at once, and shared steps, which stay `unsure`.
+
 ## 2026-12-24: Inputs and Outputs on a Drive
 
 - **A worker never looks for a file at a path that a draft names outside its folder.** `move_in` in `compile/elsewhere.rs` points those paths into the worker's private folder before the engine sees them, and `outside` puts the real names back in whatever leaves the worker. The folder names it uses are reserved.

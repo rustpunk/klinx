@@ -1,11 +1,11 @@
 //! What the files of a channel say, for a list of many channels, and what a
 //! pipeline becomes for one of them. The parent
 //! owns the paths; the worker sees only text.
-use super::{Job, launch};
+use super::{Job, Stop, launch};
 use clinker_channel::{ChannelManifest, ChannelOverlayResult, OverlayFile, OverlayResolution};
 use clinker_core_types::{Diagnostic, Severity};
 use clinker_plan::config::pipeline_node::VarScope;
-use clinker_plan::config::{ClinkerToml, PipelineConfig, PipelineNode};
+use clinker_plan::config::{ClinkerToml, CompileContext, PipelineConfig, PipelineNode};
 use clinker_plan::plan::CompiledPlan;
 use clinker_plan::resources::WorkspaceCatalog;
 use serde::{Deserialize, Serialize};
@@ -13,6 +13,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 /// The manifest file of a channel. Its other files each change one pipeline.
 pub(crate) const MANIFEST: &str = "channel.cfg.yaml";
@@ -98,6 +99,133 @@ pub(crate) fn sheet(manifest: bool, text: &str) -> Result<Sheet, String> {
     Ok(sheet)
 }
 
+/// Klinx, not the engine, refuses this one.
+pub(super) const SHARED_STEP: &str =
+    "It uses a shared step, which cannot be shown for a channel yet.";
+/// How long one worker goes on with further channels.
+const TURN: Duration = Duration::from_secs(2);
+
+/// The own part of a channel in what a run reads.
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct Own {
+    pub id: String,
+    pub folder: String,
+    /// As in a selection.
+    pub own: Option<String>,
+    pub files: BTreeMap<String, String>,
+}
+
+/// What the runs of one pipeline read for whichever channel.
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct Common {
+    pub pipeline: String,
+    pub path: String,
+    /// The workspace file, without its channels.
+    pub settings: String,
+    pub files: BTreeMap<String, String>,
+}
+
+impl Common {
+    /// The engine admits only paths that lead somewhere, so the other channels,
+    /// which a run does not open, are not listed.
+    pub(crate) fn with(&self, own: Own) -> Selection {
+        let entry = |text: &str| toml::Value::from(text).to_string();
+        let entry = format!("{} = {}", entry(&own.id), entry(&own.folder));
+        let mut files = self.files.clone();
+        files.extend(own.files);
+        files.insert(
+            "clinker.toml".into(),
+            format!("{}\n[catalog.channels]\n{entry}\n", self.settings),
+        );
+        Selection {
+            id: own.id,
+            pipeline: self.pipeline.clone(),
+            path: self.path.clone(),
+            own: own.own,
+            files,
+        }
+    }
+}
+
+/// Channels to compile a draft for, one after the other.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Checks {
+    pub text: String,
+    pub schemas: super::Schemas,
+    pub common: Common,
+    pub channels: Vec<Own>,
+}
+
+/// What compiling a draft for a channel says about a run.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) enum Verdict {
+    /// It compiles. The channel sets these variables, which the draft does not
+    /// have.
+    Fits(Vec<String>),
+    Fails(Vec<String>),
+    /// It could not be found out here.
+    Unsure(String),
+}
+
+/// Compile for as many of the channels as one worker has time for, from the
+/// first on.
+pub(crate) fn check(checks: Checks) -> io::Result<Vec<Verdict>> {
+    let count = checks.channels.len();
+    let bytes = launch(&Job::ChannelChecks(Box::new(checks)))?;
+    let verdicts: Vec<_> = serde_json::from_slice(&bytes)?;
+    if verdicts.is_empty() || verdicts.len() > count {
+        return Err(io::Error::other("incomplete"));
+    }
+    Ok(verdicts)
+}
+
+impl Checks {
+    pub(super) fn run(self, root: &Path) -> Vec<Verdict> {
+        let started = Instant::now();
+        let Self {
+            text,
+            schemas,
+            common,
+            channels,
+        } = self;
+        (channels.into_iter().enumerate())
+            .take_while(|(at, _)| *at == 0 || started.elapsed() < TURN)
+            .map(|(_, own)| verdict(&text, &schemas, root, &common.with(own)))
+            .collect()
+    }
+}
+
+fn verdict(text: &str, schemas: &super::Schemas, root: &Path, channel: &Selection) -> Verdict {
+    if text.contains('\0') || text.contains("${") {
+        return Verdict::Unsure("It takes values from the machine it runs on.".into());
+    }
+    if klinx_core::sync::is_composition_yaml(text) {
+        return Verdict::Unsure("A shared step does not run for a channel by itself.".into());
+    }
+    let (config, resolution) = match super::prepare(text, schemas, root, Some(channel)) {
+        Ok(ready) => ready,
+        Err(Stop::Wrong(messages)) => return Verdict::Fails(messages),
+        Err(Stop::Unable(message)) => return Verdict::Unsure(message),
+    };
+    let wrong = |found: Vec<Diagnostic>| -> Vec<String> {
+        (found.into_iter())
+            .filter(|one| one.severity == Severity::Error)
+            .map(|one| clip_problem(format!("{} {}", one.code, one.message)))
+            .collect()
+    };
+    let mut plan = match config.compile_with_diagnostics(&CompileContext::new(root)) {
+        Ok((plan, found)) => match wrong(found) {
+            messages if messages.is_empty() => plan,
+            messages => return Verdict::Fails(messages),
+        },
+        Err(found) => return Verdict::Fails(wrong(found)),
+    };
+    match resolution.map(|resolution| settle(&resolution, &mut plan, &config)) {
+        Some(Err(problem)) => Verdict::Fails(vec![problem]),
+        _ => Verdict::Fits(channel.unknown(&config)),
+    }
+}
+
 /// Enough of an engine message to say what is wrong and where.
 fn clip_problem(mut text: String) -> String {
     text.truncate(text.floor_char_boundary(600));
@@ -163,7 +291,7 @@ impl Selection {
             .map_err(|error| error.to_string())?;
         if (config.nodes.iter()).any(|node| matches!(node.value, PipelineNode::Composition { .. }))
         {
-            return Err("It uses a shared step, which cannot be shown for a channel yet.".into());
+            return Err(SHARED_STEP.into());
         }
         Ok(resolution)
     }
@@ -334,6 +462,82 @@ mod tests {
             value: value.into(),
             fixed,
         }
+    }
+
+    #[test]
+    fn a_draft_is_compiled_for_each_of_several_channels() {
+        let own = |id: &str, text: &str| Own {
+            id: id.into(),
+            folder: format!("channel/{id}"),
+            own: Some(format!("channel/{id}/daily.channel.yaml")),
+            files: [
+                (
+                    format!("channel/{id}/channel.cfg.yaml"),
+                    format!("channel: {{ name: {id}, targets: [daily] }}\n"),
+                ),
+                (
+                    format!("channel/{id}/daily.channel.yaml"),
+                    format!("channel: {{ target: daily }}\n{text}"),
+                ),
+            ]
+            .into(),
+        };
+        let text = "pipeline:\n  name: daily\n  vars:\n    least: { type: int, default: 1 }\nnodes:\n  - type: source\n    name: readings\n    config:\n      name: readings\n      type: csv\n      path: 'Z:\\in\\readings.csv'\n      schema:\n        - { name: site, type: string }\n        - { name: value, type: int }\n  - type: transform\n    name: kept\n    input: readings\n    config:\n      cxl: |\n        filter value >= $vars.least\n        emit site = site\n  - type: sink\n    name: out\n    input: kept\n    config: { name: out, type: csv, path: ./out.csv }\n";
+        let checks = |text: &str| Checks {
+            text: text.into(),
+            schemas: Default::default(),
+            common: Common {
+                pipeline: "daily".into(),
+                path: "daily.yaml".into(),
+                settings: "[catalog.pipelines]\ndaily = \"daily.yaml\"\n".into(),
+                files: BTreeMap::new(),
+            },
+            channels: vec![
+                own("same", ""),
+                own(
+                    "more.north",
+                    "vars: { static: { least: { type: int, default: 5 } } }\n",
+                ),
+                own(
+                    "wrong",
+                    "vars: { static: { least: { type: string, default: many } } }\n",
+                ),
+                own(
+                    "late",
+                    "vars: { static: { old: { type: int, default: 5 } } }\n",
+                ),
+                own("broken", "sources: [\n"),
+            ],
+        };
+        let run = |text: &str| {
+            let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+            std::fs::create_dir(&root).unwrap();
+            let verdicts = checks(text).run(&root);
+            assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+            std::fs::remove_dir(&root).unwrap();
+            verdicts
+        };
+        let verdicts = run(text);
+        let [same, more, wrong, late, broken] = verdicts.as_slice() else {
+            panic!("{verdicts:?}");
+        };
+        assert_eq!(*same, Verdict::Fits(vec![]));
+        assert_eq!(*more, Verdict::Fits(vec![]));
+        assert!(
+            matches!(wrong, Verdict::Fails(why) if why[0].contains("least")),
+            "{wrong:?}"
+        );
+        assert_eq!(*late, Verdict::Fits(vec!["old".into()]));
+        assert!(matches!(broken, Verdict::Fails(_)), "{broken:?}");
+        // What this server cannot find out is no failure.
+        for text in [
+            text.replace("./out.csv", "../out.csv"),
+            text.replace("./out.csv", "./${NAME}.csv"),
+        ] {
+            let verdicts = run(&text);
+            assert!(matches!(verdicts[0], Verdict::Unsure(_)), "{verdicts:?}");
+        }
+        assert!(matches!(run("nodes: [")[0], Verdict::Fails(_)));
     }
 
     #[test]

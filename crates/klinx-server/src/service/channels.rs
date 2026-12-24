@@ -1,7 +1,7 @@
 //! The channels of a workspace, for lists of thousands. One index per checkout
 //! says what each channel changes. Later requests read only what changed since.
 use super::*;
-use crate::compile::channels::{Change, MANIFEST, Selection, Sheet};
+use crate::compile::channels::{Change, Checks, Common, MANIFEST, Own, Selection, Sheet, Verdict};
 use crate::storage::Stamp;
 use klinx_api::{SavedDocument, WorkspacePath, WriteCondition};
 use serde::Serialize;
@@ -27,6 +27,9 @@ const MAX_PLACES: usize = 200;
 /// What goes to a worker along with a draft: files, and their text together.
 const MAX_BESIDE: usize = 2_000;
 const MAX_TEXT: usize = 1024 * 1024;
+/// The most channels that one request checks.
+const TURN: usize = 200;
+const TOO_MUCH: &str = "Checking it takes more time or memory than there is here.";
 
 impl Shelf {
     pub(crate) fn new(editable: bool) -> Self {
@@ -72,6 +75,9 @@ pub(super) struct Query {
     /// Only channels that change this place.
     #[serde(default)]
     place: Option<String>,
+    /// Of these, only channels that set the place to this value.
+    #[serde(default)]
+    value: Option<String>,
     /// Go on after this channel.
     #[serde(default)]
     after: Option<String>,
@@ -82,7 +88,13 @@ impl Query {
         let fits = |text: &String| text.len() <= 512;
         fits(&self.words)
             && self.place.as_ref().is_none_or(fits)
+            && self.value.as_ref().is_none_or(fits)
             && self.after.as_ref().is_none_or(fits)
+    }
+
+    fn words(&self) -> Vec<String> {
+        let words = self.words.split_whitespace();
+        words.map(str::to_lowercase).collect()
     }
 }
 
@@ -174,6 +186,35 @@ impl Channel {
             (name == MANIFEST || sheet.targets.iter().any(|target| target == pipeline))
                 .then_some(sheet)
         })
+    }
+
+    /// The value it has at a place. Its file for the pipeline comes after the
+    /// manifest, unless the manifest allows no other value.
+    fn value(&self, pipeline: &str, place: &str) -> Option<&str> {
+        let set = |manifest: bool| {
+            (self.files.iter())
+                .filter(move |(name, ..)| (name == MANIFEST) == manifest)
+                .filter_map(|(.., sheet)| sheet.as_ref().ok())
+                .filter(move |sheet| manifest || sheet.targets.iter().any(|t| t == pipeline))
+                .flat_map(|sheet| &sheet.changes)
+                .find(|change| change.place == place)
+        };
+        let wide = set(true);
+        let own = set(false).filter(|_| wide.is_none_or(|wide| !wide.fixed));
+        Some(own.or(wide)?.value.as_str())
+    }
+
+    /// Whether a search asks for it. The words come from the query.
+    fn wanted(&self, id: &str, pipeline: &str, words: &[String], query: &Query) -> bool {
+        self.covers(pipeline)
+            && named(id, self.labels(), words)
+            && query.place.as_ref().is_none_or(|place| {
+                let value = self.value(pipeline, place);
+                match &query.value {
+                    Some(wanted) => value == Some(wanted),
+                    None => value.is_some(),
+                }
+            })
     }
 
     /// The name of its file for one pipeline, or the name to give it. There is
@@ -325,15 +366,14 @@ impl Index {
     }
 
     fn page(&self, pipeline: &str, query: &Query) -> serde_json::Value {
-        let words: Vec<_> = (query.words.split_whitespace())
-            .map(str::to_lowercase)
-            .collect();
+        let words = query.words();
         let mut total = 0;
         let mut matched = 0;
         let mut problems = 0;
         let mut rows = Vec::new();
         let mut more = false;
         let mut places: BTreeMap<&str, usize> = BTreeMap::new();
+        let mut values: BTreeMap<&str, usize> = BTreeMap::new();
         for (id, channel) in &self.channels {
             if !channel.covers(pipeline) {
                 continue;
@@ -350,7 +390,11 @@ impl Index {
             for place in &own {
                 *places.entry(place).or_default() += 1;
             }
-            if (query.place.as_deref()).is_some_and(|place| !own.contains(place)) {
+            let place = query.place.as_deref();
+            if let Some(value) = place.and_then(|place| channel.value(pipeline, place)) {
+                *values.entry(value).or_default() += 1;
+            }
+            if !channel.wanted(id, pipeline, &words, query) {
                 continue;
             }
             matched += 1;
@@ -374,15 +418,23 @@ impl Index {
                 problem,
             });
         }
-        let mut places: Vec<_> = places.into_iter().collect();
-        places.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
-        let hidden = places.len().saturating_sub(MAX_PLACES);
-        places.truncate(MAX_PLACES);
+        let (places, hidden) = often(places, MAX_PLACES);
+        let (values, hidden_values) = often(values, PAGE);
         json!({
             "pipeline": pipeline, "total": total, "matched": matched, "problems": problems,
             "channels": rows, "more": more, "places": places, "hidden_places": hidden,
+            "values": values, "hidden_values": hidden_values,
         })
     }
+}
+
+/// The most frequent first, and how many are left out.
+fn often(counted: BTreeMap<&str, usize>, most: usize) -> (Vec<(&str, usize)>, usize) {
+    let mut all: Vec<_> = counted.into_iter().collect();
+    all.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+    let hidden = all.len().saturating_sub(most);
+    all.truncate(most);
+    (all, hidden)
 }
 
 fn named(id: &str, labels: &[(String, String)], words: &[String]) -> bool {
@@ -488,27 +540,14 @@ pub(super) fn about(
     found.ok_or(Error::NotFound)
 }
 
-/// All that a run of the open pipeline for a channel reads.
-pub(super) fn select(
+/// The part of what a run reads that is the same for every channel. `room` is
+/// what else may go to a worker, as files and text.
+fn common(
     checkout: &Checkout,
-    id: &str,
-    read: &Read,
-) -> std::result::Result<Selection, Error> {
-    let found = with(checkout, read, |index, pipeline| {
-        let channel = index.channels.get(id).ok_or(Error::NotFound)?;
-        let folder = channel.folder.clone();
-        let files = channel.files.iter().map(|(name, ..)| name.clone());
-        Ok((
-            index.root.clone(),
-            pipeline.to_owned(),
-            channel.own(pipeline).map(|name| format!("{folder}/{name}")),
-            folder,
-            files.collect::<Vec<_>>(),
-        ))
-    })?;
-    let (root, pipeline, own, folder, names) = found.ok_or(Error::NotFound)?;
-    // The engine admits only paths that lead somewhere, so the other channels,
-    // which a run does not open, are left out of the copy.
+    root: &str,
+    pipeline: String,
+    room: &mut (usize, usize),
+) -> std::result::Result<Common, Error> {
     let text = (checkout.store).text(&format!("{root}clinker.toml"), MAX_SETTINGS)?;
     let mut settings: toml::Value = toml::from_str(&text).map_err(|_| Error::InvalidRequest)?;
     let group = |settings: &toml::Value| {
@@ -521,46 +560,49 @@ pub(super) fn select(
     let catalog = (settings.get_mut("catalog"))
         .and_then(toml::Value::as_table_mut)
         .ok_or(Error::InvalidRequest)?;
-    catalog.retain(|part, _| ["pipelines", "compositions", "channels"].contains(&part));
-    let channels = catalog
-        .get_mut("channels")
-        .and_then(|all| all.as_table_mut());
-    channels
-        .ok_or(Error::InvalidRequest)?
-        .retain(|other, _| other == id);
+    catalog.retain(|part, _| ["pipelines", "compositions"].contains(&part));
     let settings = toml::to_string(&settings).map_err(|_| Error::Unavailable)?;
-
-    let path = (checkout.document.path.as_str().strip_prefix(&root))
+    let path = (checkout.document.path.as_str().strip_prefix(root))
         .ok_or(Error::NotFound)?
         .to_owned();
-    let mut wanted: Vec<_> = names
-        .iter()
-        .map(|name| format!("{folder}/{name}"))
-        .collect();
+    let mut wanted = Vec::new();
     match checkout
         .store
         .tree(&format!("{root}{groups}"), ".group.yaml", MAX_BESIDE)
     {
         Ok(found) => wanted
-            .extend((found.iter()).filter_map(|path| Some(path.strip_prefix(&root)?.to_owned()))),
+            .extend((found.iter()).filter_map(|path| Some(path.strip_prefix(root)?.to_owned()))),
         Err(Error::NotFound) => {}
         Err(error) => return Err(error),
     }
     wanted.extend(steps.into_values().chain(pipelines.into_values()));
     wanted.retain(|one| !one.is_empty() && *one != path);
+    room.1 = (room.1.checked_sub(settings.len())).ok_or(Error::Unavailable)?;
+    let files = texts(checkout, root, wanted, room)?;
+    Ok(Common {
+        pipeline,
+        path,
+        settings,
+        files,
+    })
+}
+
+/// The files that are there, as long as there is room for them.
+fn texts(
+    checkout: &Checkout,
+    root: &str,
+    mut wanted: Vec<String>,
+    room: &mut (usize, usize),
+) -> std::result::Result<BTreeMap<String, String>, Error> {
     wanted.sort();
     wanted.dedup();
-    let mut left = MAX_TEXT
-        .checked_sub(settings.len())
-        .ok_or(Error::Unavailable)?;
-    if wanted.len() > MAX_BESIDE {
-        return Err(Error::Unavailable);
-    }
-    let mut files = BTreeMap::from([("clinker.toml".to_owned(), settings)]);
+    let left = room.0.checked_sub(wanted.len());
+    room.0 = left.ok_or(Error::Unavailable)?;
+    let mut files = BTreeMap::new();
     for file in wanted {
-        match checkout.store.text(&format!("{root}{file}"), left) {
+        match checkout.store.text(&format!("{root}{file}"), room.1) {
             Ok(text) => {
-                left -= text.len();
+                room.1 -= text.len();
                 files.insert(file, text);
             }
             // The engine says what is missing, as it does in a run.
@@ -568,13 +610,196 @@ pub(super) fn select(
             Err(error) => return Err(error),
         }
     }
-    Ok(Selection {
-        id: id.to_owned(),
-        pipeline,
-        path,
-        own,
-        files,
+    Ok(files)
+}
+
+/// The parts of the index that `own_part` needs.
+struct Named {
+    id: String,
+    folder: String,
+    own: Option<String>,
+    files: Vec<String>,
+}
+
+impl Channel {
+    fn named(&self, id: &str, pipeline: &str) -> Named {
+        let at = |name: &String| format!("{}/{name}", self.folder);
+        Named {
+            id: id.to_owned(),
+            folder: self.folder.clone(),
+            own: self.own(pipeline).as_ref().map(at),
+            files: self.files.iter().map(|(name, ..)| at(name)).collect(),
+        }
+    }
+}
+
+fn own_part(
+    checkout: &Checkout,
+    root: &str,
+    channel: Named,
+    room: &mut (usize, usize),
+) -> std::result::Result<Own, Error> {
+    Ok(Own {
+        id: channel.id,
+        folder: channel.folder,
+        own: channel.own,
+        files: texts(checkout, root, channel.files, room)?,
     })
+}
+
+/// All that a run of the open pipeline for a channel reads.
+pub(super) fn select(
+    checkout: &Checkout,
+    id: &str,
+    read: &Read,
+) -> std::result::Result<Selection, Error> {
+    let found = with(checkout, read, |index, pipeline| {
+        let channel = index.channels.get(id).ok_or(Error::NotFound)?;
+        let channel = channel.named(id, pipeline);
+        Ok((index.root.clone(), pipeline.to_owned(), channel))
+    })?;
+    let (root, pipeline, channel) = found.ok_or(Error::NotFound)?;
+    let mut room = (MAX_BESIDE, MAX_TEXT);
+    let common = common(checkout, &root, pipeline, &mut room)?;
+    Ok(common.with(own_part(checkout, &root, channel, &mut room)?))
+}
+
+/// What is wrong for some channels, or worth knowing.
+#[derive(Serialize)]
+struct Finding {
+    kind: &'static str,
+    /// The same for channels that differ only in their name.
+    key: String,
+    message: String,
+    channels: Vec<String>,
+}
+
+/// A message without the name of the channel it is about.
+fn unnamed(message: &str, id: &str) -> String {
+    let part = |c: char| c.is_alphanumeric() || c == '_' || c == '-';
+    let mut result = String::with_capacity(message.len());
+    let mut rest = message;
+    while let Some(at) = rest.find(id).filter(|_| !id.is_empty()) {
+        let (before, after) = (&rest[..at], &rest[at + id.len()..]);
+        let whole = !before.ends_with(part) && !after.starts_with(part);
+        result.push_str(before);
+        result.push_str(if whole { "\u{2026}" } else { id });
+        rest = after;
+    }
+    result + rest
+}
+
+/// Compile a draft for the next of the channels that a search finds, for as
+/// many as one worker manages. Whoever asks goes on until there are no `more`,
+/// or stops, so a check of thousands never runs for nobody.
+pub(super) fn check(
+    checkout: &Checkout,
+    query: &Query,
+    text: &str,
+    schemas: &crate::compile::Schemas,
+    read: &Read,
+    compile: &dyn Fn(Checks) -> io::Result<Vec<Verdict>>,
+) -> std::result::Result<serde_json::Value, Error> {
+    let found = with(checkout, read, |index, pipeline| {
+        let words = query.words();
+        let mut total = 0;
+        let mut next = Vec::new();
+        for (id, channel) in &index.channels {
+            if !channel.wanted(id, pipeline, &words, query) {
+                continue;
+            }
+            total += 1;
+            let later = query.after.as_ref().is_none_or(|after| id > after);
+            if later && next.len() <= TURN {
+                let problem = channel.problem(id).map(Cow::into_owned);
+                next.push((channel.named(id, pipeline), problem));
+            }
+        }
+        Ok((index.root.clone(), pipeline.to_owned(), total, next))
+    })?;
+    let (root, pipeline, total, mut next) = found.ok_or(Error::NotFound)?;
+    let mut more = next.len() > TURN;
+    next.truncate(TURN);
+
+    let mut room = (MAX_BESIDE, MAX_TEXT);
+    let common = common(checkout, &root, pipeline, &mut room)?;
+    let mut verdicts = Vec::new();
+    let mut channels = Vec::new();
+    for (channel, problem) in next {
+        let id = channel.id.clone();
+        if let Some(problem) = problem {
+            verdicts.push((id, Some(Verdict::Fails(vec![problem]))));
+            continue;
+        }
+        match own_part(checkout, &root, channel, &mut room) {
+            Ok(own) => channels.push(own),
+            // There is no room for more in this turn.
+            Err(Error::Unavailable | Error::InvalidRequest) if !channels.is_empty() => {
+                more = true;
+                break;
+            }
+            Err(_) => {
+                let problem = Verdict::Unsure("Its files could not be read.".into());
+                verdicts.push((id, Some(problem)));
+                continue;
+            }
+        }
+        verdicts.push((id, None));
+    }
+    let mut done = Vec::new();
+    if !channels.is_empty() {
+        let checks = |channels| Checks {
+            text: text.to_owned(),
+            schemas: schemas.clone(),
+            common: common.clone(),
+            channels,
+        };
+        let first = channels[..1].to_vec();
+        // One that takes all the time or memory of a worker must not keep the
+        // others from being checked.
+        done = (compile(checks(channels)))
+            .or_else(|_| compile(checks(first)))
+            .unwrap_or_else(|_| vec![Verdict::Unsure(TOO_MUCH.into())]);
+    }
+    let mut done = done.into_iter();
+    let mut findings: BTreeMap<(&str, String), Finding> = BTreeMap::new();
+    let (mut checked, mut failed, mut unsure) = (0, 0, 0);
+    let mut after = None;
+    for (id, known) in verdicts {
+        let Some(verdict) = known.or_else(|| done.next()) else {
+            more = true;
+            break;
+        };
+        checked += 1;
+        let (kind, messages) = match verdict {
+            Verdict::Fits(unused) => ("unused", unused),
+            Verdict::Fails(messages) => {
+                failed += 1;
+                ("fails", messages)
+            }
+            Verdict::Unsure(message) => {
+                unsure += 1;
+                ("unsure", vec![message])
+            }
+        };
+        for message in messages {
+            let key = unnamed(&message, &id);
+            let finding = (findings.entry((kind, key.clone()))).or_insert_with(|| Finding {
+                kind,
+                key,
+                message,
+                channels: Vec::new(),
+            });
+            if finding.channels.last() != Some(&id) {
+                finding.channels.push(id.clone());
+            }
+        }
+        after = Some(id);
+    }
+    Ok(json!({
+        "total": total, "checked": checked, "failed": failed, "unsure": unsure,
+        "findings": findings.into_values().collect::<Vec<_>>(), "after": after, "more": more,
+    }))
 }
 
 /// The folder of the workspace file that lists a chosen channel.
@@ -1004,6 +1229,141 @@ mod tests {
         assert_eq!(few.page(json!({})).0, json!({ "pipeline": null }));
         fs::remove_file(few.root.join("etl/clinker.toml")).unwrap();
         assert_eq!(few.page(json!({})).0, json!({ "pipeline": null }));
+    }
+
+    #[test]
+    fn channels_are_found_by_the_value_that_counts_for_them() {
+        let few = Workspace::new(30);
+        let own = |id: usize, limit: usize| {
+            few.write(
+                &format!("channel/t{id:05}/daily.channel.yaml"),
+                &format!("channel: {{ target: daily }}\nvars: {{ static: {{ limit: {{ type: int, default: {limit} }} }} }}\n"),
+            );
+        };
+        // Its file for this pipeline counts, unless the manifest is fixed.
+        own(1, 7);
+        own(2, 7);
+        few.write(
+            "channel/t00002/channel.cfg.yaml",
+            "channel: { name: t00002, targets: [daily] }\nvars: { static: { limit: { type: int, default: 5, fixed: true } } }\n",
+        );
+        let limit = json!({"place": "vars.static.limit"});
+        let (page, _) = few.page(limit);
+        let values = page["values"].as_array().unwrap();
+        assert_eq!(&values[..2], [json!(["5", 2]), json!(["7", 2])]);
+        assert_eq!(values.len(), 25);
+        let (page, _) = few.page(json!({"place": "vars.static.limit", "value": "5"}));
+        assert_eq!(ids(&page), ["t00002", "t00005"]);
+        assert_eq!(page["matched"], 2);
+        // Choosing one leaves the others to choose.
+        assert_eq!(page["values"].as_array().unwrap().len(), 25);
+    }
+
+    /// Goes through all turns of a check, and tells how many there were.
+    fn go(
+        all: &Workspace,
+        mut query: serde_json::Value,
+        compile: &dyn Fn(Checks) -> io::Result<Vec<Verdict>>,
+    ) -> (Vec<serde_json::Value>, usize) {
+        let mut turns = Vec::new();
+        loop {
+            let asked = serde_json::from_value(query.clone()).unwrap();
+            let schemas = Default::default();
+            let turn = check(&all.checkout, &asked, "draft", &schemas, &sheets, compile).unwrap();
+            query["after"] = turn["after"].clone();
+            let more = turn["more"] == json!(true);
+            turns.push(turn);
+            if !more {
+                let checked = turns
+                    .iter()
+                    .map(|t| t["checked"].as_u64().unwrap())
+                    .sum::<u64>();
+                return (turns, checked as usize);
+            }
+        }
+    }
+
+    #[test]
+    fn five_thousand_channels_are_checked_a_part_at_a_time() {
+        let all = Workspace::new(5_000);
+        // A worker that has time for 150, and in which every channel with a 7
+        // at the end fails in the same way.
+        let some = |checks: Checks| {
+            assert!(checks.channels.len() <= TURN);
+            assert_eq!(checks.text, "draft");
+            Ok((checks.channels.iter().take(150))
+                .map(|own| {
+                    assert_eq!(own.files.len(), 2);
+                    if own.id.ends_with('7') {
+                        Verdict::Fails(vec![format!("E1 {} has no field", own.id)])
+                    } else {
+                        Verdict::Fits(vec![])
+                    }
+                })
+                .collect())
+        };
+        let (turns, checked) = go(&all, json!({}), &some);
+        assert_eq!((turns.len(), checked), (30, 4_500));
+        let mut met = Vec::new();
+        for turn in &turns {
+            assert_eq!(turn["total"], 4_500);
+            let [finding] = turn["findings"].as_array().unwrap().as_slice() else {
+                panic!("{turn}");
+            };
+            assert_eq!(finding["key"], "E1 \u{2026} has no field");
+            met.extend(finding["channels"].as_array().unwrap().clone());
+        }
+        assert_eq!(met.len(), 500);
+        assert_eq!(met.first(), Some(&json!("t00007")));
+        assert_eq!(met.last(), Some(&json!("t04997")));
+
+        let (turns, checked) = go(&all, json!({"words": "t0012"}), &some);
+        assert_eq!((turns.len(), checked), (1, 9));
+    }
+
+    #[test]
+    fn a_channel_that_cannot_be_checked_does_not_stop_the_others() {
+        let few = Workspace::new(6);
+        few.write(
+            "channel/t00000/channel.cfg.yaml",
+            "channel: { name: else, targets: [daily] }\n",
+        );
+        // Any worker that gets the third one fails.
+        let fragile = |checks: Checks| {
+            if checks.channels.iter().any(|own| own.id == "t00003") {
+                return Err(io::Error::other("killed"));
+            }
+            Ok(checks
+                .channels
+                .iter()
+                .map(|_| Verdict::Fits(vec!["old".into()]))
+                .collect())
+        };
+        let (turns, checked) = go(&few, json!({}), &fragile);
+        assert_eq!(checked, 6);
+        let of = |kind: &str| -> Vec<String> {
+            let findings = turns.iter().flat_map(|t| t["findings"].as_array().unwrap());
+            findings
+                .filter(|found| found["kind"] == kind)
+                .flat_map(|found| found["channels"].as_array().unwrap())
+                .map(|id| id.as_str().unwrap().to_owned())
+                .collect()
+        };
+        assert_eq!(of("fails"), ["t00000"]);
+        assert_eq!(of("unsure"), ["t00003"]);
+        assert_eq!(of("unused"), ["t00001", "t00002", "t00004", "t00005"]);
+    }
+
+    #[test]
+    fn a_name_is_taken_out_of_a_message_only_where_it_stands_alone() {
+        assert_eq!(
+            unnamed("a: a.yaml in data/a", "a"),
+            "\u{2026}: \u{2026}.yaml in data/\u{2026}"
+        );
+        assert_eq!(
+            unnamed("shop-10 and shop-1", "shop-1"),
+            "shop-10 and \u{2026}"
+        );
     }
 
     #[test]
