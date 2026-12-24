@@ -1,5 +1,9 @@
 //! Validation for compiling self-contained pipeline revisions without a checkout.
-use clinker_plan::config::{PipelineConfig, PipelineNode, SourceSchema};
+use clinker_plan::{
+    config::{CxlFieldScope, PipelineConfig, PipelineNode, SourceSchema},
+    resources::collect_direct_imports,
+    yaml::Spanned,
+};
 use std::path::{Component, Path};
 
 mod composition;
@@ -38,6 +42,8 @@ pub enum Needs {
     Schema,
     /// Rules kept in another file.
     Rules,
+    /// Values from the environment of the machine that runs it.
+    Environment,
 }
 
 fn node_needs(node: &PipelineNode) -> Option<Needs> {
@@ -121,8 +127,22 @@ pub fn needs<'a>(text: &str, config: &'a PipelineConfig) -> Option<(Option<&'a s
     config
         .nodes
         .iter()
-        .find_map(|n| Some((Some(n.value.name()), node_needs(&n.value)?)))
+        .find_map(|n| {
+            let needs = node_needs(&n.value).or_else(|| imports(n).then_some(Needs::Rules))?;
+            Some((Some(n.value.name()), needs))
+        })
         .or_else(|| Some((None, settings_need(text, config)?)))
+}
+
+/// Whether an expression of this step says `use`. One that cannot be read is
+/// left to the compiler to report.
+fn imports(node: &Spanned<PipelineNode>) -> bool {
+    let mut fields = vec![];
+    node.value
+        .visit_cxl_fields(CxlFieldScope::TopLevel, node.referenced.span(), &mut |f| {
+            fields.push(f)
+        });
+    collect_direct_imports(&fields).is_ok_and(|found| !found.is_empty())
 }
 
 fn settings_need(text: &str, config: &PipelineConfig) -> Option<Needs> {

@@ -6,11 +6,12 @@
 //! An attached output is an extra reader of a stage. It cannot change what the
 //! stage or its other readers receive. Authored outputs are discarded.
 //!
-//! A few settings judge the run as a whole, by counting outputs or errors.
-//! Extra outputs would change that judgement, so it is left out here and taken
-//! from a second run of the draft as written. A third run lists every rejected
-//! record where the others cannot. The engine measures the memory of its whole
-//! process, so each run has a worker of its own and starts from the same place.
+//! Whether a draft fails is not read from that run. Some settings count outputs
+//! or errors, and the engine takes other paths through a stage that has several
+//! readers, on which other faults end a run. A second run of the draft as
+//! written decides it. A third run lists every rejected record where the others
+//! cannot. The engine measures the memory of its whole process, so each run has
+//! a worker of its own and starts from the same place.
 use super::*;
 use clinker_exec::{
     dlq::{DlqArtifact, DlqBucketTarget, DlqRowWriter, DlqSink},
@@ -37,7 +38,7 @@ use clinker_plan::{
 use klinx_core::snapshot::Needs;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap},
     fs::File,
     io::{BufWriter, Cursor, Write},
     sync::{
@@ -173,8 +174,8 @@ pub(crate) struct Report {
     /// The files that list rejected records. The one without a name stands
     /// for those the draft names no file for, which a real run lists nowhere.
     pub files: Vec<Option<String>>,
-    /// How many records the engine wrote to the draft's own outputs, when the
-    /// stages were attached to. A check on what the stages add up to.
+    /// How many records the engine wrote to the draft's own outputs. A check on
+    /// what the stages add up to.
     pub written: Option<u64>,
     /// A record failed in a pipeline that then rejects every record of its
     /// group or file. The engine withholds them from all outputs, including
@@ -208,8 +209,6 @@ pub(crate) enum Refusal {
 #[derive(Serialize, Deserialize)]
 struct Answer {
     report: Report,
-    /// Only a run of the draft as written tells whether it fails.
-    judge: bool,
     /// One failed record can reject others of its group or file.
     grouped: bool,
 }
@@ -237,12 +236,13 @@ pub(crate) fn conduct(
     };
     let mut report = first.report;
     let failed = report.failure.is_some();
-    if first.judge {
-        report.failure = match ask(Pass::Written)? {
-            Ok((written, _)) => written.report.failure,
-            Err(refusal) => return Ok(Err(refusal)),
-        };
-    }
+    // Only a run of the draft as written tells whether it fails.
+    let written = match ask(Pass::Written)? {
+        Ok((written, _)) => written.report,
+        Err(refusal) => return Ok(Err(refusal)),
+    };
+    report.failure = written.failure;
+    report.written = written.written.or(report.written);
     if first.grouped {
         let listed = match ask(Pass::Rejected)? {
             Ok((listed, _)) => listed.report,
@@ -352,10 +352,12 @@ fn watch(root: &Path) {
 type Outcome = Result<(Answer, Vec<Vec<u8>>), Refusal>;
 
 fn run(most: u64, pass: Pass, request: &Request, root: &Path) -> Outcome {
-    if request.text.contains('\0') || request.text.contains("${") {
-        return Err(Refusal::Invalid(
-            "Environment interpolation and NUL bytes are unsupported.".into(),
-        ));
+    // The command line fills these in before it reads the text, also in comments.
+    if request.text.contains("${") {
+        return Err(Refusal::External {
+            stage: None,
+            needs: Needs::Environment,
+        });
     }
     let mut config = clinker_plan::config::parse_config_without_env(&request.text)
         .map_err(|e| Refusal::Invalid(e.to_string()))?;
@@ -402,7 +404,6 @@ fn run(most: u64, pass: Pass, request: &Request, root: &Path) -> Outcome {
         inputs: &request.inputs,
         root,
     };
-    let handling = &config.error_handling;
     let mut tables: Vec<Shared> = vec![];
     let (wrote, found) = match pass {
         Pass::Written => data.run(&written, &config, &[])?,
@@ -450,21 +451,6 @@ fn run(most: u64, pass: Pass, request: &Request, root: &Path) -> Outcome {
         }
         _ => false,
     });
-    let limited = handling.type_error_threshold.is_some()
-        || handling.dlq.as_ref().is_some_and(|d| {
-            d.max_rate.is_some() || d.per_source.values().any(|s| s.max_rate.is_some())
-        });
-    let sources: HashSet<_> = stages
-        .iter()
-        .filter(|s| s.kind == Kind::Source)
-        .map(|s| s.name.as_str())
-        .collect();
-    let unlisted = handling.dlq.is_none()
-        && errors
-            .stops
-            .iter()
-            .filter_map(|s| s.stage.as_deref())
-            .any(|s| sources.contains(s));
     let tables: Vec<Vec<u8>> = tables.iter().map(take).collect();
     let lines = |t: &Vec<u8>| t.iter().filter(|b| **b == b'\n').count() as u64;
     let attached: u64 = tables.iter().map(lines).sum();
@@ -472,7 +458,6 @@ fn run(most: u64, pass: Pass, request: &Request, root: &Path) -> Outcome {
     let failure = wrote.err();
     Ok((
         Answer {
-            judge: grouped || limited || unlisted || failure.is_some(),
             grouped,
             report: Report {
                 stops: errors.stops,
@@ -1101,6 +1086,7 @@ fn attach(text: &str, original: &PipelineConfig, taps: &[Tap]) -> Option<Pipelin
     // This counts outputs or errors too, of which the attached run has more.
     config.error_handling.max_group_buffer = Some(u64::from(u32::MAX));
     lift_limits(&mut config);
+    keep_whole(&mut config);
     Some(config)
 }
 
@@ -1148,6 +1134,20 @@ fn lift_limits(config: &mut PipelineConfig) {
         dlq.max_rate = None;
         for source in dlq.per_source.values_mut() {
             source.max_rate = None;
+        }
+    }
+}
+
+/// Let split outputs write a single part. Each part is a file of its own, flushed
+/// to the disk, which can take most of the time of a test. The run of the draft
+/// as written makes and checks them.
+fn keep_whole(config: &mut PipelineConfig) {
+    for node in &mut config.nodes {
+        if let PipelineNode::Sink { config, .. } = &mut node.value
+            && let Some(split) = &mut config.sink.split
+        {
+            split.max_records = Some(u64::MAX);
+            split.max_bytes = None;
         }
     }
 }

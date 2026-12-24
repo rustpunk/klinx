@@ -921,6 +921,28 @@ fn a_test_that_needs_other_files_names_the_stage_that_does() {
         ),
         (None, Needs::Path)
     );
+    assert_eq!(
+        refused("{ strategy: continue }", "{ strategy: continue } # ${HOME}"),
+        (None, Needs::Environment)
+    );
+    let rules = |cxl: &str| {
+        let text = pipeline(
+            &[
+                source("a", &[("id", "string")]),
+                step("tidy", "a", cxl),
+                sink("out", "tidy"),
+            ]
+            .concat(),
+        );
+        attempt(&text, &[("a", "id\n1\n")]).err()
+    };
+    let import = "use shared.dates as d\n        emit day = d.day(id)";
+    assert!(matches!(
+        rules(import),
+        Some(Refusal::External { stage: Some(stage), needs: Needs::Rules }) if stage == "tidy"
+    ));
+    // A field may have the name of the statement.
+    assert!(rules("emit used = \"use shared.dates as d\"").is_none());
 }
 
 #[test]
@@ -1779,6 +1801,35 @@ fn counts_after_a_total_that_cannot_be_worked_out_are_not_vouched_for() {
             .collect();
         assert_eq!(saved.compare(&run(&draft, &inputs)), json!(expected));
     }
+}
+
+/// The engine totals records as they arrive from a step that nothing else
+/// reads, and then a total that cannot be worked out ends the run. An attached
+/// output is another reader, so only the draft as written shows it.
+#[test]
+fn a_total_that_ends_the_real_run_is_a_failure() {
+    let draft = |input: &str| {
+        listed(&pipeline(
+            &[
+                source("sales", &[("shop", "string"), ("weight", "int")]),
+                step("kept", "sales", "filter weight >= 0"),
+                format!("  - type: aggregate\n    name: totals\n    input: {input}\n    config:\n      group_by: [shop]\n      cxl: |\n        emit mean = weighted_avg(weight, weight)\n"),
+                sink("out", "totals"),
+            ]
+            .concat(),
+        ))
+    };
+    let data = [("sales", "shop,weight\na,1\nb,0\nc,3\n")];
+    let failure =
+        |input| attempt(&draft(input), &data).unwrap().summary(&[]).unwrap()["failure"].clone();
+    let failed = failure("kept");
+    assert!(
+        failed
+            .as_str()
+            .is_some_and(|why| why.contains("accumulator finalize failed")),
+        "{failed}"
+    );
+    assert_eq!(failure("sales"), json!(null));
 }
 
 /// What a run had finished when it failed is the same each time.

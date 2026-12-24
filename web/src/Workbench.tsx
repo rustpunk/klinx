@@ -96,7 +96,9 @@ function whyRefused(why: Refused["refused"]): [string, string?] {
             ? `${who} uses a path that a test cannot. Use one that starts at the pipeline's folder, stays inside it, and has no colon or backslash.`
             : needs === "schema"
               ? `${who} describes its fields in another file or in an old form. A test needs them in the pipeline itself.`
-              : "This pipeline takes rules from another file. Test runs cannot include those yet, so records are not shown.",
+              : needs === "rules"
+                ? `${who} takes rules from another file. Test runs cannot include those yet, so records are not shown.`
+                : "This pipeline takes values from the machine it runs on, written as ${NAME}. A test does not have those, so records are not shown.",
     ];
   }
   if ("missing_input" in why) return [`Choose a file to test ${why.missing_input} with.`];
