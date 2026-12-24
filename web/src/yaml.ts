@@ -263,6 +263,13 @@ export function setScalar(text: string, node: Scalar, value: string, asText = fa
   return replace(text, node, next);
 }
 
+/** Write a value on the line of its key, in place of a block below it. */
+export function onOneLine(text: string, node: Scalar, value: string) {
+  const { mark } = node.block!;
+  const last = text.slice(node.from, node.to).endsWith("\r") ? "\r" : "";
+  return text.slice(0, mark.from) + value + text.slice(mark.to, node.from).trimEnd() + last + text.slice(node.to);
+}
+
 /** To YAML only spaces make a line blank, not every character that looks so. */
 const filled = (line: string) => /[^ ]/.test(line);
 
@@ -280,7 +287,7 @@ export function setLiteral(text: string, node: Scalar, value: string) {
   const old = node.value.split("\n");
   const next = value.split("\n");
   // A comment below a block without any text would become its text.
-  if (!next.some(filled)) return text.slice(0, mark.from) + '""' + text.slice(mark.to, node.from).trimEnd() + last + text.slice(node.to);
+  if (!next.some(filled)) return onOneLine(text, node, '""');
   let head = 0;
   while (head < old.length && head < next.length && old[head] === next[head]) head++;
   let tail = 0;

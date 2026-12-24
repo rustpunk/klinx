@@ -2223,9 +2223,11 @@ fn files_of_a_run_that_get_in_each_others_way_fail_it() {
     assert_eq!(failure("./e.csv", &both), None);
     let meta = [("./x.csv", ", write_meta: true"), ("./x.csv.meta.json", "")];
     fails("./e.csv", &meta, clash);
-    for folder in ["./out/", ".", ""] {
+    for folder in [".", "./", ""] {
         fails(folder, &[("./x.csv", "")], "names a folder and not a file");
     }
+    // The last part of a path is the file, also before a slash.
+    assert_eq!(failure("./e/", &[("./x/", "")]), None);
     fails("./out", &[("./out/x.csv", "")], "is a folder");
     let elsewhere = ", split: { max_records: 1, naming: 'more/{stem}_{seq:04}.{ext}' }";
     fails("./e.csv", &[("./x.csv", elsewhere)], "");

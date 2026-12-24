@@ -606,6 +606,48 @@ fn name_outputs(config: &mut PipelineConfig, channel: Option<&str>) -> Result<()
     resolve_output_path_templates_in_place(config, &context).map_err(|e| e.to_string())
 }
 
+/// Why the command line would not start a pipeline that compiles, which it only
+/// checks once the names of its outputs are filled in.
+fn outputs(config: &mut PipelineConfig, channel: Option<&str>) -> Result<(), String> {
+    if config.sink_configs().next().is_none() {
+        return Err("The pipeline has no output. A real run needs at least one.".into());
+    }
+    name_outputs(config, channel)?;
+    match (config.sink_configs()).find(|output| names_folder(Path::new(&output.path))) {
+        Some(output) => Err(format!(
+            "The path of output {:?} names a folder and not a file.",
+            output.name
+        )),
+        None => Ok(()),
+    }
+}
+
+/// What only shows once the outputs of a pipeline that compiles have their full
+/// names. The names are for this alone, because a run makes others.
+fn unwritable(config: &PipelineConfig, root: &Path, channel: Option<&str>) -> Vec<String> {
+    let mut named = config.clone();
+    if let Err(problem) = outputs(&mut named, channel) {
+        return vec![problem];
+    }
+    let paths = |config: &PipelineConfig| -> Vec<_> {
+        config.sink_configs().map(|o| o.path.clone()).collect()
+    };
+    if paths(&named) == paths(config) {
+        return vec![];
+    }
+    let compiled = named.compile_with_diagnostics(&CompileContext::new(root));
+    let found = compiled.map_or_else(|found| found, |(_, found)| found);
+    (found.into_iter())
+        .filter(|one| one.severity == clinker_core_types::Severity::Error)
+        .map(|one| format!("{} {}", one.code, one.message))
+        .collect()
+}
+
+/// The engine takes the last part of a path for the file, also before a `/`.
+fn names_folder(path: &Path) -> bool {
+    path.file_name().is_none()
+}
+
 fn evaluate_with(
     request: CompileRequest,
     schemas: &Schemas,
@@ -806,6 +848,9 @@ fn evaluate_with(
             channel_provenance: provenance,
             variable_lineage: variable_projection::project(&plan),
         });
+        // The graph is as useful all the same, such as while a pipeline is built.
+        let id = channel.map(|channel| channel.id.as_str());
+        (response.diagnostics).extend(unwritable(&config, root, id).into_iter().map(error));
     }
     Ok(response)
 }

@@ -83,6 +83,12 @@ for (const [reading, records, line] of mixes)
     expect(await written(page)).toContain(line);
   });
 
+test("records without a field that can be read are not used", async ({ page, demo }) => {
+  await begin(page, demo, "empty.json", '[{"tags":{}}]');
+  await expect(asks(page)).toContainText("These records have no fields.");
+  await expect(button(page, "Use this file")).toBeDisabled();
+});
+
 test("a list inside each record can give the records", async ({ page, demo }) => {
   const orders = [{ id: 1, lines: [{ sku: "x", n: 1 }, { sku: "y", n: 2 }] }, { id: 2, lines: [] }, { id: 3 }];
   await begin(page, demo, "orders.json", JSON.stringify({ data: { orders } }));

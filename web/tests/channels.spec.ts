@@ -373,5 +373,7 @@ test("a value of a channel changes only its own characters", () => {
   expect(give("{ channel: { target: daily } }\n", least, "3")).toBe("{ channel: { target: daily }, vars: { static: { least: { type: int, default: 3 } } } }\n");
   // A value that another place repeats cannot go, and one that is no map stays.
   expect(release("channel: { target: daily }\nvars:\n  static:\n    a: &x { type: int, default: 1 }\n    b: *x\n", "a")).toBeUndefined();
+  const block = "vars:\n  static:\n    unit:\n      type: string\n      default: | # why\n        yes\n# end\n";
+  expect(give(block, unit, "no")).toBe('vars:\n  static:\n    unit:\n      type: string\n      default: "no" # why\n# end\n');
   expect(give("channel: { target: daily }\nvars: 3\n", least, "3")).toBeUndefined();
 });

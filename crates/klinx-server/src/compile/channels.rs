@@ -244,7 +244,7 @@ fn verdict(text: &str, schemas: &super::Schemas, root: &Path, channel: &Selectio
         Err(Stop::Wrong(messages)) => return Verdict::Fails(messages),
         Err(Stop::Unable(message)) => return Verdict::Unsure(message),
     };
-    if let Err(problem) = super::name_outputs(&mut config, Some(&channel.id)) {
+    if let Err(problem) = super::outputs(&mut config, Some(&channel.id)) {
         return Verdict::Fails(vec![clip_problem(problem)]);
     }
     let wrong = |found: Vec<Diagnostic>| -> Vec<String> {
@@ -746,6 +746,78 @@ mod tests {
             assert!(matches!(verdicts[0], Verdict::Unsure(_)), "{verdicts:?}");
         }
         assert!(matches!(run("nodes: [")[0], Verdict::Fails(_)));
+    }
+
+    /// The command line starts none of the refused ones for this channel.
+    #[test]
+    fn a_compile_and_a_check_agree_on_outputs() {
+        use klinx_api::{CompileIdentity, DocumentId, WorkspaceId, WorkspacePath};
+        let sink = |name: &str, path: &str| {
+            format!(
+                "  - {{ type: sink, name: {name}, input: a, config: {{ name: {name}, type: csv, path: '{path}' }} }}\n"
+            )
+        };
+        let clash = sink("o", "./{channel}.csv") + &sink("b", "./north.csv");
+        for (outputs, why) in [
+            (sink("o", "./{channel}.csv"), None),
+            (sink("o", "./{channel}/"), None),
+            (clash, Some("E322")),
+            (sink("o", "./{nope}.csv"), Some("nope")),
+            (sink("o", "./{timestamp}.csv"), None),
+            (sink("o", "."), Some("names a folder")),
+            (String::new(), Some("no output")),
+        ] {
+            let text = format!(
+                "pipeline: {{ name: t }}\nnodes:\n  - type: source\n    name: a\n    config: {{ name: a, type: csv, path: a.csv, schema: [{{ name: x, type: int }}] }}\n{outputs}"
+            );
+            let channel = north("channel: { target: t }\n".into());
+            let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+            std::fs::create_dir(&root).unwrap();
+            let checked = match verdict(&text, &Schemas::new(), &root, &channel) {
+                Verdict::Fits(_) => vec![],
+                Verdict::Fails(why) => why,
+                Verdict::Unsure(why) => panic!("{why}"),
+            };
+            let request = klinx_api::CompileRequest {
+                identity: CompileIdentity {
+                    document: DocumentId {
+                        workspace: WorkspaceId("w".into()),
+                        path: WorkspacePath::try_from("t.yaml").unwrap(),
+                    },
+                    draft_revision: "1".into(),
+                    inputs_revision: channel.revision(),
+                    target: "$document".into(),
+                    channel: Some(channel.id.clone()),
+                },
+                text,
+            };
+            let projection = super::super::Projection::Default;
+            let compiled = super::super::evaluate_with(
+                request,
+                &Schemas::new(),
+                &root,
+                projection,
+                None,
+                Some(&channel),
+            )
+            .unwrap();
+            std::fs::remove_dir(&root).unwrap();
+            let told = compiled.diagnostics.into_iter().map(|d| d.message);
+            assert_eq!(told.collect::<Vec<_>>(), checked);
+            assert_eq!(checked.len(), usize::from(why.is_some()), "{checked:?}");
+            assert!(
+                checked.iter().all(|m| m.contains(why.unwrap())),
+                "{checked:?}"
+            );
+            // The graph is there to be looked at all the same. It has none of
+            // the names that were filled in to check them.
+            assert!(matches!(
+                compiled.outcome,
+                klinx_api::CompileOutcome::Resolved(_)
+            ));
+            let sent = serde_json::to_string(&compiled.outcome).unwrap();
+            assert!(!sent.contains("2000-01-01"), "{sent}");
+        }
     }
 
     /// A channel whose file for the pipeline `t.yaml` has this text.

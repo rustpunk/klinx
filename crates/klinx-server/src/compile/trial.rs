@@ -1547,17 +1547,8 @@ fn misnamed(node: &PipelineNode) -> Option<&str> {
 /// What the command line does and checks before it runs a pipeline, and the
 /// engine leaves to its caller. The attached outputs would hide some of it.
 fn ready(config: &mut PipelineConfig, channel: Option<&str>) -> Result<(), String> {
-    if config.sink_configs().next().is_none() {
-        return Err("The pipeline has no output. A real run needs at least one.".into());
-    }
-    super::name_outputs(config, channel)?;
+    super::outputs(config, channel)?;
     for output in config.sink_configs() {
-        if names_folder(Path::new(&output.path)) {
-            return Err(format!(
-                "The path of output {:?} names a folder and not a file.",
-                output.name
-            ));
-        }
         let name = Path::new(&output.path).file_name().map_or(0, |n| n.len());
         let parts = output.split.as_ref().map_or(0, |s| s.naming.len());
         if name + parts > MAX_NAME {
@@ -1583,10 +1574,6 @@ fn errors_files(config: &PipelineConfig) -> impl Iterator<Item = &String> {
         let each = d.per_source.values().filter_map(|s| s.path.as_ref());
         d.path.iter().chain(each)
     })
-}
-
-fn names_folder(path: &Path) -> bool {
-    path.as_os_str().as_encoded_bytes().ends_with(b"/") || path.file_name().is_none()
 }
 
 fn attach(original: &PipelineConfig, stages: &[Stage], taps: &[Tap]) -> Option<PipelineConfig> {

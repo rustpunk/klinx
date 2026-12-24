@@ -21,7 +21,7 @@ export function PickFile({ label, primary, onPick }: { label: string; primary?: 
       const found = recognise(file.name, sent.text, sent.latin1);
       const given = { name: file.name, data: { files: [sent] } };
       setProblem("");
-      if (found.lines || found.readings.length > 1) setAsked({ file: file.name, found, given });
+      if (found.lines || found.readings.length !== 1 || !found.readings[0].layout().columns.length) setAsked({ file: file.name, found, given });
       else onPick(file.name, found.readings[0].layout(), given);
     } catch (e) {
       setProblem((e as Error).message);
