@@ -1120,6 +1120,43 @@ nodes:
 `);
 });
 
+test("a total of two lists says that each file gets its own", async ({ page }) => {
+  const source = (name: string) => `  - type: source\n    name: ${name}\n    config: { name: ${name}, type: csv, path: ./${name}.csv, options: { has_header: true }, schema: [{ name: k, type: string }, { name: v, type: int }] }\n`;
+  await workspace(async (at) => {
+    await signIn(page, at);
+    await button(page, "Form").click();
+    for (const [name, rows] of [["north", "k,v\nx,1\ny,2\n"], ["south", "k,v\nx,10\ny,20\n"]]) {
+      await row(page, name).locator(".stage-name").click();
+      await row(page, name).locator("input[type=file]").setInputFiles({ name: `${name}.csv`, mimeType: "text/csv", buffer: Buffer.from(rows) });
+    }
+    await tested(page);
+    await expect(row(page, "totals")).toContainText("4 groups");
+    await expect(row(page, "totals")).toContainText("Groups by k, each file on its own");
+    await row(page, "totals").locator(".stage-name").click();
+    const hint = "Each file gets groups of its own, so one value can appear several times.";
+    await expect(page.locator(".form")).toContainText(hint);
+    await row(page, "both").locator(".stage-name").click();
+    await expect(page.locator(".form")).not.toContainText(hint);
+    await button(page, "Add a step after this one").click();
+    await page.getByRole("region", { name: "New step" }).getByRole("button", { name: "Group and total", exact: true }).click();
+    await expect(page.locator(".form")).toContainText(hint);
+  }, `pipeline: { name: t }\nnodes:\n${source("north")}${source("south")}  - type: merge
+    name: both
+    inputs: [north, south]
+    config: {}
+  - type: aggregate
+    name: totals
+    input: both
+    config:
+      group_by: [k]
+      cxl: emit v = sum(v)
+  - type: sink
+    name: out
+    input: totals
+    config: { name: out, type: csv, path: ./out.csv }
+`);
+});
+
 test("a setting that the form cannot read is not shown as the usual one", async ({ page }) => {
   await workspace(async (at) => {
     await signIn(page, at);

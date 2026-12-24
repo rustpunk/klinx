@@ -6,12 +6,12 @@ import { AddStep } from "./AddStep";
 import { note, option, removable, remove, setting } from "./edits";
 import type { Edit } from "./edits";
 import { Entry, Line, Pick } from "./parts";
-import { crowded, following, matches, rename, setStatement, statements } from "./pipeline";
+import { apart, crowded, driver, following, matches, rename, setStatement, statements } from "./pipeline";
 import type { Pipeline, Setting, Stage, Statement } from "./pipeline";
 import type { Data } from "./host";
 import { addValue, at, dropValue, insertItem, removeItem, scalar, setKey, setLiteral, setScalar, stated, string, strings } from "./yaml";
 import type { Scalar, Sequence, Yaml } from "./yaml";
-import { count, driver, list, namesFile } from "./words";
+import { count, list, namesFile } from "./words";
 
 export type FormProps = {
   text: string;
@@ -61,6 +61,9 @@ function useCxl({ text, stage, onEdit }: FormProps) {
     add: (line: string) => block && write(block.value ? `${block.value}\n${line}` : line),
   };
 }
+
+/** Said where a grouping reads several files. */
+export const APART = "These records come from more than one file. Each file gets groups of its own, so one value can appear several times.";
 
 function Beyond({ what, onYaml }: { what: string; onYaml: () => void }) {
   return (
@@ -531,24 +534,25 @@ export function StageForm(props: FormProps) {
   const { text, pipeline, stage, onEdit, fieldsOf } = props;
   const used = pipeline.settings.filter((s) => s.uses.includes(stage.name));
   const { all, put } = useCxl(props);
-  const filter = all.find((s) => s.word === "filter");
+  const filters = all.filter((s) => s.word === "filter");
   const arriving = fieldsOf(stage.inputs[0]?.stage ?? "");
   const hasMore = stage.config?.pairs.some((p) => !OWN[stage.kind]?.includes(p.key));
   return (
     <div className="form">
       {stage.locked && <Beyond what="The settings of this step are" onYaml={props.onYaml} />}
       {stage.kind === "source" && <Source {...props} />}
-      {filter && (
-        <div className="stack">
+      {filters.map((filter, i) => (
+        <div key={i} className="stack">
           <h3>Keep records where</h3>
           <Conditions source={filter.body} fields={arriving} settings={pipeline.settings} onChange={(v) => put(filter, `filter ${v}`)} />
           <span className="hint">The rest are left out. They go no further from here.</span>
         </div>
-      )}
-      {stage.kind === "transform" && (!filter || all.length > 1) && <Fields_ props={props} />}
+      ))}
+      {stage.kind === "transform" && (!filters.length || all.length > filters.length) && <Fields_ props={props} />}
       {stage.kind === "aggregate" && (
         <>
           <FieldList props={props} name="group_by" label="One group for each" fields={arriving} />
+          {!at(stage.config, "time_window") && apart(pipeline, stage.inputs, strings(stage.config, "group_by")) && <p className="hint">{APART}</p>}
           <Fields_ props={props} group />
         </>
       )}

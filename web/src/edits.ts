@@ -2,9 +2,8 @@
 // cannot be made without guessing returns undefined.
 import { at, insertItem, insertPair, pair, removeItem, scalar, setKey, setScalar, string } from "./yaml";
 import type { Mapping, Scalar } from "./yaml";
-import { read } from "./pipeline";
+import { driver, read } from "./pipeline";
 import type { Input, Pipeline, Setting, Stage } from "./pipeline";
-import { driver } from "./words";
 
 export type Edit = string | undefined;
 

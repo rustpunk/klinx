@@ -1,9 +1,10 @@
 import { useState } from "react";
 import { TestRow } from "./Conditions";
 import { freeName, insert, insertBefore } from "./edits";
+import { APART } from "./StageForm";
 import type { FormProps } from "./StageForm";
 import { Pick, Tabs } from "./parts";
-import { expression, following, isNumber, typed } from "./pipeline";
+import { apart, expression, following, isNumber, typed } from "./pipeline";
 import type { Test } from "./pipeline";
 import { noValue } from "./words";
 import { scalar } from "./yaml";
@@ -143,6 +144,7 @@ export function AddStep(props: FormProps) {
           <Pick label="One group for each" value={by || fields[0].name} options={fields.map((f) => f.name)} onChange={setBy} code />
         </label>
       )}
+      {kind === "total" && apart(pipeline, [{ stage: at }], [by || fields[0].name]) && <p className="hint">{APART}</p>}
       {kind === "look_up" && (
         <>
           <label className="row">

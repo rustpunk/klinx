@@ -1,8 +1,8 @@
 // Every sentence about stages and records. Only the built-in words appear
 // here. Any other noun comes from the pipeline itself.
 import type { Cell, Counted, Outcome, Varies } from "./api";
-import { condition, matches, statements, unread } from "./pipeline";
-import type { Condition, Stage } from "./pipeline";
+import { apart, condition, driver, matches, statements, unread } from "./pipeline";
+import type { Condition, Pipeline, Stage } from "./pipeline";
 import { at, string, strings } from "./yaml";
 
 export const count = (n: number) => n.toLocaleString("en-US");
@@ -58,7 +58,7 @@ export function sayCondition(c: Condition) {
 
 const file = (path?: string) => path?.split("/").filter(Boolean).at(-1);
 
-export function does(stage: Stage): string {
+export function does(stage: Stage, pipeline: Pipeline): string {
   if (stage.locked) return "Has settings that only the YAML shows";
   const cxl = statements(string(stage.config, "cxl") ?? "");
   switch (stage.kind) {
@@ -74,6 +74,7 @@ export function does(stage: Stage): string {
       const by = strings(stage.config, "group_by");
       const groups = at(stage.config, "time_window") ? [...by, "time"] : by;
       if (at(stage.config, "group_by")?.kind === "other") return "Groups records";
+      if (!at(stage.config, "time_window") && apart(pipeline, stage.inputs, by)) return groups.length ? `Groups by ${list(groups)}, each file on its own` : "Totals each file on its own";
       return groups.length ? `Groups by ${list(groups)}` : "Totals every record";
     }
     case "combine": {
@@ -91,22 +92,17 @@ export function does(stage: Stage): string {
     case "composition":
       return `Runs the shared steps in ${file(string(stage.node, "use")) ?? "another file"}`;
   }
-  const filter = cxl.find((s) => s.word === "filter");
-  if (filter) {
-    const rule = condition(filter.body);
-    return rule ? `Keeps records where ${sayCondition(rule)}` : "Keeps some of the records";
+  const filters = cxl.filter((s) => s.word === "filter").map((s) => condition(s.body));
+  if (filters.length) {
+    // One after the other, filters keep what fits all of them.
+    const plain = filters.every((c) => c && (filters.length === 1 || c.join === "and"));
+    return plain ? `Keeps records where ${filters.map((c) => sayCondition(c!)).join(" and ")}` : "Keeps some of the records";
   }
   if (cxl.some((s) => s.word === "distinct")) return "Leaves out repeats";
   if (unread(stage)) return "Runs an expression";
   const made = cxl.filter((s) => s.word === "emit" && s.name && s.name !== s.body);
   if (!made.length) return cxl.length ? `Passes on ${cxl.length} fields` : "Passes records on";
   return `Sets ${made.length > 2 ? `${made.length} fields` : list(made.map((s) => s.name!))}`;
-}
-
-/** The input whose records continue through a lookup. */
-export function driver(stage: Stage) {
-  const named = string(stage.config, "drive");
-  return stage.inputs.find((i) => i.role === named) ?? stage.inputs[0];
 }
 
 const CATEGORIES: { [key: string]: string } = {

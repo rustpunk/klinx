@@ -3,10 +3,10 @@ import type { Clause, Compiled, Counted, Effect, Groups, Outcome, Record_, Row, 
 import { diff } from "./diff";
 import type { Host, Opened } from "./host";
 import { Pager, Pick } from "./parts";
-import { rewritten, statements, unread } from "./pipeline";
+import { driver, rewritten, statements, unread } from "./pipeline";
 import type { Stage } from "./pipeline";
 import { useAnswer } from "./useRuns";
-import { count, doubt, driver, fails, isDigits, isProblem, isQuiet, list, outcome, share, show, unit } from "./words";
+import { count, doubt, fails, isDigits, isProblem, isQuiet, list, outcome, share, show, unit } from "./words";
 import { string } from "./yaml";
 
 export type Filter = { id: string; label: string; clause: Clause };

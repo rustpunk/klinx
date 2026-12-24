@@ -144,7 +144,7 @@ export function Steps({
                     <strong>{s.name}</strong>
                     {mark?.changed && <em>{mark.changed}</em>}
                   </span>
-                  {!compact && <small>{does(s)}</small>}
+                  {!compact && <small>{does(s, pipeline)}</small>}
                 </button>
                 {!compact &&
                   (c && filtered && c.followed === false ? (

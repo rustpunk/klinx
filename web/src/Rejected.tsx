@@ -268,7 +268,7 @@ function Rules({ pipeline, totals, onFilter, onStage, dim }: Props & { totals: T
           {held.map(({ stage, outcome }) => (
             <li key={`${stage.name} ${outcome.key}`}>
               <span className="grow">
-                <strong className="code">{stage.name}</strong> {why(stage, outcome)} <span className="hint">{goes(stage, outcome.port)}</span>
+                <strong className="code">{stage.name}</strong> {why(stage, outcome, pipeline)} <span className="hint">{goes(stage, outcome.port)}</span>
               </span>
               <span className="row">
                 <button className="link" onClick={() => follow(stage, outcome, `held back by ${stage.name}`)}>
@@ -316,13 +316,13 @@ function Rules({ pipeline, totals, onFilter, onStage, dim }: Props & { totals: T
   );
 }
 
-function why(stage: Stage, o: Outcome) {
+function why(stage: Stage, o: Outcome, pipeline: Pipeline) {
   if (o.reason === "repeat") return "leaves out repeats.";
   if (o.reason === "no_match") return "leaves out records without a match.";
   if (o.reason === "unsorted") return "leaves out records without a value to sort by.";
   if (stage.kind === "combine") return o.reason === "filter" ? "leaves out records that do not fit its filter." : "leaves out records without a match, or that do not fit its own rules.";
   if (o.reason === "unstated") return "leaves out records by its own rules.";
-  const says = does(stage);
+  const says = does(stage, pipeline);
   if (o.reason === "filter" && !says.startsWith("Keeps")) return "leaves out records that do not fit its filter.";
   return `${says[0].toLowerCase()}${says.slice(1)}.`;
 }

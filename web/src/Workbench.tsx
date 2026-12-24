@@ -580,7 +580,7 @@ export function Workbench({
                     }}
                   />
                 ) : (
-                  <p className="form hint">You can look at this pipeline but not change it. {does(stage)}.</p>
+                  <p className="form hint">You can look at this pipeline but not change it. {does(stage, pipeline)}.</p>
                 ))}
             </Steps>
           ) : (

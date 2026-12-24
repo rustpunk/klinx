@@ -1,7 +1,7 @@
 // What the browser knows about a pipeline from its text alone. The engine
 // decides what a pipeline means. This only finds its parts, so that a stage
 // can be listed, described and edited before, or without, a test run.
-import { at, contentEnd, lineOf, pair, parse, string } from "./yaml";
+import { at, contentEnd, lineOf, pair, parse, string, strings } from "./yaml";
 import type { Mapping, Scalar, Sequence, Yaml } from "./yaml";
 
 export type Input = {
@@ -246,6 +246,34 @@ export function statements(cxl: string): Statement[] {
     }
   }
   return found;
+}
+
+/** The input whose records continue through a lookup. */
+export function driver(stage: Stage) {
+  const named = string(stage.config, "drive");
+  return stage.inputs.find((i) => i.role === named) ?? stage.inputs[0];
+}
+
+/** The sources whose files a stage still keeps apart in what it hands on. */
+function origins(pipeline: Pipeline, name: string): Stage[] {
+  const stage = pipeline.stages.find((s) => s.name === name);
+  if (!stage) return [];
+  if (stage.kind === "source") return [stage];
+  // The engine puts the records of all files together here.
+  const mixes = ["aggregate", "reshape", "composition"].includes(stage.kind) || (stage.kind === "envelope" && string(stage.config, "strategy") === "concat");
+  if (mixes) return [];
+  const one = stage.kind === "combine" ? driver(stage) : stage.kind === "envelope" ? stage.inputs[0] : undefined;
+  return (one ? [one] : stage.inputs).flatMap((i) => origins(pipeline, i.stage));
+}
+
+/** Whether a grouping of these inputs makes groups for each file apart, so
+ * that one value can have several. The engine does that unless the grouping
+ * leaves out a field that ties records together. */
+export function apart(pipeline: Pipeline, inputs: { stage: string }[], by: string[]) {
+  const from = [...new Set(inputs.flatMap((i) => origins(pipeline, i.stage)))];
+  const many = from.length > 1 || from.some((s) => ["paths", "glob", "regex"].some((key) => at(s.config, key)));
+  const tied = from.flatMap((s) => string(s.config, "correlation_key") ?? strings(s.config, "correlation_key"));
+  return many && tied.every((field) => by.includes(field));
 }
 
 /** Whether a stage has an expression that `statements` cannot take apart. */

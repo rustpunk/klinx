@@ -240,8 +240,9 @@ export function setScalar(text: string, node: Scalar, value: string, asText = fa
   const was = text.slice(node.from, node.to);
   const quote = was.startsWith("'") ? "'" : '"';
   let next = scalar(value, asText || node.style === "quoted");
-  if (node.style === "quoted" && !next.startsWith("'") && !next.startsWith('"'))
-    next = quote === "'" ? `'${value}'` : JSON.stringify(value);
+  // Single quotes hold any text on one line that needs no escapes.
+  if (node.style === "quoted" && quote === "'" && /^([^\p{C}\p{Z}]| )*$/u.test(value)) next = `'${value.replaceAll("'", "''")}'`;
+  else if (node.style === "quoted" && !next.startsWith("'") && !next.startsWith('"')) next = JSON.stringify(value);
   return replace(text, node, next);
 }
 

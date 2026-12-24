@@ -5,6 +5,7 @@ import { besides, condition, crowded, expression, read, rename, rewritten, setSt
 import { addValue, at, dropValue, insertItem, parse, removeItem, scalar, setKey, setLiteral, setScalar, string } from "../src/yaml";
 import type { Mapping, Scalar, Sequence } from "../src/yaml";
 import { lanes } from "../src/lanes";
+import { does } from "../src/words";
 
 const folder = new URL("../../examples/pipelines/", import.meta.url);
 const examples = readdirSync(folder)
@@ -21,6 +22,63 @@ function changed(before: string, after: string) {
   while (tail < Math.min(a.length, b.length) - head && a.at(-1 - tail) === b.at(-1 - tail)) tail++;
   return [a.slice(head, a.length - tail), b.slice(head, b.length - tail)];
 }
+
+test("a grouping says when it keeps files apart", () => {
+  const source = (name: string, more = "path: ./a.csv") => `  - { type: source, name: ${name}, config: { name: ${name}, type: csv, ${more} } }\n`;
+  const step = (type: string, name: string, input: string, config = "") => `  - { type: ${type}, name: ${name}, ${input}, config: { ${config} } }\n`;
+  const says = (nodes: string) => {
+    const pipeline = read(`nodes:\n${nodes}`)!;
+    return does(pipeline.stages.at(-1)!, pipeline);
+  };
+  const merged = source("a") + source("b") + step("merge", "m", "inputs: [a, b]");
+  const total = (input: string, config = "") => step("aggregate", "zz", `input: ${input}`, config);
+  expect(says(source("a") + total("a", "group_by: [k]"))).toBe("Groups by k");
+  expect(says(source("a") + total("a"))).toBe("Totals every record");
+  expect(says(merged + total("m", "group_by: [k]"))).toBe("Groups by k, each file on its own");
+  expect(says(merged + total("m", "group_by: []"))).toBe("Totals each file on its own");
+  for (const many of ["paths: [./a.csv, ./b.csv]", "glob: ./*.csv", "regex: a"]) expect(says(source("a", many) + total("a"))).toBe("Totals each file on its own");
+  // What the engine does behind each kind of step, checked with the engine.
+  expect(says(merged + step("cull", "s", "input: m") + total("s"))).toBe("Totals each file on its own");
+  expect(says(merged + step("route", "s", "input: m", "default: rest") + total("s.rest"))).toBe("Totals each file on its own");
+  expect(says(merged + step("envelope", "s", "body: m", "strategy: preserve") + total("s"))).toBe("Totals each file on its own");
+  expect(says(merged + step("envelope", "s", "body: m", "strategy: concat") + total("s"))).toBe("Totals every record");
+  expect(says(merged + step("reshape", "s", "input: m") + total("s"))).toBe("Totals every record");
+  expect(says(merged + step("aggregate", "s", "input: m") + total("s"))).toBe("Totals every record");
+  expect(says(merged + total("m", "group_by: [k], time_window: { tumbling: { size: 1h } }"))).toBe("Groups by k and time");
+  // Only the files of the input that goes on count in a look-up.
+  expect(says(source("a") + source("b") + step("combine", "s", "input: { l: a, r: b }") + total("s"))).toBe("Totals every record");
+  // Two branches of one file are still one file.
+  const branches = step("transform", "s", "input: a") + step("transform", "t", "input: a") + step("merge", "m", "inputs: [s, t]");
+  expect(says(source("a") + branches + total("m"))).toBe("Totals every record");
+  // Records tied together by a field that is left out are grouped as one.
+  const tied = source("a", "correlation_key: v") + source("b", "correlation_key: [v]") + step("merge", "m", "inputs: [a, b]");
+  expect(says(tied + total("m", "group_by: [k]"))).toBe("Groups by k");
+  expect(says(tied + total("m", "group_by: [k, v]"))).toBe("Groups by k and v, each file on its own");
+});
+
+test("filters one after the other are all told", () => {
+  const says = (...lines: string[]) => {
+    const pipeline = read(`nodes:\n  - type: transform\n    name: t\n    config:\n      cxl: |\n${lines.map((l) => `        ${l}\n`).join("")}`)!;
+    return does(pipeline.stages[0], pipeline);
+  };
+  expect(says("filter a > 1", "filter b == 2 and c == 3")).toBe("Keeps records where a is more than 1 and b is 2 and c is 3");
+  expect(says("filter a > 1 or b == 2")).toBe("Keeps records where a is more than 1 or b is 2");
+  expect(says("filter a > 1", "filter b == 2 or c == 3")).toBe("Keeps some of the records");
+});
+
+test("a value in single quotes keeps them", () => {
+  const put = (was: string, value: string) => {
+    const text = `a: ${was}\n`;
+    const next = setScalar(text, at(parse(text), "a") as Scalar, value);
+    expect(string(parse(next), "a")).toBe(value);
+    return next;
+  };
+  expect(put("'x: 1'", "y: 2")).toBe("a: 'y: 2'\n");
+  expect(put("'x'", "it's \\ \"so\"")).toBe("a: 'it''s \\ \"so\"'\n");
+  expect(put("'x'", "é")).toBe("a: 'é'\n");
+  expect(put("'x'", "a\tb")).toBe('a: "a\\tb"\n');
+  expect(put('"x: 1"', "y: 2")).toBe('a: "y: 2"\n');
+});
 
 test("every example is listed with its line range", () => {
   expect(examples.length).toBeGreaterThan(8);
