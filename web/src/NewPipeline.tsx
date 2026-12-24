@@ -1,10 +1,9 @@
 // Start a pipeline from a file, before there is a file for the pipeline.
 import { useEffect, useRef, useState } from "react";
 import type { Opened } from "./host";
-import { PickCsv } from "./PickCsv";
-import { starter, stepName } from "./start";
+import { PickFile } from "./PickFile";
+import { sharedFields, starter, stepName } from "./start";
 import type { Given } from "./start";
-import { sharedFields } from "./start";
 import { Pick } from "./parts";
 import type { Shared } from "./schemas";
 
@@ -22,16 +21,17 @@ export function NewPipeline({ from, dirty, shared, onStart, onClose }: { from: O
         </h2>
         <button onClick={() => dialog.current?.close()}>Close</button>
       </div>
-      <p>Start with a CSV file whose first row names the columns. You get a pipeline that reads the file and writes every record. Then add steps in between.</p>
+      <p>Start with a file of the kind that you want to read. You get a pipeline that reads the file and writes every record. Then add steps in between.</p>
+      <p className="hint">It can be CSV, JSON, XML, text in columns, X12, EDIFACT, HL7 or SWIFT. The first row of a CSV file must name its columns.</p>
       <p className="hint">Klinx suggests what each column holds, such as text, numbers or dates. You can change that. The file is used for tests only.</p>
       {dirty && <p>Your draft is not saved. Save it first, or it will be lost.</p>}
       <div className="row">
-        <PickCsv
+        <PickFile
           primary
-          label="Choose a CSV file"
-          onPick={(file, csv, given) => {
+          label="Choose a file"
+          onPick={(file, layout, given) => {
             const name = stepName(file);
-            const document = { ...from.document, text: starter(file, csv) };
+            const document = { ...from.document, text: starter(file, layout) };
             onStart({ name: `${name}.yaml`, opened: { ...from, document, history: false, debug_inputs: [] }, inputs: { [name]: given } });
           }}
         />
@@ -57,11 +57,11 @@ function NewList({ shared }: { shared: Shared }) {
         </label>
       )}
       <div className="row">
-        <PickCsv
-          label="Take the fields from a CSV file"
-          onPick={(_, csv) => {
+        <PickFile
+          label="Take the fields from a file"
+          onPick={(_, layout) => {
             setProblem("");
-            shared.create(to, sharedFields(csv)).then(
+            shared.create(to, sharedFields(layout)).then(
               () => shared.open(to),
               (e: Error) => setProblem(e.message),
             );

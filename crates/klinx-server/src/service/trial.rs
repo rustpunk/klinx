@@ -381,7 +381,8 @@ async fn execute(
         for (stage, chosen) in input.inputs {
             match chosen {
                 Data::Files(files) => {
-                    if !files.iter().all(|f| plain(&f.name)) || alike(&files) {
+                    let fits = |f: &Upload| plain(&f.name) && f.bytes().is_some();
+                    if !files.iter().all(fits) || alike(&files) {
                         return Err(Error::InvalidRequest);
                     }
                     used.push((stage.clone(), json!({"kind": "yours"})));
@@ -405,6 +406,7 @@ async fn execute(
                     name,
                     modified: None,
                     text,
+                    latin1: false,
                 };
                 run.inputs.insert(stage, vec![file]);
             }

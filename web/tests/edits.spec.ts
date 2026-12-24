@@ -715,7 +715,7 @@ test("a decimal field is compared with an exact value", () => {
   const write = (source: string, type?: string, part = {}) =>
     expression({ tests: [typed({ ...condition(source)!.tests[0], ...part }, type)], join: "and" });
   expect(write("d >= 2", "decimal", { value: "2.5" })).toBe('d >= "2.5".to_decimal()');
-  expect(write("d >= 2", "decimal?", { value: "-0.5" })).toBe('d >= "-0.5".to_decimal()');
+  expect(write("d >= 2", "decimal?", { value: "-0.5" })).toBe('(d >= "-0.5".to_decimal() ?? false)');
   expect(write('d >= "2.5".to_decimal()', "decimal", { value: "3" })).toBe("d >= 3");
   expect(write('d >= "2.5".to_decimal()', "float")).toBe("d >= 2.5");
   // Without a type, it keeps being what it was.
@@ -744,8 +744,8 @@ test("a CSV file is read cell by cell as the engine does", () => {
 
 test("the separator is the one that the records use", () => {
   const names = (text: string) => {
-    const { delimiter, columns } = readCsv("t.csv", text);
-    return [delimiter, ...columns.map((c) => c.source_name ?? c.name)];
+    const { options, columns } = readCsv("t.csv", text);
+    return [new Map(options).get("delimiter") ?? ",", ...columns.map((c) => c.source_name ?? c.name)];
   };
   expect(names("name (a;b;c),v\nx,1\ny,2\n")).toEqual([",", "name (a;b;c)", "v"]);
   expect(names("a|b|c,v\nx,1\n")).toEqual([",", "a|b|c", "v"]);
@@ -858,6 +858,22 @@ test("a pipeline started from a file reads back, and takes another input", () =>
     expect(read(next)!.stages.length).toBe(before.stages.length + 1);
   }
   expect(insertSource(text, pipeline, "result", source("result", "x.csv", csv))).toBeUndefined();
+});
+
+test("a condition on a field that can be empty still answers yes or no", () => {
+  const by = (source: string, type?: string, part = {}) => expression({ tests: condition(source)!.tests.map((t) => typed({ ...t, ...part }, type)), join: "and" });
+  expect(by("n > 1", "int?")).toBe("(n > 1 ?? false)");
+  expect(by("n > 1", "int")).toBe("n > 1");
+  expect(by('c.contains("?? false)")', "string?")).toBe('(c.contains("?? false)") ?? false)');
+  // These say so by themselves.
+  expect(by("n > 1", "int?", { op: "!=" })).toBe("n != 1");
+  expect(by("(n > 1 ?? false)", "int?", { op: "is_null" })).toBe("n.is_null()");
+  // It stays as written while the type is not known, and goes when it is.
+  expect(by("(n > 1 ?? false)")).toBe("(n > 1 ?? false)");
+  expect(by("(n > 1 ?? false)", "int")).toBe("n > 1");
+  const both = '(n > 1 ?? false) or c == "x" or (d <= #2026-01-31# ?? false)';
+  expect(expression(condition(both)!)).toBe(both);
+  for (const other of ["(n > 1)", "(n > 1 ?? true)", "(n > 1 ?? false) c == 1", "(n > 1 ?? false) and", "(n > 1 ?? false"]) expect(condition(other), other).toBeUndefined();
 });
 
 test("a division that loses its decimals is pointed out", () => {

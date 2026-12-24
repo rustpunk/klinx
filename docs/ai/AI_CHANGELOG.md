@@ -4,6 +4,15 @@
 
 This file is lightweight architecture/change memory for future agents. It should record durable facts, major changes, and resolved uncertainty. Do not invent past decisions.
 
+## 2026-12-24: Any File Format in the Browser
+
+- **`recognise` in `web/src/formats.ts` tells the format of a file from its content.** It knows CSV, JSON, XML, fixed width, X12, EDIFACT, HL7 and SWIFT. It gives one `Reading` for each way to take records from the file, and `PickFile` asks only if there are several or if columns must be marked.
+- **A field that the file sometimes leaves out is `{ nullable: T }`.** The engine rejects a record with a missing value in any other typed field of JSON, XML and fixed width.
+- **Conditions on such a field are written `(n > 1 ?? false)`.** The engine refuses a filter whose answer can be empty (E200). `Test.gaps` in `web/src/pipeline.ts` marks these.
+- **Positions in a fixed-width file are bytes, not characters.** `cells` keeps both, so a column cannot start inside a letter.
+- **`line_separator` takes `lf`, `cr_lf` or `none`.** The engine's user guide says `crlf`, which it refuses.
+- **`web/tests/formats.spec.ts` runs the real engine on every format, both read and written.**
+
 ## 2026-12-24: A Pipeline as It Runs for One Channel
 
 - **Channels are searched, never listed whole.** `service/channels.rs` keeps an index per checkout of what each channel changes, and re-reads only files whose stamp changed. `ChooseChannel` in `web/src/Channels.tsx` gets 50 at a time. Tests on both sides use 5,000 channels.

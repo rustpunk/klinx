@@ -47,6 +47,7 @@ use klinx_core::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, HashMap, HashSet},
     fs::File,
     io::{BufWriter, Cursor, Write},
@@ -105,6 +106,30 @@ pub(crate) struct Upload {
     pub modified: Option<u64>,
     /// Its exact content.
     pub text: String,
+    /// The file is not UTF-8, and each character of `text` stands for the byte
+    /// of the same number.
+    #[serde(default)]
+    pub latin1: bool,
+}
+
+impl Upload {
+    /// The bytes of the file, unless `text` has a character that is no byte.
+    pub(crate) fn bytes(&self) -> Option<Cow<'_, [u8]>> {
+        if !self.latin1 {
+            return Some(Cow::Borrowed(self.text.as_bytes()));
+        }
+        let bytes = self.text.chars().map(|c| u8::try_from(c).ok());
+        bytes.collect::<Option<Vec<u8>>>().map(Cow::Owned)
+    }
+
+    fn size(&self) -> u64 {
+        let size = if self.latin1 {
+            self.text.chars().count()
+        } else {
+            self.text.len()
+        };
+        size as u64
+    }
 }
 
 /// What one worker runs the draft for.
@@ -671,8 +696,8 @@ impl Data<'_> {
     ) -> Result<(Result<u64, String>, Found), Refusal> {
         let mut readers: clinker_exec::executor::SourceReaders = HashMap::new();
         for (source, texts) in &self.texts {
-            let slot = |(path, text): &(String, &str)| {
-                let text = Cursor::new(text.as_bytes().to_vec());
+            let slot = |(path, bytes): &(String, Cow<'_, [u8]>)| {
+                let text = Cursor::new(bytes.to_vec());
                 // Rules can read the name of the file, as `$source.file`.
                 FileSlot::new(PathBuf::from(path), Box::new(text))
             };
@@ -1621,7 +1646,7 @@ fn attach(original: &PipelineConfig, stages: &[Stage], taps: &[Tap]) -> Option<P
 }
 
 /// The files each source reads in this test, by its name.
-type Texts<'a> = HashMap<String, Vec<(String, &'a str)>>;
+type Texts<'a> = HashMap<String, Vec<(String, Cow<'a, [u8]>)>>;
 
 /// Find the files every source reads, and point it at stand-ins for them.
 ///
@@ -1649,7 +1674,7 @@ fn use_own_files<'a>(
         for (place, (_, upload)) in chosen.iter().enumerate() {
             let name = format!("./{TAP}size_{index}_{place}");
             File::create(root.join(&name))
-                .and_then(|file| file.set_len(uploads[*upload].text.len() as u64))
+                .and_then(|file| file.set_len(uploads[*upload].size()))
                 .map_err(|e| Refusal::Invalid(format!("The test could not be prepared: {e}")))?;
             stand_ins.push(name);
         }
@@ -1668,8 +1693,10 @@ fn use_own_files<'a>(
         source.min_size = None;
         source.max_size = None;
         source.files = None;
-        let text = |(path, upload): (String, usize)| (path, uploads[upload].text.as_str());
-        texts.insert(source.name.clone(), chosen.into_iter().map(text).collect());
+        // The server refuses a file whose text cannot stand for bytes.
+        let bytes =
+            |(path, upload): (String, usize)| (path, uploads[upload].bytes().unwrap_or_default());
+        texts.insert(source.name.clone(), chosen.into_iter().map(bytes).collect());
         reads.push(read);
     }
     Ok((texts, reads))

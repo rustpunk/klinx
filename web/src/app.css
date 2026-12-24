@@ -359,3 +359,19 @@ dialog.tall { height: min(720px, calc(100dvh - 28px)); }
 .channels > li > :is(.files, .stage-problem) { flex-basis: 100%; margin: 0; }
 .channels [aria-current] { font-weight: 600; }
 @media (max-width: 620px) { .for-channel { padding-inline: 14px; } }
+
+dialog.wide { width: min(860px, calc(100vw - 28px)); }
+dialog > * { flex-shrink: 0; }
+dialog label.row > input[type="radio"] { flex: none; }
+.lines { width: max-content; padding: 6px 8px; font-size: 14px; line-height: 26px; }
+.lines span { display: inline-block; white-space: pre; cursor: pointer; border-left: 1px solid transparent; box-sizing: content-box; }
+.lines .even { background: var(--fill-2); }
+.lines .odd { background: var(--surface); }
+.lines .start { border-left-color: var(--text); }
+.lines .outside { color: var(--text-3); }
+dialog .scroll { overflow-x: auto; border: 1px solid var(--line-1); border-radius: 6px; }
+.named { width: 100%; border-collapse: collapse; text-align: left; }
+.named :is(th, td) { padding: 4px 12px 4px 0; white-space: normal; border-bottom: 1px solid var(--line-2); }
+.named input { width: 100%; min-width: 80px; }
+.named td:last-child { width: 45%; padding-right: 0; white-space: normal; overflow-wrap: anywhere; font-size: 13px; }
+input.places { width: 90px; }

@@ -32,7 +32,14 @@ export type Opened = {
 export type Version = { oid: string; committed_at: number; subject?: string | null };
 
 /** Files as they are here. A browser does not tell which folder they are in. */
-export type Data = { files: { name: string; modified: number; text: string }[] } | { assigned: string };
+export type Sent = {
+  name: string;
+  modified: number;
+  text: string;
+  /** Each character of the text is one byte of the file. */
+  latin1?: boolean;
+};
+export type Data = { files: Sent[] } | { assigned: string };
 
 export type Host = {
   demo: boolean;

@@ -456,7 +456,7 @@ test("pipelines share a list of fields, and a change to it is checked on each of
 
     // A list can also start from a file.
     await press("New pipeline");
-    await page.getByLabel("Take the fields from a CSV file").setInputFiles(levels);
+    await page.getByLabel("Take the fields from a file").setInputFiles(levels);
     await expect(file).toHaveValue("other.schema.yaml");
     await expect(run).toContainText("No pipeline uses this list yet.");
     expect(host.failures).toEqual([]);

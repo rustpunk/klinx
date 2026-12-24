@@ -17,6 +17,7 @@ fn upload(name: &str, text: &str) -> Upload {
         name: name.into(),
         modified: None,
         text: text.into(),
+        latin1: false,
     }
 }
 
@@ -3208,6 +3209,31 @@ fn each_format_can_be_tested() {
             is(&all, "out", &[("written", 1)]);
         }
     }
+}
+
+#[test]
+fn a_file_that_is_not_utf_8_is_read_byte_by_byte() {
+    let text = |encoding: &str| {
+        pipeline(&format!(
+            "  - type: source\n    name: given\n    config:\n      name: given\n      type: csv\n      path: ./given.csv\n      options: {{ {encoding} }}\n      schema: [{{ name: city, type: string }}]\n  - type: transform\n    name: some\n    input: given\n    config:\n      cxl: |\n        filter city.length() == 5\n{}",
+            sink("out", "some")
+        ))
+    };
+    let mut file = upload("mine.csv", "city\nMalmö\nKöln\n");
+    file.latin1 = true;
+    assert_eq!(file.bytes().unwrap().len(), "city\nMalm.\nK.ln\n".len());
+    let run = |text: &str| {
+        let inputs = [("given".to_owned(), vec![file.clone()])].into();
+        given(MAX_RECORDS, text, inputs).unwrap()
+    };
+    let all = run(&text("encoding: iso-8859-1"));
+    assert_eq!(all.failure, None);
+    is(&all.summary(&[]).unwrap(), "out", &[("written", 1)]);
+    // The engine says so when the pipeline expects UTF-8.
+    let failure = run(&text("has_header: true")).failure.unwrap();
+    assert!(failure.contains("not valid UTF-8"), "{failure}");
+    file.text.push('€');
+    assert!(file.bytes().is_none());
 }
 
 /// A workspace with one channel, `north`, which belongs to a group.

@@ -303,7 +303,7 @@ fn write(path: &Path, upload: &Upload) -> io::Result<()> {
         std::fs::create_dir_all(folder)?;
     }
     let file = File::create(path)?;
-    file.set_len(upload.text.len() as u64)?;
+    file.set_len(upload.size())?;
     if let Some(at) = upload.modified {
         file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_millis(at))?;
     }

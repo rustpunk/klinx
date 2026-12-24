@@ -7,7 +7,8 @@ import { note, option, removable, remove, setting } from "./edits";
 import type { Edit } from "./edits";
 import { SourceFields } from "./SchemaFields";
 import type { Schemas, Shared } from "./schemas";
-import { MOST_BYTES } from "./start";
+import { KINDS } from "./outputs";
+import { MOST_BYTES, contentOf } from "./start";
 import { Entry, Line, Pick } from "./parts";
 import { apart, crowded, driver, following, matches, rename, sets, setStatement, statements } from "./pipeline";
 import type { Pipeline, Setting, Stage, Statement } from "./pipeline";
@@ -277,15 +278,7 @@ function Source(props: FormProps) {
     if (!chosen.length) return;
     if (chosen.length > MOST_FILES) return setProblem(`Choose at most ${count(MOST_FILES)} files.`);
     if (chosen.reduce((n, f) => n + f.size, 0) > MOST_BYTES) return setProblem(chosen.length > 1 ? "Choose files smaller than 24 MB together." : "Choose a file smaller than 24 MB.");
-    const files = [];
-    for (const file of chosen) {
-      try {
-        const content = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(await file.arrayBuffer());
-        files.push({ name: file.name, modified: Math.max(0, file.lastModified), text: content });
-      } catch {
-        return setProblem(`${file.name} is not UTF-8 text.`);
-      }
-    }
+    const files = await Promise.all(chosen.map(contentOf));
     setProblem("");
     onData(stage.name, { name: files.length > 1 ? `${count(files.length)} files` : files[0].name, data: { files } });
   };
@@ -360,6 +353,30 @@ function Source(props: FormProps) {
       )}
       <SourceFields config={stage.config} text={text} onEdit={onEdit} schemas={props.schemas} folder={props.folder} shared={props.shared} />
     </>
+  );
+}
+
+const SIMPLE = ["csv", "json", "xml"];
+
+/** What kind of file an output writes. Settings of one kind do not fit another. */
+function FileKind({ stage, text, onEdit }: FormProps) {
+  const type = at(stage.config, "type");
+  const path = at(stage.config, "path");
+  if (type?.kind !== "scalar") return null;
+  const kind = type.value;
+  const free = SIMPLE.includes(kind) && !["options", "schema", "join_values", "split"].some((k) => at(stage.config, k));
+  if (!free) return <Line label="Kind of file">{KINDS.find(([k]) => k === kind)?.[1].split(",")[0] ?? kind}</Line>;
+  const put = (next: string) => {
+    const changes = [{ node: type, value: next }];
+    if (path?.kind === "scalar" && path.value.endsWith(`.${kind}`)) changes.push({ node: path, value: path.value.slice(0, -kind.length) + next });
+    // From the end, so that the places of the others stay right.
+    changes.sort((a, b) => b.node.from - a.node.from);
+    onEdit(changes.reduce((all, { node, value }) => setScalar(all, node, value), text));
+  };
+  return (
+    <Line label="Kind of file">
+      <Pick label="Kind of file" value={kind} options={SIMPLE.map((k) => [k, k.toUpperCase()] as const)} onChange={put} />
+    </Line>
   );
 }
 
@@ -630,6 +647,7 @@ export function StageForm(props: FormProps) {
       {stage.kind === "sink" && (
         <>
           <TextOption props={props} name="path" label="Real runs write" />
+          <FileKind {...props} />
           <Written {...props} />
           <p className="hint">This test does not write the file, and cannot check that a real run finds its folder.</p>
         </>

@@ -6,6 +6,8 @@ import type { FormProps } from "./StageForm";
 import { Pick, Tabs } from "./parts";
 import { apart, expression, following, isNumber, nameable, reserved, typed } from "./pipeline";
 import type { Test } from "./pipeline";
+import { ASKED, KINDS as FILES, groupOf, isDated, output, placeless, usualWidth } from "./outputs";
+import type { Kind as FileKind } from "./outputs";
 import { list, noValue } from "./words";
 import { scalar } from "./yaml";
 
@@ -44,6 +46,9 @@ export function AddStep(props: FormProps) {
   const [other, setOther] = useState("");
   const [left, setLeft] = useState("");
   const [right, setRight] = useState("");
+  const [file, setFile] = useState<FileKind>("csv");
+  const [told, setTold] = useState<{ [label: string]: string }>({});
+  const [widths, setWidths] = useState<{ [field: string]: string }>({});
 
   const before = stage.kind === "sink";
   const at = before ? stage.inputs[0]?.stage : stage.name;
@@ -106,7 +111,11 @@ export function AddStep(props: FormProps) {
         "propagate_ck: driver",
       ].join("\n");
     }
-  } else body = `name: ${scalar(name, true)}\ntype: csv\npath: ./output/${name}.csv`;
+  } else {
+    const made = output(file, name, fields, told, widths);
+    if ("missing" in made) missing = made.missing;
+    else body = made.body;
+  }
 
   const apply = () => {
     const engine = { filter: "transform", calculate: "transform", look_up: "combine", total: "aggregate", output: "sink" }[kind];
@@ -169,6 +178,39 @@ export function AddStep(props: FormProps) {
             <span>is the same as</span>
             <Pick label={`Field from ${lookFrom}`} value={its ?? ""} options={theirs.map((f) => f.name)} onChange={setRight} code />
           </div>
+        </>
+      )}
+      {kind === "output" && (
+        <>
+          <label className="row">
+            <span className="line-label">Kind of file</span>
+            <Pick label="Kind of file" value={file} options={FILES} onChange={(v) => { setFile(v as FileKind); setTold({}); }} />
+          </label>
+          {Object.entries(ASKED[file] ?? {}).map(([label, usual]) => (
+            <label key={label} className="row">
+              <span className="line-label">{label}</span>
+              <input
+                className="code"
+                value={told[label] ?? (label === "Functional group" ? groupOf(told["Transaction set"] ?? "") : usual)}
+                placeholder={file === "swift" ? "optional" : undefined}
+                onChange={(e) => setTold({ ...told, [label]: e.target.value })}
+              />
+            </label>
+          ))}
+          {file === "fixed_width" && (
+            <fieldset>
+              <legend>Width of each field, in characters</legend>
+              {fields.map((f) => (
+                <label key={f.name} className="row">
+                  <span className="line-label code">{f.name}</span>
+                  <input className="code places" inputMode="numeric" value={widths[f.name] ?? usualWidth(f.type)} onChange={(e) => setWidths({ ...widths, [f.name]: e.target.value })} />
+                </label>
+              ))}
+            </fieldset>
+          )}
+          {file === "fixed_width" && <p className="hint">Longer text is cut off, and a real run says how often. A number that does not fit makes the run fail.</p>}
+          {isDated(file) && !missing && <p className="hint">The file says that it was made today. You can change that and its control number in the YAML.</p>}
+          {!missing && placeless(file, fields).length > 0 && <p className="hint">Such a file has no place for {list(placeless(file, fields))}, so {placeless(file, fields).length > 1 ? "they are" : "it is"} left out.</p>}
         </>
       )}
       {(kind === "total" || kind === "output") && !before && (

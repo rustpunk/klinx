@@ -17,7 +17,7 @@ import type { Pin } from "./lineage";
 import { explain } from "./host";
 import type { Data, Host, Opened } from "./host";
 import { Pick, Tabs } from "./parts";
-import { PickCsv } from "./PickCsv";
+import { PickFile } from "./PickFile";
 import { read, replaced, sameFile, stepless } from "./pipeline";
 import type { Stage } from "./pipeline";
 import { fieldList, fieldsIn, schemaFile, useSchemas } from "./schemas";
@@ -715,14 +715,14 @@ export function Workbench({
             </Steps>
             {editable && !wide && (
               <div className="row add-input">
-                <PickCsv
+                <PickFile
                   label="Add an input file"
-                  onPick={(file, csv, given) => {
+                  onPick={(file, layout, given) => {
                     if (broken) return setSaid(elsewhere);
                     if (replaced(pipeline).some((path) => sameFile(path, file)))
                       return setSaid(`This pipeline writes a file named ${file} itself, so a run would replace the one you add. Give one of them another name.`);
                     const name = freeName(pipeline, stepName(file));
-                    if (!edit(insertSource(text, pipeline, name, source(name, file, csv)), name)) return;
+                    if (!edit(insertSource(text, pipeline, name, source(name, file, layout)), name)) return;
                     onData(name, given);
                     setDepth("form");
                   }}
