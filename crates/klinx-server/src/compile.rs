@@ -13,9 +13,10 @@ mod variable_projection;
 
 mod channel_projection;
 pub(crate) mod channels;
+mod elsewhere;
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
-use std::io::{self, Read, Seek};
+use std::io::{self, Read, Seek, Write};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
@@ -445,7 +446,8 @@ fn run_worker() -> io::Result<()> {
                 key.as_ref(),
                 channel.as_ref(),
             );
-            serde_json::to_writer(io::stdout().lock(), &result)?;
+            let result = elsewhere::outside(&serde_json::to_string(&result)?);
+            io::stdout().lock().write_all(result.as_bytes())?;
         }
         Job::Stages { query, sources } => {
             serde_json::to_writer(io::stdout().lock(), &stages::scan(&query, &sources))?;
@@ -458,7 +460,8 @@ fn run_worker() -> io::Result<()> {
         }
         Job::SchemaCheck(check) => {
             let result = check.run(&std::env::current_dir()?);
-            serde_json::to_writer(io::stdout().lock(), &result)?;
+            let result = elsewhere::outside(&serde_json::to_string(&result)?);
+            io::stdout().lock().write_all(result.as_bytes())?;
         }
         Job::Channels(files) => {
             let result: Vec<_> = (files.iter())
@@ -491,6 +494,20 @@ fn error(message: impl Into<String>) -> Diagnostic {
         message: message.into(),
         severity: Severity::Error,
         range: None,
+    }
+}
+
+/// Why a pipeline cannot be checked with only its own text.
+fn cannot_check(stage: Option<&str>, needs: klinx_core::snapshot::Needs) -> String {
+    use klinx_core::snapshot::Needs;
+    let who = stage.unwrap_or("This pipeline");
+    match needs {
+        Needs::SharedSteps => "The single-file canvas cannot bind composition calls. Check open composition drafts separately.".into(),
+        Needs::OtherData => format!("{who} reads from somewhere other than files, which cannot be checked here."),
+        Needs::Path => format!("{who} uses a path that cannot be checked here. Write it from the pipeline's folder or from the top of the disk, without .. or backslashes."),
+        Needs::Schema => format!("{who} describes its fields in a form that cannot be checked here."),
+        Needs::Rules => format!("{who} takes rules from another file, which cannot be checked here."),
+        Needs::Environment => format!("{who} takes values from the machine it runs on, which cannot be checked here."),
     }
 }
 
@@ -649,17 +666,11 @@ fn evaluate_with(
     if response.identity.target != "$document" && response.identity.target != config.pipeline.name {
         return Err(WorkspaceError::InvalidRequest);
     }
-    if !klinx_core::snapshot::independent(&request.text, &config) {
-        let message = if config
-            .nodes
-            .iter()
-            .any(|n| matches!(n.value, PipelineNode::Composition { .. }))
-        {
-            "The single-file canvas cannot bind composition calls. Check open composition drafts separately."
-        } else {
-            "Use a self-contained pipeline with relative file paths. Discovery, remote sources and external rules are unavailable."
-        };
-        response.diagnostics.push(error(message));
+    // The engine looks for the files a pipeline names. It must not find those of
+    // this machine.
+    elsewhere::move_in(&mut config);
+    if let Some((stage, needs)) = klinx_core::snapshot::needs_beside_files(&request.text, &config) {
+        response.diagnostics.push(error(cannot_check(stage, needs)));
         return Ok(response);
     }
 
@@ -787,7 +798,38 @@ mod tests {
         let scratch = Scratch(root);
         let result = evaluate(input, &scratch.0, projection, Some(&[7; 32]));
         assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 0);
-        decode_worker(&serde_json::to_vec(&result).unwrap()).unwrap()
+        let result = elsewhere::outside(&serde_json::to_string(&result).unwrap());
+        decode_worker(result.as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn inputs_found_by_a_pattern_or_on_a_drive_are_compiled() {
+        let text = |reads: &str| {
+            format!(
+                "pipeline: {{ name: p }}\nnodes:\n  - type: source\n    name: a\n    config: {{ name: a, type: csv, {reads}, schema: [{{ name: id, type: string }}] }}\n  - type: sink\n    name: out\n    input: a\n    config: {{ name: out, type: csv, path: /mnt/out/x.csv }}\n"
+            )
+        };
+        for reads in [
+            "glob: ./in/a_*.csv",
+            "glob: /mnt/share/in/a_*.csv",
+            "glob: ../in/a_*.csv",
+            "regex: 'a_\\d+\\.csv$'",
+            "path: /mnt/share/in/a.csv",
+        ] {
+            let result = run(request(&text(reads))).unwrap();
+            assert!(
+                matches!(result.outcome, CompileOutcome::Resolved(_)),
+                "{reads}: {:?}",
+                result.diagnostics
+            );
+            assert!(
+                !serde_json::to_string(&result.outcome)
+                    .unwrap()
+                    .contains("klinx_tap")
+            );
+        }
+        let result = run(request(&text("path: ../in/a.csv"))).unwrap();
+        assert!(result.diagnostics[0].message.starts_with("a uses a path"));
     }
 
     #[test]
@@ -1209,13 +1251,11 @@ nodes:
             BASE.replace("input: orders", "input: nowhere"),
             include_str!("../../../examples/pipelines/customer_clean.yaml").to_owned(),
             BASE.replace("./data/orders.csv", "../other/orders.csv"),
-            BASE.replace("./data/orders.csv", "/orders.csv"),
             BASE.replace("./output/errors.csv", "../other/errors.csv"),
             BASE.replace(
                 "./output/priority_report.json",
                 "./output/priority_report.json\n      schema: output.schema.yaml",
             ),
-            BASE.replace("path: ./data/orders.csv", "glob: '*.csv'"),
             BASE.replace(
                 "name: order_fulfillment",
                 "name: order_fulfillment\n  rules_path: rules.yaml",

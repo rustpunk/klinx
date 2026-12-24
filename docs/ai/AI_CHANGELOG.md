@@ -4,6 +4,12 @@
 
 This file is lightweight architecture/change memory for future agents. It should record durable facts, major changes, and resolved uncertainty. Do not invent past decisions.
 
+## 2026-12-24: Inputs and Outputs on a Drive
+
+- **A worker never looks for a file at a path that a draft names outside its folder.** `move_in` in `compile/elsewhere.rs` points those paths into the worker's private folder before the engine sees them, and `outside` puts the real names back in whatever leaves the worker. The two folder names it uses are reserved.
+- **A pipeline that finds its files by a pattern has a graph.** The compile no longer refuses `glob`, `regex` and `paths`. `cannot_check` names the step for what it still refuses.
+- **The form has the folder and the names apart.** `Folder` in `web/src/StageForm.tsx` splits a `glob` in two, because an input has one folder and the pattern picks files in it.
+
 ## 2026-12-24: Channels Can Be Changed and Added
 
 - **A change for a channel goes to its file for the open pipeline, never to its manifest or a group.** `web/src/overlay.ts` edits the text of that file and keeps the rest of its bytes. A change it cannot make for certain is refused, and the file can be edited as text.

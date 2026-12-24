@@ -15,6 +15,7 @@
 //! written decides it. A third run lists every rejected record where the others
 //! cannot. The engine measures the memory of its whole process, so each run has
 //! a worker of its own and starts from the same place.
+use super::elsewhere::{inside, outside};
 use super::*;
 use clinker_exec::{
     dlq::{DlqArtifact, DlqBucketTarget, DlqRowWriter, DlqSink},
@@ -427,7 +428,7 @@ pub(crate) fn evaluate_within(
     // Messages can name files in the private directory. Show them as a real
     // run would, relative to the pipeline.
     let place = format!("{}/", root.display());
-    let relative = |text: String| text.replace(&place, "./");
+    let relative = |text: String| outside(&text.replace(&place, "./"));
     // Release builds abort on a panic, so it cannot be caught. Nothing has been
     // written yet, because the engine runs before the answer starts.
     let fault = out.try_clone()?;
@@ -448,13 +449,17 @@ pub(crate) fn evaluate_within(
     let mut out = BufWriter::new(out);
     match outcome {
         Ok((answer, tables)) => {
-            serde_json::to_writer(&mut out, &Ok::<_, Refusal>(answer))?;
+            let answer = serde_json::to_string(&Ok::<_, Refusal>(answer))?;
+            out.write_all(outside(&answer).as_bytes())?;
             out.write_all(b"\n")?;
             for table in tables {
                 out.write_all(&table)?;
             }
         }
-        Err(refusal) => serde_json::to_writer(&mut out, &Err::<Answer, _>(refusal))?,
+        Err(refusal) => {
+            let refusal = serde_json::to_string(&Err::<Answer, _>(refusal))?;
+            out.write_all(outside(&refusal).as_bytes())?;
+        }
     }
     out.flush()
 }
@@ -505,6 +510,7 @@ fn run(most: u64, pass: Pass, request: &Request, root: &Path) -> Outcome {
         .map_err(Refusal::Channel)?;
     klinx_core::snapshot::include_schemas(&mut config, &request.schemas)
         .map_err(Refusal::Schema)?;
+    super::elsewhere::move_in(&mut config);
     if let Some((stage, needs)) = klinx_core::snapshot::needs_beside_files(&request.text, &config) {
         return Err(Refusal::External {
             stage: stage.map(str::to_owned),
@@ -775,9 +781,10 @@ impl Data<'_> {
         };
         for (source, _) in self.texts.values().flatten() {
             // They exist where the pipeline runs, so an output can meet them.
-            Files::inside(Path::new(source))?;
-            let folder = Path::new(source).parent().unwrap_or(Path::new(""));
-            let _ = std::fs::create_dir_all(folder);
+            let source = inside(source);
+            let source = Path::new(&*source);
+            Files::inside(source)?;
+            let _ = std::fs::create_dir_all(source.parent().unwrap_or(Path::new("")));
             let _ = File::create_new(source);
         }
         for path in errors_files(config) {
@@ -798,6 +805,12 @@ impl Data<'_> {
                 for (named, _) in named.into_iter().flatten() {
                     let stem = Path::new(named).file_stem().and_then(|s| s.to_str());
                     let path = output.render_runtime_path(stem.unwrap_or("source"), named)?;
+                    // One that leads above is refused below, as in a real run.
+                    let path = if path.starts_with('/') {
+                        inside(&path).into_owned()
+                    } else {
+                        path
+                    };
                     if paths.contains(&path) {
                         return Err(PipelineError::Config(ConfigError::Validation(format!(
                             "Output {:?} has the same path, {path}, for two source files.",
@@ -1694,8 +1707,9 @@ fn use_own_files<'a>(
         source.max_size = None;
         source.files = None;
         // The server refuses a file whose text cannot stand for bytes.
-        let bytes =
-            |(path, upload): (String, usize)| (path, uploads[upload].bytes().unwrap_or_default());
+        let bytes = |(path, upload): (String, usize)| {
+            (outside(&path), uploads[upload].bytes().unwrap_or_default())
+        };
         texts.insert(source.name.clone(), chosen.into_iter().map(bytes).collect());
         reads.push(read);
     }

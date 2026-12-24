@@ -313,6 +313,7 @@ impl SchemaCheck {
                 if let Err(problem) = include_schemas(&mut config, &given(draft)) {
                     return Ok(Err(super::schema_message(&problem)));
                 }
+                super::elsewhere::move_in(&mut config);
                 if needs_beside_files(text, &config).is_some() {
                     return Err(());
                 }
@@ -389,7 +390,7 @@ mod tests {
                 "pipeline: {{name: p}}\nnodes:\n  - type: source\n    name: a\n    config: {{name: a, type: csv, path: a.csv, schema: {name}{more}}}\n  - type: transform\n    name: t\n    input: a\n    config: {{cxl: emit x = {field}}}\n  - type: sink\n    name: out\n    input: t\n    config: {{name: out, type: csv, path: out.csv, schema: s/b.schema.yaml}}\n"
             )
         };
-        let remote = ", glob: ../elsewhere/*.csv";
+        let remote = ", path: ../elsewhere/a.csv";
         let sources = vec![
             file("./s/a.schema.yaml", "id", ""),
             file("s/a.schema.yaml", "other", ""),

@@ -1059,7 +1059,22 @@ test("a pipeline that cannot be tested says which step stops it, and why", async
   await workspace(async (at) => {
     await signIn(page, at);
     await expect(page.locator(".run")).toContainText("scans uses a path that a test cannot.");
-  }, parcels.replace("path: ./scans.csv", "path: /data/scans.csv"));
+  }, parcels.replace("path: ./scans.csv", "path: ../scans.csv"));
+});
+
+test("a pipeline that reads from a drive is checked and tested like any other", async ({ page }) => {
+  await workspace(async (at) => {
+    await signIn(page, at);
+    await row(page, "scans").locator(".stage-name").click();
+    await button(page, "Form").click();
+    await page.locator(".form input[type=file]").setInputFiles([{ name: "may_1.csv", mimeType: "text/csv", buffer: Buffer.from("parcel,at\nA,2026-05-01\n") }]);
+    await tested(page);
+    await expect(row(page, "out")).toContainText("1 would be written");
+    await expect(page.locator("body")).not.toContainText("klinx_tap");
+    await expect(page.locator("body")).not.toContainText("cannot be checked here");
+    await row(page, "out").locator(".stage-name").click();
+    await expect(page.locator(".form")).toContainText("only when started with --allow-absolute-paths");
+  }, parcels.replace("path: ./scans.csv", "glob: /mnt/share/in/may_*.csv").replace("path: ./out.csv", "path: /mnt/share/done/out.csv"));
 });
 
 test("a source that finds its files by a pattern is tested with several", async ({ page }) => {
@@ -1069,7 +1084,10 @@ test("a source that finds its files by a pattern is tested with several", async 
     await row(page, "scans").locator(".stage-name").click();
     await button(page, "Form").click();
     const form = page.locator(".form");
-    await expect(form.getByRole("textbox", { name: "Real runs read files like" })).toHaveValue("./in/may_*.csv");
+    const folder = form.getByRole("textbox", { name: "Real runs look in" });
+    const names = form.getByRole("textbox", { name: "For files like" });
+    await expect(folder).toHaveValue("./in");
+    await expect(names).toHaveValue("may_*.csv");
     const send = (names: string[]) =>
       form.locator("input[type=file]").setInputFiles(names.map((name, i) => ({ name, mimeType: "text/csv", buffer: Buffer.from(`parcel,at\nP${i},2026-05-01\n`) })));
     await send(["june_1.csv"]);
@@ -1080,9 +1098,22 @@ test("a source that finds its files by a pattern is tested with several", async 
     await expect(form.locator(".files li")).toHaveText(["in/may_1.csv", "in/may_2.csv"]);
     await expect(form).toContainText("it does not fit the settings of this source: june_1.csv.");
     await expect(page.locator(".run")).not.toContainText("is a guess");
-    const pattern = form.getByRole("textbox", { name: "Real runs read files like" });
-    await pattern.fill("./*/may_*.csv");
-    await pattern.press("Enter");
+    await names.fill("in/may_*.csv");
+    await names.press("Enter");
+    await expect(form).toContainText("Only the name of the files.");
+    await names.fill("june_*.csv");
+    await names.press("Enter");
+    await expect(page.locator(".run")).toContainText("1 from scans");
+    await names.fill("may_*.csv");
+    await names.press("Enter");
+    await folder.fill("/mnt/share/in/");
+    await folder.press("Enter");
+    await expect(folder).toHaveValue("/mnt/share/in");
+    await expect(form.locator(".files li")).toHaveText(["/mnt/share/in/may_1.csv", "/mnt/share/in/may_2.csv"]);
+    await expect(page.locator(".run")).not.toContainText("is a guess");
+    await folder.fill("./*");
+    await folder.press("Enter");
+    await expect(form.getByRole("textbox", { name: "Real runs read files like" })).toHaveValue("./*/may_*.csv");
     await expect(form.locator(".files li")).toHaveText(["x/may_1.csv", "x/may_2.csv"]);
     await expect(page.locator(".run")).toContainText("The folder of the files of scans is a guess.");
     await expect(form).toContainText("this one is a guess.");

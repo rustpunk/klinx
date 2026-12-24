@@ -930,7 +930,7 @@ fn a_test_that_needs_other_files_names_the_stage_that_does() {
         (at("a"), Needs::OtherData)
     );
     assert_eq!(
-        refused("path: ./a.csv", "path: /data/a.csv"),
+        refused("path: ./a.csv", "path: ../a.csv"),
         (at("a"), Needs::Path)
     );
     assert_eq!(
@@ -940,7 +940,7 @@ fn a_test_that_needs_other_files_names_the_stage_that_does() {
     assert_eq!(
         refused(
             "{ strategy: continue }",
-            "{ strategy: continue, dlq: { path: /e.csv } }"
+            "{ strategy: continue, dlq: { path: ../e.csv } }"
         ),
         (None, Needs::Path)
     );
@@ -1751,6 +1751,22 @@ fn a_source_reads_every_file_that_its_pattern_finds() {
             "paths: [./b/may_2.csv, ./a/may_1.csv]",
             ["./a/may_1.csv", "./b/may_2.csv"],
         ),
+        (
+            "glob: /mnt/share/in/may_*.csv",
+            ["/mnt/share/in/may_1.csv", "/mnt/share/in/may_2.csv"],
+        ),
+        (
+            "glob: /mnt/share/in/*.csv\n      exclude: [/mnt/share/in/june*]",
+            ["/mnt/share/in/may_1.csv", "/mnt/share/in/may_2.csv"],
+        ),
+        (
+            "glob: ../in/may_*.csv",
+            ["../in/may_1.csv", "../in/may_2.csv"],
+        ),
+        (
+            "paths: [/mnt/b/may_2.csv, /mnt/a/may_1.csv]",
+            ["/mnt/a/may_1.csv", "/mnt/b/may_2.csv"],
+        ),
     ] {
         assert_eq!(
             read_from(&found_by(settings), &files).unwrap(),
@@ -1799,6 +1815,38 @@ fn each_file_goes_to_a_folder_in_which_its_pattern_reads_it() {
             "{settings}"
         );
     }
+}
+
+#[test]
+fn paths_on_a_drive_never_reach_the_disk_of_the_server() {
+    let drive = std::env::temp_dir().join(format!("klinx-drive-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&drive).unwrap();
+    std::fs::write(drive.join("a.csv"), "id\n7\n8\n9\n").unwrap();
+    let at = |name: &str| format!("path: {}/{name}", drive.display());
+    let text = pipeline(&(source("a", &[("id", "string")]) + &sink("out", "a")))
+        .replace("path: ./a.csv", &at("a.csv"))
+        .replace("path: ./out.csv", &at("new/out.csv"))
+        .replace(
+            "{ strategy: continue }",
+            &format!("{{ strategy: continue, dlq: {{ {} }} }}", at("e.csv")),
+        );
+    let result = attempt(&text, &[("a", "id\n1\n")]).unwrap();
+    is(&result.summary(&[]).unwrap(), "out", &[("written", 1)]);
+    let left: Vec<_> = std::fs::read_dir(&drive).unwrap().collect();
+    let count = left.len();
+    std::fs::remove_dir_all(&drive).unwrap();
+    assert_eq!(count, 1);
+}
+
+#[test]
+fn a_test_says_when_an_output_would_replace_its_input_on_a_drive() {
+    let text = pipeline(&(source("a", &[("id", "string")]) + &sink("out", "a")))
+        .replace("path: ./a.csv", "path: /mnt/x/a.csv")
+        .replace("path: ./out.csv", "path: /mnt/x/a.csv, if_exists: error");
+    let result = attempt(&text, &[("a", "id\n1\n")]).unwrap();
+    let told = result.summary(&[]).unwrap().to_string();
+    assert!(told.contains("/mnt/x/a.csv"), "{told}");
+    assert!(!told.contains("klinx_tap"), "{told}");
 }
 
 #[test]

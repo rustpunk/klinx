@@ -92,7 +92,7 @@ function whyRefused(why: Refused["refused"]): [string, string?] {
         : needs === "other_data"
           ? `${who} reads from somewhere other than files. Test runs cannot do that yet, so records are not shown.`
           : needs === "path"
-            ? `${who} uses a path that a test cannot. Use one that starts at the pipeline's folder, stays inside it, and has no colon or backslash.`
+            ? `${who} uses a path that a test cannot. Write it from the pipeline's folder or from the top of the disk, without .., colons or backslashes.`
             : needs === "schema"
               ? `${who} describes its fields in a form that a test cannot use.`
               : needs === "rules"

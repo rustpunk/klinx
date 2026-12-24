@@ -99,7 +99,9 @@ pub enum Needs {
     /// Data from elsewhere, or files chosen by a pattern or a property where
     /// those cannot be given.
     OtherData,
-    /// A path that is empty, absolute or leaves the pipeline's folder.
+    /// A path that is empty, begins at the top of the disk or leaves the
+    /// pipeline's folder. A caller that can stand in for a disk moves the second
+    /// kind first.
     Path,
     /// Fields described in another file, or in a form no longer supported.
     Schema,
