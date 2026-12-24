@@ -96,7 +96,8 @@ The close gate is owned by the Definition Of Done in root `AGENTS.md`. While ite
 
 - `cargo check --locked -p klinx-core -p klinx-api --target wasm32-unknown-unknown`: the shared crates must stay portable. CI runs this.
 - `cargo test --locked -p klinx-server`: Linux only.
-- `cargo test --locked -p klinx-server --features debugger`: includes the optional record preview.
+- `cargo test --locked -p klinx-server --features debugger`: includes record inspection and test runs. CI runs this.
+- In `web`: `npm ci`, `npm run build`, then `npm test`. The tests start `target/debug/klinx-server`, so build it first with `--features debugger`. `KLINX_SERVER` names another binary and `KLINX_CHROMIUM` an installed Chromium.
 - `cargo test -p klinx browser_fixture_matches_native`: compares the compile response with the saved JSON. After reviewing an intended model change, regenerate it with `KLINX_UPDATE_BROWSER_FIXTURE=1`.
 
 ## Troubleshooting Notes

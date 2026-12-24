@@ -218,20 +218,19 @@ for (const scheme of ["light", "dark"] as const)
     });
 
 /** A checkout with two committed versions, served in local mode. */
-async function workspace(use: (at: { url: string; token: string; file: string }) => Promise<void>) {
+async function workspace(use: (at: { url: string; token: string; file: string }) => Promise<void>, text = readFileSync(join(examples, "order_fulfillment.yaml"), "utf8")) {
   const root = mkdtempSync(join(tmpdir(), "klinx-web-"));
   const checkout = join(root, "work");
   mkdirSync(checkout);
   const file = join(checkout, "orders.yaml");
   const git = (...args: string[]) =>
     execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "-C", checkout, ...args]);
-  const text = readFileSync(join(examples, "order_fulfillment.yaml"), "utf8");
   writeFileSync(file, text.replace("default: 500", "default: 900"));
   git("init", "-q");
   git("add", "orders.yaml");
   git("commit", "-qm", "First version");
   writeFileSync(file, text);
-  git("commit", "-qam", "Lower the threshold");
+  git("commit", "--allow-empty", "-qam", "Lower the threshold");
   cpSync("dist", join(root, "dist"), { recursive: true });
   const server = await serve(["--local-history", join(root, "dist"), "orders.yaml", checkout]);
   try {
@@ -250,7 +249,7 @@ async function signIn(page: Page, at: { url: string; token: string }) {
   await expect(page.getByRole("alert")).toHaveText("That token was not accepted.");
   await page.getByLabel(/^Token/).fill(at.token);
   await button(page, "Open").click();
-  await expect(row(page, "product_lookup")).toBeVisible();
+  await expect(page.locator(".steps > li").first()).toBeVisible();
 }
 
 test("a workspace saves the reviewed bytes and refuses to overwrite someone else's", async ({ page }) => {
@@ -295,3 +294,189 @@ test("a session that ends keeps the draft on screen", async ({ page, context }) 
     await expect(page.locator("header")).toContainText("Unsaved draft");
   });
 });
+
+test("an earlier version can be compared, tested and brought back", async ({ page }) => {
+  await workspace(async (at) => {
+    await signIn(page, at);
+    await button(page, "Form").click();
+    for (const stage of ["orders", "products"]) {
+      await row(page, stage).locator(".stage-name").click();
+      await row(page, stage).locator("input[type=file]").setInputFiles(join(examples, `data/${stage}.csv`));
+      await expect(row(page, stage)).toContainText(`${stage}.csv`);
+    }
+    await tested(page);
+    await button(page, "Changes").click();
+    const pick = page.getByLabel("Compare with");
+    await expect(pick.locator("option")).toHaveCount(3);
+    await expect(pick.locator("option").nth(1)).toContainText(String(new Date().getFullYear()));
+    await pick.selectOption({ index: 2 });
+    await expect(details(page)).toContainText("What changed since that version");
+    await expect(details(page).getByRole("region", { name: "Changed lines" })).toContainText("default: 900");
+    await expect(details(page)).toContainText("No stage gives a different result with this test data.");
+    await button(page, "Go back to this version").click();
+    await expect(page.locator("header")).toContainText("Unsaved draft");
+    await button(page, "Save to the file").click();
+    await expect(page.locator("header")).toContainText("Saved");
+    expect(readFileSync(at.file, "utf8")).toContain("default: 900");
+  });
+});
+
+test("a linked repository commits and pushes in separate steps", async ({ page }) => {
+  await workspace(async (at) => {
+    const first = "a".repeat(40);
+    const second = "b".repeat(40);
+    const sent: [string, Record<string, unknown>][] = [];
+    let state = { branch: "main", head: first, ahead: 0, diff: "-old\n+new\n", pending_diff: "", can_commit: false, can_publish: false };
+    // The server's own tests cover the provider. This stands in for it.
+    await page.route("**/api/v1/open", async (route) => {
+      const response = await route.fetch();
+      if (!response.ok()) return route.fulfill({ response });
+      await route.fulfill({ json: { ...(await response.json()), history: false, repository: "team/pipelines", git_ref: { branch: state.branch, head: state.head } } });
+    });
+    await page.route("**/api/v1/git/*", async (route) => {
+      const action = route.request().url().split("/").at(-1)!;
+      const body = route.request().postDataJSON();
+      if (action !== "status") {
+        expect(body).toMatchObject({ branch: state.branch, head: state.head });
+        expect(body.hash).toMatch(/^[0-9a-f]{64}$/);
+      }
+      sent.push([action, body]);
+      if (action === "branch") state = { ...state, branch: body.name, can_commit: true };
+      if (action === "commit") state = { ...state, head: second, ahead: 1, diff: "", pending_diff: "-old\n+new\n", can_commit: false, can_publish: true };
+      if (action === "push") state = { ...state, ahead: 0, pending_diff: "", can_publish: false };
+      await route.fulfill({
+        json: {
+          ...state,
+          repository: "team/pipelines",
+          hash: body.hash ?? "",
+          staged: false,
+          push_access: true,
+          github_compare_base: action === "push" ? "main" : null,
+          incoming: action === "fetch" ? { target: second, ahead: 0, behind: 0, state: "current" } : null,
+        },
+      });
+    });
+    await signIn(page, at);
+    await button(page, "Changes").click();
+    const git = page.getByRole("region", { name: "Git" });
+    await expect(git).toContainText("Changes are not committed straight to main.");
+    await expect(button(page, "Commit")).toHaveCount(0);
+    await git.getByLabel("New branch name").fill("fix/threshold");
+    await button(page, "Create branch").click();
+    await git.getByLabel("Commit message").fill("Lower the threshold");
+    await button(page, "Commit").click();
+    await expect(git).toContainText("Committed. It is not pushed yet.");
+    await button(page, "Push 1 commit").click();
+    await expect(git).toContainText("Pushed 1 commit to team/pipelines.");
+    await expect(git.getByRole("link")).toHaveAttribute("href", "https://github.com/team/pipelines/compare/main...fix/threshold");
+    await button(page, "Check for new commits").click();
+    await expect(git).toContainText("Nothing new on this branch.");
+    expect(sent.map(([a]) => a).filter((a) => a !== "status")).toEqual(["branch", "commit", "push", "fetch"]);
+    expect(sent.find(([a]) => a === "commit")![1].message).toBe("Lower the threshold");
+  });
+});
+
+test("a repository is opened after its account is approved", async ({ page }) => {
+  await workspace(async (at) => {
+    const link_id = "c".repeat(32);
+    let state = "unlinked";
+    let request: unknown;
+    await page.route("**/api/v1/open", async (route) => {
+      const response = await route.fetch();
+      await (response.ok() ? route.fulfill({ json: { ...(await response.json()), github: true } }) : route.fulfill({ response }));
+    });
+    await page.route("**/api/v1/github/*", (route) => {
+      const action = route.request().url().split("/").at(-1)!;
+      if (action === "start") state = "pending";
+      if (action === "checkout") request = route.request().postDataJSON();
+      const json =
+        action === "start"
+          ? { url: "https://github.com/login/oauth/authorize?x=1", link_id }
+          : action === "repos"
+            ? { repositories: [{ id: "7", name: "team/pipelines", private: true, push: true }], more: false, link_id }
+            : action === "checkout"
+              ? {}
+              : state === "unlinked"
+                ? { state }
+                : { state, link_id, login: "someone" };
+      return route.fulfill({ json });
+    });
+    await signIn(page, at);
+    await button(page, "Open from a repository").click();
+    await button(page, "Connect GitHub").click();
+    await expect(page.getByRole("link", { name: "Approve on GitHub" })).toHaveAttribute("href", /^https:\/\/github\.com\/login/);
+    state = "linked";
+    await expect(page.getByRole("dialog")).toContainText("Connected as someone");
+    await page.getByRole("combobox", { name: /^Repository/ }).selectOption({ label: "team/pipelines" });
+    await page.getByLabel("Pipeline file").fill("daily.yaml");
+    await page.getByRole("dialog").getByRole("button", { name: "Open", exact: true }).click();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    expect(request).toMatchObject({ link_id, repository: { name: "team/pipelines", id: "7" }, path: "daily.yaml", workspace_folder: null });
+  });
+});
+
+// Nothing here has an order, a product or any field that names one record.
+const readings = `pipeline:
+  name: readings
+nodes:
+  - type: source
+    name: sensors
+    config:
+      name: sensors
+      type: csv
+      path: ./sensors.csv
+      options:
+        has_header: true
+      schema:
+        - { name: room, type: string }
+        - { name: celsius, type: float }
+  - type: transform
+    name: too_warm
+    input: sensors
+    config:
+      cxl: |
+        filter celsius > 25.0
+  - type: aggregate
+    name: by_room
+    input: too_warm
+    config:
+      group_by: [room]
+      cxl: |
+        emit hottest = max(celsius)
+  - type: sink
+    name: alerts
+    input: by_room
+    config:
+      name: alerts
+      type: csv
+      path: ./alerts.csv
+`;
+test("a pipeline about something else reads in its own words", async ({ page }) => {
+  await workspace(async (at) => {
+    await signIn(page, at);
+    await button(page, "Choose a file").first().click();
+    const rows = ["room,celsius", "attic,31.5", "attic,31.5", "cellar,12.0", "attic,28.0", "hall,26.0"];
+    await row(page, "sensors").locator("input[type=file]").setInputFiles({ name: "sensors.csv", mimeType: "text/csv", buffer: Buffer.from(rows.join("\n")) });
+    await tested(page);
+    await expect(row(page, "too_warm")).toContainText("4 passed");
+    await expect(row(page, "too_warm")).toContainText("1 left out by the filter");
+    await expect(row(page, "by_room")).toContainText("2 groups");
+    await row(page, "by_room").locator(".stage-name").click();
+    await button(page, "Follow group 1").click();
+    await expect(details(page)).toContainText("Made from 3 records.");
+    await expect(row(page, "sensors")).toContainText("3 of 5 read");
+    for (const part of [".run", "main", "aside"]) await expect(page.locator(part)).not.toContainText(/order|product/i);
+  }, readings);
+});
+
+for (const [pipeline, stage, says] of [
+  ["long_field_support.yaml", "enriched", /matched/],
+  ["multi_source_session.yaml", "user_sessions", /groups/],
+  ["tumbling_clicks.yaml", "hourly_clicks", /groups/],
+  ["layout_benchmark_order_lifecycle.yaml", "routed_orders", /5 passed/],
+] as const)
+  test(`every record is accounted for in ${pipeline}`, async ({ page, demo }) => {
+    const problems = await open(page, demo, pipeline);
+    await expect(row(page, stage)).toContainText(says);
+    expect(problems).toEqual([]);
+  });

@@ -4,6 +4,14 @@
 
 This file is lightweight architecture/change memory for future agents. It should record durable facts, major changes, and resolved uncertainty. Do not invent past decisions.
 
+## 2026-12-23: Browser Client and Test Runs
+
+- **`web/` is a new client, not a port of the desktop.** The pipeline is a list of stages with a rail for branches and joins. Each stage shows how many records it read, passed, matched, left out or stopped. The same list opens into forms or gives way to the YAML.
+- **A test run executes the real engine once.** `compile/trial.rs` attaches a private JSON output to every stage of the parsed draft and rebuilds each record's path from them. Look-ups get shadow matches, so unmatched records can be named. `service/trial/capture.rs` stores values once per column and answers filters by walking those paths.
+- **The browser edits YAML text by position.** `yaml.ts` replaces only the characters of the changed value. An edit that would need guessing is refused and sent to the YAML view. LF and CRLF files keep their endings.
+- **Runs are compared as sets.** The engine does not promise the order of groups, so a difference means different values and not a different order.
+- **`git/version` returns the text of a listed version.** `git/compare` returns only compiled graphs.
+
 ## 2026-12-23: Shared Libraries and Workspace Server
 
 - **Graph, lineage, layout and YAML patching moved from `klinx` to `klinx-core`.** The desktop keeps executor-backed recovery and reads views through `pipeline_view/mod.rs`. `klinx-api` holds the workspace contract both clients use.

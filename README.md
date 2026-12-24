@@ -1,6 +1,10 @@
 # Klinx
 
-Klinx is the standalone desktop IDE for authoring [Clinker](https://github.com/rustpunk/clinker)
+Klinx shows what a [Clinker](https://github.com/rustpunk/clinker) pipeline does
+to its records and lets you change it through forms or YAML. The browser client
+is in [`web/`](web/README.md) and is served by `klinx-server`.
+
+This repository also holds the older desktop IDE for authoring [Clinker](https://github.com/rustpunk/clinker)
 YAML pipeline configurations. It is a [Dioxus](https://dioxuslabs.com) 0.7
 application that runs as a native desktop app (`wry` webview) on Linux, macOS,
 and Windows.
@@ -19,6 +23,7 @@ klinx/
     klinx-api/    workspace and compile messages
     klinx-git/    git VCS abstraction (CLI-based, future gix upgrade path)
     klinx-server/ Linux workspace server (see docs/server.md)
+  web/            browser client (React and TypeScript)
 ```
 
 ## Engine crates come from Clinker via a git pin
@@ -52,7 +57,7 @@ checkout. Bumping the engine surface means bumping the `rev` in the workspace
 dx serve --package klinx --platform desktop
 ```
 
-There is no automated UI integration test target: klinx is desktop-only and
+The browser client has end-to-end tests in `web/tests`. The desktop app has none:
 the `wry` desktop webview cannot be driven by Playwright or similar headless
 browser tools. Correctness validation relies on the cargo test suite and manual
 exploratory testing against the desktop build.

@@ -3,6 +3,8 @@ import { Failed, post } from "./api";
 import type { Id } from "./api";
 import { explain, host as connect } from "./host";
 import type { Opened } from "./host";
+import { Git } from "./Git";
+import { Repositories } from "./Repositories";
 import { Workbench } from "./Workbench";
 
 const auth = document.documentElement.dataset.auth ?? "local";
@@ -134,6 +136,7 @@ function Workspace() {
   const [visit, setVisit] = useState(0);
   const [busy, setBusy] = useState(false);
   const [dirty, setDirty] = useState(false);
+  const [linking, setLinking] = useState(false);
   const host = useMemo(() => connect(false), []);
   const open = useCallback(async () => {
     setProblem("");
@@ -166,6 +169,8 @@ function Workspace() {
     );
   if (!opened) return <Shell title="Opening…" />;
   const id: Id = opened.document.id;
+  const ref = opened.git_ref;
+  const providers = [...(opened.github ? (["github"] as const) : []), ...(opened.tangled_clone ? (["tangled"] as const) : [])];
   return (
     <Workbench
       key={visit}
@@ -184,7 +189,48 @@ function Workspace() {
           }
         />
       }
+      git={
+        ref && opened.role === "editor"
+          ? (unsaved) => (
+              <Git
+                document={id}
+                hash={opened.document.hash}
+                gitRef={ref}
+                dirty={unsaved}
+                onRef={(git_ref) => setOpened({ ...opened, git_ref })}
+                onReload={() => void open()}
+              />
+            )
+          : undefined
+      }
       account={
+        <>
+        {opened.repository ? (
+          <button
+            onClick={() => {
+              if (!dirty || confirm(`Leave ${opened.repository}? Your unsaved draft will be lost.`))
+                void post(`${opened.provider === "tangled" ? "tangled" : "github"}/home`, { document: id })
+                  .then(open)
+                  .catch((e) => setProblem(explain(e)));
+            }}
+          >
+            Leave {opened.repository}
+          </button>
+        ) : (
+          providers.length > 0 && <button onClick={() => setLinking(true)}>Open from a repository</button>
+        )}
+        {linking && (
+          <Repositories
+            document={id}
+            providers={providers}
+            dirty={dirty}
+            onClose={() => setLinking(false)}
+            onOpened={() => {
+              setLinking(false);
+              void open();
+            }}
+          />
+        )}
         <button
           onClick={() => {
             if (!dirty || confirm("Sign out? Your unsaved draft will be lost.")) void post("logout").then(() => setSignIn(true));
@@ -192,6 +238,7 @@ function Workspace() {
         >
           Sign out
         </button>
+        </>
       }
       save={{
         label: busy ? "Saving…" : "Save to the file",

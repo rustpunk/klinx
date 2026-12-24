@@ -66,7 +66,8 @@ export function does(stage: Stage): string {
       return `Joins ${list(stage.inputs.map((i) => i.stage))} into one list`;
     case "aggregate": {
       const by = strings(stage.config, "group_by");
-      return by.length ? `Groups by ${list(by)}` : "Totals every record";
+      const groups = at(stage.config, "time_window") ? [...by, "time"] : by;
+      return groups.length ? `Groups by ${list(groups)}` : "Totals every record";
     }
     case "combine": {
       const others = stage.inputs.filter((i) => i !== driver(stage));
@@ -86,7 +87,7 @@ export function does(stage: Stage): string {
   const filter = cxl.find((s) => s.word === "filter");
   if (filter) {
     const rule = condition(filter.body);
-    return rule ? `Keeps where ${sayCondition(rule)}` : "Keeps some of the records";
+    return rule ? `Keeps records where ${sayCondition(rule)}` : "Keeps some of the records";
   }
   if (cxl.some((s) => s.word === "distinct")) return "Leaves out repeats";
   const made = cxl.filter((s) => s.word === "emit" && s.name && s.name !== s.body);

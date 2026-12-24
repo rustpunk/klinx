@@ -83,7 +83,9 @@ export function Records(props: Shared & { wide: boolean; onFix: () => void }) {
           <p className="hint">
             {counted.traced || counted.kind === "source"
               ? `Choose a number to follow that ${unit(counted.kind, 1)} through every stage.`
-              : "Counts are complete, but single records cannot be followed past this stage."}
+              : counted.kind === "aggregate"
+                ? "The records behind each group cannot be shown for this step."
+                : "Records cannot be followed back past this step."}
           </p>
         )}
       </div>
@@ -285,9 +287,8 @@ function One({ host, opened, trial, stage, counted, gone, row, onFix }: Shared &
           {word[0].toUpperCase() + word.slice(1)} {count(row.id + 1)} at {stage.name}
         </h2>
         <p className={o && isProblem(o) ? "problem-text" : "hint"}>
-          {o && says(o, counted.kind).replace(/^./, (c) => c.toUpperCase())}
-          {row.value?.[1] ? `. The value was “${row.value[1]}”` : ""}.
-          {value.members !== undefined && ` Made from ${count(value.members)} ${value.members === 1 ? "record" : "records"}.`}
+          {o && o.kind !== "groups" && `${says(o, counted.kind).replace(/^./, (c) => c.toUpperCase())}${row.value?.[1] ? `. The value was “${row.value[1]}”` : ""}. `}
+          {value.members !== undefined && `Made from ${count(value.members)} ${value.members === 1 ? "record" : "records"}.`}
         </p>
       </div>
       {effect && (
@@ -428,6 +429,9 @@ export function Changes({
   after,
   effects,
   running,
+  since,
+  pick,
+  git,
   onSelect,
   children,
 }: {
@@ -435,23 +439,32 @@ export function Changes({
   after: string;
   effects?: Effect[];
   running: boolean;
+  /** Which earlier version is compared, instead of the saved one. */
+  since?: string;
+  pick?: React.ReactNode;
+  git?: React.ReactNode;
   onSelect: (stage: string) => void;
   children?: React.ReactNode;
 }) {
   const lines = useMemo(() => diff(before, after), [before, after]);
   if (before === after)
     return (
-      <div className="stack tight">
-        <h2>No unsaved changes</h2>
-        <p className="hint">Change a step in Form or YAML. What it does to the records appears here before you save.</p>
-      </div>
+      <>
+        <div className="stack tight">
+          <h2>{since ? "Nothing changed since that version" : "No unsaved changes"}</h2>
+          {!since && <p className="hint">Change a step in Form or YAML. What it does to the records appears here before you save.</p>}
+        </div>
+        {pick}
+        {git}
+      </>
     );
   return (
     <>
       <div className="stack tight">
-        <h2>What your changes do</h2>
-        <p className="hint">{effects ? "Compared with the saved version, on the same test data." : running ? "Testing your draft…" : "The effect on records is known once the draft can be tested."}</p>
+        <h2>{since ? "What changed since that version" : "What your changes do"}</h2>
+        <p className="hint">{effects ? `Compared with ${since ?? "the saved version"}, on the same test data.` : running ? "Testing both versions…" : "The effect on records is known once the draft can be tested."}</p>
       </div>
+      {pick}
       {effects && !effects.length && <p>No stage gives a different result with this test data.</p>}
       {!!effects?.length && (
         <ul className="effects">
@@ -495,6 +508,7 @@ export function Changes({
         <p className="hint">Every other line stays as it is.</p>
       </div>
       {children}
+      {git}
     </>
   );
 }

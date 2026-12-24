@@ -1,12 +1,12 @@
 # Workspace server
 
-`klinx-server` lets a browser client open, compile, save and version Clinker pipelines without a desktop install. It runs on Linux only: file access relies on `openat2` directory handles. This repository does not include a browser interface for it yet, so you supply one.
+`klinx-server` lets a browser client open, compile, save and version Clinker pipelines without a desktop install. It runs on Linux only: file access relies on `openat2` directory handles. The browser client is in [`web/`](../web/README.md).
 
 On x86 the server needs a processor with AVX2 and ADX (roughly 2015 or later). On ARM it needs the AES, PMULL and SHA2 extensions. It checks at startup and refuses to run without them.
 
 ## Modes
 
-Build with `cargo build --locked -p klinx-server`. `STATIC` is a built browser client, read once at startup:
+Build with `cargo build --locked -p klinx-server`. `STATIC` is a built browser client, such as `web/dist`, read once at startup:
 
 - `index.html`, whose `<html>` tag has at least one attribute, such as `lang="en"`. The server adds `data-workspace` and, except in local mode, `data-auth` to that tag so the page knows how to sign in.
 - An `assets/` directory. Only `.js`, `.css`, `.wasm` and `.woff2` files directly inside it are served.
@@ -56,6 +56,23 @@ Unknown keys are rejected. Access depends on the issuer and exact subject. Names
 - Each compile runs in a separate process with resource limits, an empty working directory and a cleared environment. It keeps the server's user identity, so this is not a multi-tenant sandbox.
 - Provider tokens are encrypted in memory with a key that lasts for one process. They are never written to disk.
 
-## Optional record preview
+## Optional record inspection
 
-`--features debugger` compiles in stage-by-stage record inspection. Default builds do not contain it.
+`--features debugger` compiles in stage-by-stage record inspection. Default builds do not contain it, and the browser client then shows a pipeline without its records.
+
+### Test runs
+
+A test run evaluates one draft on given data and keeps what every stage did, so the client can show counts, records and changes. It writes nothing to the pipeline's outputs.
+
+| Route | Purpose |
+|---|---|
+| `trial/start` | Run a draft. Sources take the text sent with the request, an assigned data file, or in the demo the bundled file. |
+| `trial/ask` | Ask about one run: stage totals, a page of records, a breakdown by field, one record with its input, or the difference from another run. |
+
+The demo has the same routes under `demo/`. Conditions sent with a question narrow every stage to the records that meet them, before and after that stage.
+
+- The engine runs once, in the same limited process as a compile. The server adds a private output to each stage and reads those, so counts come from the engine and not from a second evaluation.
+- Runs stay in memory for 30 minutes. A session keeps the last four for a document. All runs together may use 1 GiB, and the oldest go first.
+- Test files together must be under 32 MB.
+- A pipeline that uses compositions or other files is refused with a reason.
+- Grouping by time and grouping under a retraction key keep complete totals, but the records behind each group are not known.

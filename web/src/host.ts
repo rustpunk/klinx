@@ -9,11 +9,16 @@ export type Opened = {
   role: string;
   git_ref?: Ref | null;
   history?: boolean;
+  github?: boolean;
+  tangled_clone?: boolean;
+  provider?: string;
   browse?: boolean;
   repository?: string | null;
   /** Assigned test data: its id, file name and source stage. */
   debug_inputs?: [string, string, string][];
 };
+
+export type Version = { oid: string; committed_at: number; subject?: string | null };
 
 export type Data = { text: string } | { assigned: string };
 
@@ -26,6 +31,8 @@ export type Host = {
     inputs: { [stage: string]: Data },
     signal: AbortSignal,
   ) => Promise<Trial | Refused>;
+  versions: (id: Id) => Promise<Version[]>;
+  version: (id: Id, revision: string) => Promise<string>;
   ask: <T>(id: Id, trial: string, ask: unknown, only: Clause[], signal?: AbortSignal) => Promise<T>;
 };
 
@@ -52,6 +59,8 @@ export function host(demo: boolean): Host {
       ),
     start: (document, text, inputs, signal) =>
       post(`${at}trial/start`, { document, text, inputs }, signal),
+    versions: (document) => post<{ details: Version[] }>("git/history", { document }).then((r) => r.details),
+    version: (document, revision) => post<{ text: string }>("git/version", { document, revision }).then((r) => r.text),
     ask: (document, trial, ask, only, signal) =>
       post(`${at}trial/ask`, { document, trial, ask, only }, signal),
   };

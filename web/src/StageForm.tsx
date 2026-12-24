@@ -413,9 +413,12 @@ function Split(props: FormProps & { settings: Setting[] }) {
         conditions.pairs.map((p) =>
           p.value?.kind === "scalar" ? (
             <div className="stack" key={p.key}>
-              <h3>
-                Send to <span className="code">{p.key}</span> where <span className="hint">{n(p.key)}</span>
-              </h3>
+              <div className="row">
+                <h3 className="grow">
+                  Send to <span className="code">{p.key}</span> where
+                </h3>
+                <span className="hint">{n(p.key)}</span>
+              </div>
               <Conditions source={p.value.value} fields={fields} settings={props.settings} onChange={(v) => onEdit(setScalar(text, p.value as Scalar, v))} />
             </div>
           ) : null,

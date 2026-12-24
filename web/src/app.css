@@ -70,11 +70,11 @@ header {
 }
 header h1 { min-width: 0; max-width: 100%; }
 header select { max-width: min(340px, 100%); font-weight: 600; }
-header button:not(.primary), header button:disabled { background: transparent; color: var(--on-header); border-color: var(--header-line); }
-header button:hover:not(:disabled):not(.primary) { background: color-mix(in oklch, var(--on-header) 14%, transparent); }
-header .primary { background: var(--on-header); color: var(--header); border-color: var(--on-header); }
-header .primary:hover:not(:disabled) { background: color-mix(in oklch, var(--on-header) 88%, var(--header)); }
-header :focus-visible { outline-color: var(--on-header); }
+header > button:not(.primary) { background: transparent; color: var(--on-header); border-color: var(--header-line); }
+header > button:hover:not(.primary) { background: color-mix(in oklch, var(--on-header) 14%, transparent); }
+header > .primary { background: var(--on-header); color: var(--header); border-color: var(--on-header); }
+header > .primary:hover:not(:disabled) { background: color-mix(in oklch, var(--on-header) 88%, var(--header)); }
+header > :focus-visible, header h1 :focus-visible { outline-color: var(--on-header); }
 .status { font-weight: 500; }
 .status.draft { background: var(--draft-tint); color: var(--on-draft-tint); padding: 2px 8px; border-radius: 4px; }
 .run, .find, .narrow { padding: 8px 20px; border-bottom: 1px solid var(--line-1); }
@@ -190,6 +190,7 @@ td.quiet { font-style: italic; }
 tr.bad td { background: var(--problem-row); }
 tr.ended td { color: var(--text-3); }
 table.record td, table.record th, table.fields td, table.fields th { white-space: normal; overflow-wrap: anywhere; max-width: 340px; }
+table.fields :is(th, td, button) { overflow-wrap: break-word; }
 table.record tbody th, table.fields tbody th { font-weight: 400; }
 table.record tr.changed :is(th, td:last-child) { font-weight: 600; }
 .link.block { display: block; }
@@ -204,6 +205,16 @@ table.record tr.changed :is(th, td:last-child) { font-weight: 600; }
 .diff .gone { color: var(--text-2); }
 .diff .gone > :last-child { text-decoration: line-through; }
 .diff .gap { justify-content: flex-start; color: var(--text-3); }
+
+.patch { margin: 4px 0 0; padding: 8px 10px; max-height: 320px; overflow: auto; font: 12.5px/19px var(--mono); border: 1px solid var(--line-2); border-radius: 4px; }
+.git { padding-top: 16px; border-top: 1px solid var(--line-1); }
+.git > p:empty { display: none; }
+input.message { flex: 1 1 240px; max-width: 420px; }
+a { color: inherit; text-underline-offset: 3px; }
+a.button { display: inline-flex; align-items: center; text-decoration: none; }
+dialog { width: min(560px, calc(100vw - 28px)); max-height: calc(100dvh - 28px); padding: 20px; border: 1px solid var(--control-line); border-radius: 8px; background: var(--surface); color: var(--text); }
+dialog[open] { display: flex; flex-direction: column; gap: 16px; }
+dialog::backdrop { background: oklch(0 0 0 / 0.45); }
 
 .yaml { flex: 1; min-height: 0; overflow: hidden; background: var(--surface); }
 .yaml .cm-editor { height: 100%; color: var(--text); }

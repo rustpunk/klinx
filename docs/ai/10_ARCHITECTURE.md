@@ -8,7 +8,8 @@
 
 - **Desktop app crate (`crates/klinx`)**: Dioxus shell, app state, tabs, workspace/session persistence, pipeline parsing, canvas model, UI components, search, templates, debug/run data models.
 - **Shared libraries (`crates/klinx-core`, `crates/klinx-api`)**: `klinx-core` owns graph derivation, field lineage, layout, strict parsing, diagnostics and YAML patching, with no UI or filesystem dependency. `klinx-api` defines the compile messages and the `WorkspaceBackend` contract. The desktop implements it in `local_backend.rs`.
-- **Workspace server (`crates/klinx-server`)**: Linux Axum host that binds a session to a checkout before storage access, compiles in a separate limited process and owns sign-in, repository links and Git actions. See [../server.md](../server.md).
+- **Workspace server (`crates/klinx-server`)**: Linux Axum host that binds a session to a checkout before storage access, compiles in a separate limited process and owns sign-in, repository links and Git actions. With the `debugger` feature it also runs drafts on test data and answers questions about each stage. See [../server.md](../server.md).
+- **Browser client (`web`)**: React and TypeScript. Shows what each stage did to its records and edits the pipeline through steps, forms or YAML. See [../../web/README.md](../../web/README.md).
 - **Git abstraction crate (`crates/klinx-git`)**: CLI-backed `GitOps` trait implementation plus provider helpers for remote parsing and GitHub PR creation.
 - **Examples (`examples/pipelines`)**: ready-to-open Clinker workspace with pipelines, compositions, channel overlays, CSV data, and retraction demo.
 - **Tooling and CI**: cargo fmt, two clippy passes, cargo test, and cargo deny on Linux for every PR/push; macOS/Windows coverage and the Dioxus desktop bundle build run only on manual CI runs while the browser UI is built.
@@ -31,7 +32,7 @@
 - **UI/model boundary**: `pipeline_view` creates UI-safe view models; components should not reimplement graph derivation.
 - **Layout boundary**: `layout_model` represents ordered node, field-row, and branch ports with ranked layers and connector paths. The visible canvas requests `CanvasLayoutEngine::PortAwareSugiyama`; missing stage, branch, or field anchors fall back to the current barycenter view with `CanvasLayoutFallback` metadata. Prior research in `docs/research/2026-06-13-field-lineage-ui.md` and `docs/research/2026-06-14-route-node-visualization.md` points toward this Rust Sugiyama-style layered pass with port-aware crossing minimization and orthogonal routing.
 - **Git boundary**: `klinx-git` owns repository operations; UI should avoid ad hoc shelling out.
-- **Browser boundary**: `klinx-core` and `klinx-api` compile for `wasm32-unknown-unknown` and `klinx-server` hosts workspaces, but this repository has no browser interface yet. The planned browser architecture (Rust core and Axum server, React UI, workspaces as git repositories on a git host; the desktop app is retired at parity) is recorded in [decisions/0001-browser-ui-architecture.md](decisions/0001-browser-ui-architecture.md).
+- **Browser boundary**: `klinx-core` and `klinx-api` compile for `wasm32-unknown-unknown` and `klinx-server` hosts workspaces for the client in `web`. The client finds stages and their settings in the YAML text so that it can list and edit them, and takes every count, record, field type and error from the server. It never decides what a pipeline means. The architecture (Rust core and Axum server, React UI, workspaces as git repositories on a git host; the desktop app is retired at parity) is recorded in [decisions/0001-browser-ui-architecture.md](decisions/0001-browser-ui-architecture.md).
 
 ## Public API Surfaces Or Entry Points
 

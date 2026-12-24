@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { Clause, Refused } from "./api";
 import { Changes, FieldsLens, Records } from "./Details";
+import { Versions } from "./Versions";
+import type { Earlier } from "./Versions";
 import type { Filter } from "./Details";
 import type { Edit } from "./edits";
 import { StageForm } from "./StageForm";
@@ -82,6 +84,7 @@ export function Workbench({
   file,
   account,
   save,
+  git,
   onDirty,
 }: {
   host: Host;
@@ -90,6 +93,8 @@ export function Workbench({
   file: ReactNode;
   account?: ReactNode;
   save: SaveState;
+  /** Commit and push, when the pipeline is in a linked repository. */
+  git?: (dirty: boolean) => ReactNode;
   onDirty: (dirty: boolean) => void;
 }) {
   const saved = opened.document.text;
@@ -107,7 +112,8 @@ export function Workbench({
   const base = useMemo(() => read(saved), [saved]);
 
   const [mine, setMine] = useState<Inputs>({});
-  const runs = useRuns(host, opened, text, mine);
+  const [earlier, setEarlier] = useState<Earlier>();
+  const runs = useRuns(host, opened, text, mine, earlier?.text);
   const compiled = useCompiled(host, opened, text);
   const { run, shown, stale } = runs;
 
@@ -523,17 +529,37 @@ export function Workbench({
           </div>
           <div className="details">
             {lens === "changes" ? (
-              <Changes before={saved} after={text} effects={runs.effects} running={run.state === "running"} onSelect={(s) => { select(s); setLens("records"); }}>
+              <Changes
+                before={earlier?.text ?? saved}
+                after={text}
+                since={earlier?.label}
+                effects={runs.effects}
+                running={!runs.untested}
+                onSelect={(s) => {
+                  select(s);
+                  setLens("records");
+                }}
+                pick={opened.history && <Versions host={host} opened={opened} value={earlier} onChange={setEarlier} />}
+                git={git?.(dirty)}
+              >
                 <div className="stack tight">
                   <div className="row">
-                    {editable && (
+                    {earlier && editable && text !== earlier.text && (
+                      <button
+                        onClick={() => {
+                          draft.put(earlier.text);
+                          setEarlier(undefined);
+                        }}
+                      >
+                        Go back to this version
+                      </button>
+                    )}
+                    {editable && dirty && (
                       <button className="primary" disabled={save.busy} onClick={() => save.act(text)}>
                         {save.label}
                       </button>
                     )}
-                    <button onClick={undo} disabled={!draft.past.length}>
-                      Undo last change
-                    </button>
+                    {draft.past.length > 0 && <button onClick={undo}>Undo last change</button>}
                   </div>
                   {save.note}
                 </div>

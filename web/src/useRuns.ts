@@ -46,7 +46,7 @@ function useRun(host: Host, opened: Opened, text: string, inputs: Inputs, wanted
   return { run, last };
 }
 
-export function useRuns(host: Host, opened: Opened, draft: string, inputs: Inputs) {
+export function useRuns(host: Host, opened: Opened, draft: string, inputs: Inputs, earlier?: string) {
   const saved = opened.document.text;
   const [again, setAgain] = useState(0);
   const [asked, setAsked] = useState<string>();
@@ -55,6 +55,8 @@ export function useRuns(host: Host, opened: Opened, draft: string, inputs: Input
   const dirty = draft !== saved;
   const waiting = dirty && slow && asked !== draft;
   const mine = useRun(host, opened, draft, inputs, dirty && !waiting, again);
+  // An earlier version is tested too, on the same data, to compare results.
+  const old = useRun(host, opened, earlier ?? saved, inputs, earlier !== undefined, again);
   const { run, last } = dirty ? mine : base;
   // The previous result stays on screen until the next one replaces it.
   const shown = last ?? base.last;
@@ -64,8 +66,9 @@ export function useRuns(host: Host, opened: Opened, draft: string, inputs: Input
   };
 
   const [effects, setEffects] = useState<{ key: string; list: Effect[] }>();
-  const before = base.last?.result.trial;
-  const after = dirty && last?.text === draft ? last.result.trial : undefined;
+  const first = earlier === undefined ? base : old;
+  const before = first.last?.text === (earlier ?? saved) ? first.last.result.trial : undefined;
+  const after = (dirty || earlier !== undefined) && last?.text === draft ? last.result.trial : undefined;
   const key = before && after && `${before} ${after}`;
   useEffect(() => {
     if (!key || !before || !after) return;
@@ -85,6 +88,8 @@ export function useRuns(host: Host, opened: Opened, draft: string, inputs: Input
     start,
     stale: shown?.text !== draft,
     effects: key && effects?.key === key ? effects.list : undefined,
+    /** The compared version could not be tested, so effects will not come. */
+    untested: first.run.state === "refused" || first.run.state === "failed" || run.state === "refused" || run.state === "failed",
   };
 }
 

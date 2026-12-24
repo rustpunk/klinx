@@ -10,6 +10,7 @@
 | `crates/klinx-core` | Portable pipeline views, field lineage, layout, diagnostics and YAML patching | `src/pipeline_view.rs`, `src/sync.rs`, `src/yaml_patch.rs` | `clinker-plan`, `cxl`, `petgraph` | in-file tests, `tests/` | High |
 | `crates/klinx-api` | Compile messages and workspace contracts | `src/lib.rs`, `src/compile.rs`, `src/v1.rs` | `serde` | `tests/` | High |
 | `crates/klinx-server` | Linux workspace server | `src/linux.rs`, `src/compile.rs`, `src/service.rs`, `src/storage.rs`, `src/crypto.rs` | `axum`, `reqwest`, `graviola`, `rustix`, Clinker crates | in-file and `src/service/tests.rs` | High |
+| `web` | Browser client | `src/Workbench.tsx`, `src/pipeline.ts`, `src/yaml.ts`, `src/edits.ts`, `src/useRuns.ts` | React, CodeMirror, Vite | `tests/` (Playwright against the real server) | High |
 | `examples/pipelines` | Sample Clinker workspace | `kiln.toml`, `*.yaml`, `compositions`, `channels`, `data`, `retract-demo` | parsed by app/engine | parse-checked from `template.rs` tests | High |
 | `.github/workflows/ci.yml` | CI gate | Linux `check` job (fmt, both clippy passes, test) and `deny` on every PR/push; manual `desktop` job (Linux/macOS/Windows clippy, test, Dioxus CLI install, desktop bundle) | Linux WebKitGTK/GTK/xdo packages | desktop coverage only on manual runs while the browser UI is built | High |
 | `docs/perf.md` | Manual performance measurement guide | large fixture, `perf-trace` workflow | `perf-trace` feature | fixture path in `crates/klinx/tests/fixtures` | High |
