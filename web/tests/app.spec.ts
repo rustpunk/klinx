@@ -4,6 +4,7 @@ import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writ
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
+import { read } from "../src/pipeline";
 import type Axe from "axe-core";
 import { expect, serve, test } from "./server";
 
@@ -229,14 +230,14 @@ for (const scheme of ["light", "dark"] as const)
     });
 
 /** A checkout with two committed versions, served in local mode. */
-async function workspace(use: (at: { url: string; token: string; file: string }) => Promise<void>, text = readFileSync(join(examples, "order_fulfillment.yaml"), "utf8")) {
+async function workspace(use: (at: { url: string; token: string; file: string }) => Promise<void>, text = readFileSync(join(examples, "order_fulfillment.yaml"), "utf8"), first = text.replace("default: 500", "default: 900")) {
   const root = mkdtempSync(join(tmpdir(), "klinx-web-"));
   const checkout = join(root, "work");
   mkdirSync(checkout);
   const file = join(checkout, "orders.yaml");
   const git = (...args: string[]) =>
     execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "-C", checkout, ...args]);
-  writeFileSync(file, text.replace("default: 500", "default: 900"));
+  writeFileSync(file, first);
   git("init", "-q");
   git("add", "orders.yaml");
   git("commit", "-qm", "First version");
@@ -323,12 +324,72 @@ test("an earlier version can be compared, tested and brought back", async ({ pag
     await pick.selectOption({ index: 2 });
     await expect(details(page)).toContainText("What changed since that version");
     await expect(details(page).getByRole("region", { name: "Changed lines" })).toContainText("default: 900");
-    await expect(details(page)).toContainText("No stage gives a different result with this test data.");
+    await expect(details(page)).toContainText("Every stage passes on the same records with this test data.");
     await button(page, "Go back to this version").click();
     await expect(page.locator("header")).toContainText("Unsaved draft");
     await button(page, "Save to the file").click();
     await expect(page.locator("header")).toContainText("Saved");
     expect(readFileSync(at.file, "utf8")).toContain("default: 900");
+  });
+});
+
+test("going back to a version with other line endings keeps the file whole", async ({ page }) => {
+  const unix = "pipeline:\n  name: small\nnodes:\n  - type: source\n    name: rows\n    config: { name: rows, type: csv, path: ./in.csv, schema: [{ name: a, type: string }] }\n  - type: sink\n    name: out\n    input: rows\n    config: { name: out, type: csv, path: ./out.csv }\n";
+  const windows = unix.replaceAll("\n", "\r\n");
+  for (const [now, before] of [[unix, windows], [windows, unix]])
+    await workspace(async (at) => {
+      await signIn(page, at);
+      await button(page, "YAML").click();
+      await button(page, "Changes").click();
+      await page.getByLabel("Compare with").selectOption({ index: 2 });
+      await button(page, "Go back to this version").click();
+      await expect(page.locator("header")).toContainText("Unsaved draft");
+      await expect(page.locator(".cm-line")).toHaveCount(unix.split("\n").length);
+      await button(page, "Undo last change").click();
+      await expect(page.locator(".cm-line")).toHaveCount(unix.split("\n").length);
+      await page.locator(".cm-content").focus();
+      await page.keyboard.press("Control+End");
+      await page.keyboard.type("# x");
+      await button(page, "Save to the file").click();
+      await expect(page.locator("header")).toContainText("Saved");
+      expect(readFileSync(at.file, "utf8")).toBe(`${now}# x`);
+    }, now, before);
+});
+
+test("a change to what an output writes is not reported as no change", async ({ page }) => {
+  await workspace(async (at) => {
+    await signIn(page, at);
+    await button(page, "Form").click();
+    for (const stage of ["orders", "products"]) {
+      await row(page, stage).locator(".stage-name").click();
+      await row(page, stage).locator("input[type=file]").setInputFiles(join(examples, `data/${stage}.csv`));
+      await expect(row(page, stage)).toContainText(`${stage}.csv`);
+    }
+    await tested(page);
+    const name = read(readFileSync(at.file, "utf8"))!.stages.find((s) => s.kind === "sink")!.name;
+    await row(page, name).locator(".stage-name").click();
+    await expect(details(page)).toContainText("These are the records as they arrive.");
+    const writes = row(page, name).getByLabel("Fields it writes");
+    await writes.selectOption((await writes.inputValue()) === "true" ? "false" : "true");
+    await button(page, "Changes").click();
+    await expect(details(page)).toContainText("Every stage passes on the same records with this test data.");
+    await expect(details(page)).toContainText(`What a real run writes can still differ, because the output settings changed: ${name}.`);
+  });
+});
+
+test("a reply that is cut short does not lose the page or the draft", async ({ page }) => {
+  await workspace(async (at) => {
+    await signIn(page, at);
+    await button(page, "YAML").click();
+    await page.route("**/api/v1/compile", (route) => route.fulfill({ status: 200, contentType: "application/json", body: '{"result":{"diag' }));
+    await page.locator(".cm-content").focus();
+    await page.keyboard.press("Control+End");
+    const reply = page.waitForEvent("requestfinished", (r) => r.url().endsWith("/compile"));
+    await page.keyboard.type("# checked");
+    await reply;
+    await button(page, "Form").click();
+    await expect(page.locator("header")).toContainText("Unsaved draft");
+    await expect(button(page, "Review 1 line and save")).toBeEnabled();
   });
 });
 

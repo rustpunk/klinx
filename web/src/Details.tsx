@@ -3,7 +3,7 @@ import type { Clause, Compiled, Counted, Effect, Groups, Outcome, Record_, Row, 
 import { diff } from "./diff";
 import type { Host, Opened } from "./host";
 import { Pager, Pick } from "./parts";
-import { statements, unread } from "./pipeline";
+import { rewritten, statements, unread } from "./pipeline";
 import type { Stage } from "./pipeline";
 import { useAnswer } from "./useRuns";
 import { count, doubt, driver, fails, isDigits, isProblem, isQuiet, list, outcome, share, show, unit } from "./words";
@@ -103,6 +103,7 @@ export function Records(props: Shared & { wide: boolean; onFix: () => void; onEr
         )}
       </div>
       {doubt(counted) && <p className="hint">{doubt(counted)}</p>}
+      {stage.kind === "sink" && !!data?.total && <p className="hint">These are the records as they arrive. The settings of this output decide which fields the file gets.</p>}
       {effect && (
         <div className="notice">
           <span>{effect}</span>
@@ -448,6 +449,7 @@ export function Changes({
   children?: React.ReactNode;
 }) {
   const lines = useMemo(() => diff(before, after), [before, after]);
+  const outputs = useMemo(() => rewritten(before, after), [before, after]);
   if (before === after)
     return (
       <>
@@ -463,10 +465,11 @@ export function Changes({
     <>
       <div className="stack tight">
         <h2>{since ? "What changed since that version" : "What your changes do"}</h2>
-        <p className="hint">{effects ? `Compared with ${since ?? "the saved version"}, on the same test data.` : running ? "Testing both versions…" : "The effect on records is known once the draft can be tested."}</p>
+        <p className="hint">{effects ? `Compared with ${since ?? "the saved version"}, on the same test data. This covers the records each stage passes on, not how files are written or which records are rejected.` : running ? "Testing both versions…" : "The effect on records is known once the draft can be tested."}</p>
       </div>
       {pick}
-      {effects && !effects.length && <p>No stage gives a different result with this test data.</p>}
+      {effects && !effects.length && <p>Every stage passes on the same records with this test data.</p>}
+      {effects && outputs.length > 0 && <p>What a real run writes can still differ, because the output settings changed: {list(outputs)}.</p>}
       {!!effects?.length && (
         <ul className="effects">
           {effects.map((e) => (

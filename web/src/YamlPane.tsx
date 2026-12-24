@@ -3,7 +3,7 @@ import { defaultKeymap, indentWithTab } from "@codemirror/commands";
 import { yaml } from "@codemirror/lang-yaml";
 import { HighlightStyle, bracketMatching, indentOnInput, syntaxHighlighting } from "@codemirror/language";
 import { highlightSelectionMatches, search, searchKeymap } from "@codemirror/search";
-import { EditorState, RangeSetBuilder, StateEffect, StateField, Transaction } from "@codemirror/state";
+import { Compartment, EditorState, RangeSetBuilder, StateEffect, StateField, Text, Transaction } from "@codemirror/state";
 import { Decoration, EditorView, WidgetType, drawSelection, highlightActiveLine, keymap, lineNumbers } from "@codemirror/view";
 import type { DecorationSet } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
@@ -44,6 +44,10 @@ class CountsWidget extends WidgetType {
 
 /** Convert a position in the file to one in the editor. */
 export const units = (text: string, at: number) => at - (text.slice(0, at).match(/\r\n/g)?.length ?? 0);
+
+// The editor keeps the file's own line endings when its text is read back.
+const endings = new Compartment();
+const ending = (text: string) => (text.includes("\r\n") ? "\r\n" : "\n");
 
 const setNotes = StateEffect.define<Notes>();
 const marks = StateField.define<DecorationSet>({
@@ -117,8 +121,7 @@ export function YamlPane({
       state: EditorState.create({
         doc: now().text,
         extensions: [
-          // Keep the file's own line endings when its text is read back.
-          EditorState.lineSeparator.of(now().text.includes("\r\n") ? "\r\n" : "\n"),
+          endings.of(EditorState.lineSeparator.of(ending(now().text))),
           EditorView.clipboardInputFilter.of((pasted, state) => pasted.replace(/\r\n?|\n/g, state.lineBreak)),
           EditorState.readOnly.of(readOnly),
           EditorView.contentAttributes.of({ tabindex: "0", "aria-label": "Pipeline YAML", "aria-describedby": "yaml-keys" }),
@@ -163,6 +166,15 @@ export function YamlPane({
     const editor = view.current!;
     const old = editor.state.sliceDoc();
     if (old === text) return;
+    const outside = Transaction.userEvent.of("klinx");
+    // An earlier version can have other line endings than the saved one.
+    const lines = ending(text);
+    if (lines !== editor.state.lineBreak)
+      return editor.dispatch({
+        changes: { from: 0, to: editor.state.doc.length, insert: Text.of(text.split(lines)) },
+        effects: endings.reconfigure(EditorState.lineSeparator.of(lines)),
+        annotations: outside,
+      });
     // Replace only what differs, so the cursor and scroll position stay.
     let from = 0;
     while (from < old.length && from < text.length && old[from] === text[from]) from++;
@@ -172,7 +184,7 @@ export function YamlPane({
     if (end && old[old.length - end] === "\n") end--;
     editor.dispatch({
       changes: { from: units(old, from), to: units(old, old.length - end), insert: editor.state.toText(text.slice(from, text.length - end)) },
-      annotations: Transaction.userEvent.of("klinx"),
+      annotations: outside,
     });
   }, [text]);
 

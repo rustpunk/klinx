@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { readdirSync, readFileSync } from "node:fs";
 import { insert, insertBefore, note, onError, option, removable, remove, setting } from "../src/edits";
-import { besides, condition, crowded, expression, read, rename, setStatement, statements, typed } from "../src/pipeline";
+import { besides, condition, crowded, expression, read, rename, rewritten, setStatement, statements, typed } from "../src/pipeline";
 import { addValue, at, dropValue, insertItem, parse, removeItem, scalar, setKey, setLiteral, setScalar, string } from "../src/yaml";
 import type { Mapping, Scalar, Sequence } from "../src/yaml";
 import { lanes } from "../src/lanes";
@@ -402,11 +402,11 @@ test("a renamed field keeps the word in front of it", () => {
 });
 
 test("statements that share a line are left to the YAML view", () => {
-  for (const cxl of ["emit a = 1 filter b > 2", "emit a = 1\n  filter b > 2", "emit each t in tags { emit t = t }", "let c = \"#\" emit a = c", "filter(b > 2) emit a = 1", "filter d > #2026-01-02# emit a = 1"]) {
+  for (const cxl of ["emit a = 1 filter b > 2", "emit a = 1\n  filter b > 2", "emit each t in tags { emit t = t }", "let c = \"#\" emit a = c", "filter(b > 2) emit a = 1", "filter d > #2026-01-02# emit a = 1", "emit each t in tags {\nemit t = t\nemit n = 1\n}\nfilter b > 2"]) {
     expect(crowded(cxl), cxl).toBe(true);
     expect(statements(cxl), cxl).toEqual([]);
   }
-  for (const cxl of ['emit a = "x filter y"', "emit a = 1 # then filter b", "emit a = b.use + $x.emit", "emit used = reuse", "emit a = 1 #2 filter b", "filter d > #2026-01-02# # emit a", "filter(b > 2)\nemit a =\n  b"]) {
+  for (const cxl of ['emit a = "x filter y"', "emit a = 1 # then filter b", "emit a = b.use + $x.emit", "emit used = reuse", "emit a = 1 #2 filter b", "filter d > #2026-01-02# # emit a", "filter(b > 2)\nemit a =\n  b", "emit a = (\nb)\nemit c = \"{\"\nemit d = 1"]) {
     expect(crowded(cxl), cxl).toBe(false);
     expect(statements(cxl).length, cxl).toBeGreaterThan(0);
   }
@@ -453,4 +453,17 @@ test("steps are joined to the output that a bare name stands for", () => {
   const free = start + cull + sink("lost", "r.gone") + sink("kept", "r");
   expect(insert(free, read(free)!, by(free, "r"), undefined, step("gone"))).toBeUndefined();
   expect(insert(free, read(free)!, by(free, "r"), undefined, step("fewer"))).toBeTruthy();
+});
+
+test("an output that writes its records in another way is found", () => {
+  const file = (output: string, rest = "") => `nodes:\n  - type: source\n    name: rows\n    config: { name: rows, type: csv, path: ./in.csv }\n  - type: sink\n    name: out\n    input: rows\n    config: ${output}\n${rest}`;
+  const plain = file("{ name: out, type: csv, path: ./out.csv }");
+  expect(rewritten(plain, plain)).toEqual([]);
+  expect(rewritten(plain, file("\n      name: out # the result\n      type: \"csv\"\n      path: './out.csv'"))).toEqual([]);
+  expect(rewritten(plain, plain.replace("./in.csv", "./other.csv"))).toEqual([]);
+  for (const other of ["{ name: out, type: json, path: ./out.csv }", "{ name: out, type: csv, path: ./out.csv, exclude: [a] }", "{ name: out, type: csv, path: ./out.csv, options: { delimiter: ; } }"])
+    expect(rewritten(plain, file(other)), other).toEqual(["out"]);
+  const alias = file("{ name: out, type: csv, path: ./out.csv, exclude: *left }", "x: &left [a]\n");
+  if (read(alias)) expect(rewritten(alias, alias.replace("[a]", "[b]"))).toEqual(["out"]);
+  expect(rewritten(plain, plain.replace("name: out\n", "name: new\n"))).toEqual([]);
 });

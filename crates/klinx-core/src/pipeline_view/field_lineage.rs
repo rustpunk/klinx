@@ -1552,11 +1552,6 @@ mod tests {
         parse_clean(src).expect("fixture CXL parses cleanly")
     }
 
-    /// #155 review item 5: `composition_in_boundary_field` and
-    /// `parse_composition_in_boundary_field` are exact inverses (single source of truth
-    /// for the `\u{2190}in:port:col` grammar). The round-trip recovers the exact
-    /// `(port, col)`; a `col` carrying `:` survives intact; a non-marker string parses
-    /// to `None`.
     #[test]
     fn selections_are_found_however_they_are_written() {
         use Selection::*;
@@ -1640,6 +1635,11 @@ mod tests {
         assert!(!timed("distinct", &HashSet::new()).decides);
     }
 
+    /// #155 review item 5: `composition_in_boundary_field` and
+    /// `parse_composition_in_boundary_field` are exact inverses (single source of truth
+    /// for the `\u{2190}in:port:col` grammar). The round-trip recovers the exact
+    /// `(port, col)`; a `col` carrying `:` survives intact; a non-marker string parses
+    /// to `None`.
     #[test]
     fn composition_in_boundary_field_round_trips() {
         for (port, col) in [("src", "amount"), ("left", "k"), ("p", "a:b:c")] {

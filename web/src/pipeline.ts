@@ -163,6 +163,25 @@ export function following(pipeline: Pipeline, name: string): Stage[] {
   });
 }
 
+/** What a node says, however it is laid out. */
+function said(text: string, node?: Yaml | null): unknown {
+  if (!node) return null;
+  if (node.kind === "map") return { map: node.pairs.map((p) => [p.key, said(text, p.value)]) };
+  if (node.kind === "seq") return { list: node.items.map((i) => said(text, i.value)) };
+  // Without quotes, a value can be a number or a truth value.
+  if (node.kind === "scalar") return [node.value, node.style === "plain" && /^([-+]?\.?\d.*|[-+]?\.(inf|nan)|true|false|null|~)?$/i.test(node.value)];
+  return { other: text.slice(node.from, node.to) };
+}
+
+/** Outputs that can write the same records in another way than before. */
+export function rewritten(before: string, after: string): string[] {
+  const settings = (text: string) =>
+    new Map((read(text)?.stages ?? []).filter((s) => s.kind === "sink").map((s) => [s.name, JSON.stringify(said(text, s.config))]));
+  const old = settings(before);
+  // What an alias stands for is written somewhere else in the file.
+  return [...settings(after)].filter(([name, now]) => old.has(name) && (old.get(name) !== now || (before !== after && now.includes('{"other":')))).map(([name]) => name);
+}
+
 /** Statements of an expression block, each with the lines it covers. */
 export type Statement = {
   word: string;
@@ -178,7 +197,14 @@ const WORDS = /^(emit|filter|distinct|let|trace|use|log|explode)\b/;
  * engine allows it. Changing one of them by its lines would change the other. */
 export function crowded(cxl: string) {
   const plain = cxl.replace(new RegExp(String.raw`${TEXT}|#\d[^#\n]*#|#[^\n]*`, "g"), (all) => (/^#(?!\d.*#$)/.test(all) ? "" : '""'));
-  return plain.split("\n").some((line) => /\S.*(?<![\w.$])(emit|filter|distinct|let|trace|use)\b|^\s+(emit|filter|distinct|let|trace|use)\b/.test(line));
+  let open = 0;
+  return plain.split("\n").some((line) => {
+    if (/\S.*(?<![\w.$])(emit|filter|distinct|let|trace|use)\b|^\s+(emit|filter|distinct|let|trace|use)\b/.test(line)) return true;
+    // A block does not have to be indented.
+    if (open > 0 && WORDS.test(line)) return true;
+    open += (line.match(/[{([]/g)?.length ?? 0) - (line.match(/[})\]]/g)?.length ?? 0);
+    return false;
+  });
 }
 
 /** None when they cannot be told apart by their lines. */

@@ -18,9 +18,10 @@ export async function post<T>(path: string, body: unknown = {}, signal?: AbortSi
     credentials: "same-origin",
     signal,
   });
-  const answer = await response.json().catch(() => undefined);
-  if (!response.ok) throw new Failed(response.status, answer);
-  return answer as T;
+  if (!response.ok) throw new Failed(response.status, await response.json().catch(() => undefined));
+  // Some replies are empty. One that is cancelled or cut short is not: it throws.
+  const answer = await response.text();
+  return (answer ? JSON.parse(answer) : undefined) as T;
 }
 
 /** A value as the engine produced it. Numbers keep all their digits. */
