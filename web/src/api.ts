@@ -114,10 +114,12 @@ export type Errors = {
   fields: string[];
   rows: (Stop & { id: number; at: { stage: string; record: number } | null; cells: Cell[] })[];
 };
-export type Used = { stage: string; kind: "yours" | "assigned"; name?: string };
+/** What a source read: its files in order, and the names of those it passed over. */
+export type Used = { stage: string; kind: "yours" | "assigned"; name?: string; files: string[]; left_out: string[] };
+export type Unfit = "several" | "none" | "created" | { missing: string[] } | { alike: string };
 export type Trial = Totals & { trial: string; inputs: Used[] };
 export type Refused = {
-  refused: "file_names" | "limit" | "engine" | "unwritable" | "varies" | "too_large" | { source_count: string } | { names: string } | { invalid: string } | { missing_input: string } | { external: { stage: string | null; needs: "shared_steps" | "other_data" | "path" | "schema" | "rules" | "environment" } } | { together: { first: Stop; rejected: number; failure: string | null; varies: Varies } };
+  refused: "limit" | "engine" | "unwritable" | "varies" | "too_large" | { source_count: string } | { names: string } | { invalid: string } | { missing_input: string } | { files: { stage: string; why: Unfit } } | { external: { stage: string | null; needs: "shared_steps" | "other_data" | "path" | "schema" | "rules" | "environment" } } | { together: { first: Stop; rejected: number; failure: string | null; varies: Varies } };
   /** Kept when the rejected records can still be listed. */
   trial?: string;
 };

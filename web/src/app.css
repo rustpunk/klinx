@@ -19,6 +19,7 @@ strong { font-weight: 600; }
 .wrap { overflow-wrap: anywhere; }
 .grow { flex: 1; min-width: 0; }
 .hint { color: var(--text-2); font-weight: 400; }
+.files { margin: 0; padding: 0; list-style: none; overflow-wrap: anywhere; }
 .problem-text { color: var(--problem-text); }
 .quiet { color: var(--text-3); }
 .strong { font-weight: 600; }

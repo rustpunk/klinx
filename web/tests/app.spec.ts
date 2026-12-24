@@ -1014,6 +1014,26 @@ test("a pipeline that cannot be tested says which step stops it, and why", async
   }, parcels.replace("path: ./scans.csv", "path: /data/scans.csv"));
 });
 
+test("a source that finds its files by a pattern is tested with several", async ({ page }) => {
+  await workspace(async (at) => {
+    await signIn(page, at);
+    await expect(page.locator(".run")).toContainText("Choose a file to test scans with.");
+    await row(page, "scans").locator(".stage-name").click();
+    await button(page, "Form").click();
+    const form = page.locator(".form");
+    await expect(form.getByRole("textbox", { name: "Real runs read files like" })).toHaveValue("./in/may_*.csv");
+    const send = (names: string[]) =>
+      form.locator("input[type=file]").setInputFiles(names.map((name, i) => ({ name, mimeType: "text/csv", buffer: Buffer.from(`parcel,at\nP${i},2026-05-01\n`) })));
+    await send(["june_1.csv"]);
+    await expect(page.locator(".run")).toContainText("scans would not read any of these files.");
+    await send(["may_2.csv", "may_1.csv", "june_1.csv"]);
+    await expect(page.locator(".run")).toContainText("2 from scans");
+    await expect(form).toContainText("3 files, 2 records");
+    await expect(form.locator(".files li")).toHaveText(["in/may_1.csv", "in/may_2.csv"]);
+    await expect(form).toContainText("it does not fit the settings of this source: june_1.csv.");
+  }, parcels.replace("path: ./scans.csv", "glob: ./in/may_*.csv"));
+});
+
 test("a large file is tested as truly as a small one", async ({ page }) => {
   test.setTimeout(90_000);
   await workspace(async (at) => {
@@ -1518,7 +1538,7 @@ test("a server that is stopped during a test leaves no files behind", async () =
       "    input: a",
       "    config: { name: out, type: csv, path: ./out.csv, split: { max_records: 1 } }",
     ].join("\n");
-    const inputs = { a: { text: `id\n${Array.from({ length: 100 }, (_, i) => i).join("\n")}\n` } };
+    const inputs = { a: { files: [{ name: "a.csv", text: `id\n${Array.from({ length: 100 }, (_, i) => i).join("\n")}\n` }] } };
     const answer = fetch(`${server.url}/api/v1/demo/trial/start`, {
       method: "POST",
       headers: { "content-type": "application/json", "x-klinx": "1", origin: server.url },

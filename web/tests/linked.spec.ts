@@ -214,13 +214,19 @@ test("a pipeline in a linked repository is tested, committed and pushed", async 
 
     // The same source has data on the server. A linked pipeline cannot use it.
     await expect(run).toContainText("Choose a file to test readings with.");
-    const { document, debug_inputs } = await page.evaluate(async () => (await fetch("/api/v1/open", { method: "POST", headers: { "x-klinx": "1" } })).json());
+    const { document, debug_inputs, data_locations } = await page.evaluate(async () => (await fetch("/api/v1/open", { method: "POST", headers: { "x-klinx": "1" } })).json());
     expect(debug_inputs).toBeUndefined();
+    expect(data_locations).toBeUndefined();
     const refused = await page.evaluate(
       async (body) => (await fetch("/api/v1/trial/start", { method: "POST", headers: { "x-klinx": "1", "content-type": "application/json" }, body: JSON.stringify(body) })).status,
       { document: document.id, text: pipeline, inputs: { readings: { assigned: "assigned" } } },
     );
     expect(refused).toBe(403);
+    const listing = await page.evaluate(
+      async (body) => (await fetch("/api/v1/data/list", { method: "POST", headers: { "x-klinx": "1", "content-type": "application/json" }, body: JSON.stringify(body) })).status,
+      { document: document.id, location: "assigned" },
+    );
+    expect(listing).toBe(403);
 
     await press("Choose a file");
     await page.locator("input[type=file]").setInputFiles({ name: "mine.csv", mimeType: "text/csv", buffer: Buffer.from("sensor,level\na,5\nb,20\nc,30\n") });

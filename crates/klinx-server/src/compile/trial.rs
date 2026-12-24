@@ -18,7 +18,9 @@
 use super::*;
 use clinker_exec::{
     dlq::{DlqArtifact, DlqBucketTarget, DlqRowWriter, DlqSink},
-    executor::{MemoryTestOverrides, PipelineExecutor, PipelineRunParams, WriterRegistry},
+    executor::{
+        MemoryTestOverrides, PipelineExecutor, PipelineRunParams, SourceInput, WriterRegistry,
+    },
     output::{
         attempt::{ArtifactKind, ArtifactRegistration, MANIFEST_MAX_ARTIFACTS},
         containment::PromotionDisposition,
@@ -26,11 +28,12 @@ use clinker_exec::{
         sidecar::OutputSidecar,
         staging::OutputStagingRegistry,
     },
+    source::multi_file::FileSlot,
 };
 use clinker_plan::{
     config::{
         ConfigError, DlqConfig, DlqGranularity, IfExistsPolicy, MergeMode, NodeInput, NullOrder,
-        Phase, SinkConfig, SortFieldSpec, SourceConfig, SplitOversizeGroupPolicy,
+        Phase, SinkConfig, SortFieldSpec, SplitOversizeGroupPolicy,
         path_template::{TemplateContext, resolve_output_path_templates_in_place},
         pipeline_node::{MatchMode, OnMiss},
     },
@@ -52,6 +55,9 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
+
+mod files;
+pub(crate) use files::{Read, Unfit};
 
 /// Names no authored pipeline is expected to use. A draft that does is refused.
 const TAP: &str = "klinx_tap_";
@@ -78,8 +84,21 @@ const MAX_NAME: usize = 200;
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Request {
     pub text: String,
-    /// Exact file contents, by source stage.
-    pub inputs: BTreeMap<String, String>,
+    /// The files given for each source stage.
+    pub inputs: BTreeMap<String, Vec<Upload>>,
+}
+
+/// A file as the person testing has it.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Upload {
+    /// Without a folder. Browsers do not tell where a file is.
+    pub name: String,
+    /// When it was last changed, in milliseconds since 1970.
+    #[serde(default)]
+    pub modified: Option<u64>,
+    /// Its exact content.
+    pub text: String,
 }
 
 /// What one worker runs the draft for.
@@ -202,6 +221,9 @@ pub(crate) struct Stop {
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct Report {
     pub stages: Vec<Stage>,
+    /// The files every source read.
+    #[serde(default)]
+    pub inputs: Vec<Read>,
     /// Byte length of each table, in the order they follow this header.
     pub tables: Vec<u64>,
     /// The fields that each table is known to have. Any other comes from a
@@ -243,9 +265,6 @@ pub(crate) enum Refusal {
         needs: Needs,
     },
     MissingInput(String),
-    /// The pipeline uses the names of its files and reads several from one
-    /// source, of which a test has only one.
-    FileNames,
     /// This stage reads how many records a source has. The attached outputs can
     /// give that a value where a real run has none.
     SourceCount(String),
@@ -253,6 +272,11 @@ pub(crate) enum Refusal {
     /// its files by the one name and its records by the other, so a real run can
     /// publish an empty file, or the records of another output.
     Names(String),
+    /// The files given for a source cannot stand for what it reads.
+    Files {
+        stage: String,
+        why: Unfit,
+    },
     /// Keeping the records of every stage took more than a test run may use.
     Limit,
     /// The engine met a fault of its own, which a real run may not.
@@ -439,21 +463,11 @@ fn run(most: u64, pass: Pass, request: &Request, root: &Path) -> Outcome {
     }
     let mut config = clinker_plan::config::parse_config_without_env(&request.text)
         .map_err(|e| Refusal::Invalid(e.to_string()))?;
-    if let Some((stage, needs)) = klinx_core::snapshot::needs(&request.text, &config) {
+    if let Some((stage, needs)) = klinx_core::snapshot::needs_beside_files(&request.text, &config) {
         return Err(Refusal::External {
             stage: stage.map(str::to_owned),
             needs,
         });
-    }
-    let names = ["$source.file", "$source.path"];
-    let several = config.nodes.iter().any(|n| match &n.value {
-        PipelineNode::Source { config, .. } => {
-            config.source.paths.as_ref().is_some_and(|p| p.len() > 1)
-        }
-        _ => false,
-    });
-    if several && names.iter().any(|n| request.text.contains(n)) {
-        return Err(Refusal::FileNames);
     }
     if request.text.contains(TAP) {
         return Err(Refusal::Invalid(format!(
@@ -475,10 +489,7 @@ fn run(most: u64, pass: Pass, request: &Request, root: &Path) -> Outcome {
     if let Some(stage) = config.nodes.iter().find_map(|n| misnamed(&n.value)) {
         return Err(Refusal::Names(stage.to_owned()));
     }
-    size_files(&config, &request.inputs, root)
-        .map_err(|e| Refusal::Invalid(format!("The test could not be prepared: {e}")))?;
-    let named = config.clone();
-    use_own_files(&mut config);
+    let (texts, inputs) = use_own_files(&mut config, &request.inputs, root)?;
     let mut stages: Vec<Stage> = config.nodes.iter().map(|n| stage(&n.value)).collect();
     settle_ports(&mut stages);
     trace(&config, &mut stages);
@@ -488,8 +499,7 @@ fn run(most: u64, pass: Pass, request: &Request, root: &Path) -> Outcome {
     let data = Data {
         most,
         per_file: per_file(&written),
-        nodes: &named,
-        inputs: &request.inputs,
+        texts,
         root,
     };
     let mut tables: Vec<Shared> = vec![];
@@ -564,6 +574,7 @@ fn run(most: u64, pass: Pass, request: &Request, root: &Path) -> Outcome {
                 columns: errors.columns,
                 files: errors.files,
                 stages,
+                inputs,
                 tables: tables.iter().map(|t| t.len() as u64).collect(),
                 known,
                 written,
@@ -617,8 +628,7 @@ struct Data<'a> {
     most: u64,
     /// Outputs with a file for each source file, and the source that has them.
     per_file: HashMap<String, Option<String>>,
-    nodes: &'a PipelineConfig,
-    inputs: &'a BTreeMap<String, String>,
+    texts: Texts<'a>,
     root: &'a Path,
 }
 
@@ -632,23 +642,14 @@ impl Data<'_> {
         tables: &[Shared],
     ) -> Result<(Result<u64, String>, Found), Refusal> {
         let mut readers: clinker_exec::executor::SourceReaders = HashMap::new();
-        for node in &self.nodes.nodes {
-            if let PipelineNode::Source { header, config } = &node.value {
-                let text = self
-                    .inputs
-                    .get(&header.name)
-                    .ok_or_else(|| Refusal::MissingInput(header.name.clone()))?;
+        for (source, texts) in &self.texts {
+            let slot = |(path, text): &(String, &str)| {
+                let text = Cursor::new(text.as_bytes().to_vec());
                 // Rules can read the name of the file, as `$source.file`.
-                let source = &config.source;
-                let named = source_files(source).next().unwrap_or(&header.name);
-                readers.insert(
-                    source.name.clone(),
-                    clinker_exec::executor::single_file_reader(
-                        PathBuf::from(named),
-                        Box::new(Cursor::new(text.clone().into_bytes())),
-                    ),
-                );
-            }
+                FileSlot::new(PathBuf::from(path), Box::new(text))
+            };
+            let slots = texts.iter().map(slot).collect();
+            readers.insert(source.clone(), SourceInput::Files(slots));
         }
         let budget = Arc::new(Mutex::new(self.most));
         let full = Arc::<AtomicBool>::default();
@@ -715,8 +716,7 @@ impl Data<'_> {
             auto_commit_staged: false,
             ..Default::default()
         };
-        let sources: HashMap<_, _> = self.nodes.source_configs().map(|s| (&s.name, s)).collect();
-        for source in sources.values().flat_map(|s| source_files(s)) {
+        for (source, _) in self.texts.values().flatten() {
             // They exist where the pipeline runs, so an output can meet them.
             Files::inside(Path::new(source))?;
             let folder = Path::new(source).parent().unwrap_or(Path::new(""));
@@ -736,9 +736,9 @@ impl Data<'_> {
             }
             let mut paths = vec![];
             if let Some(source) = self.per_file.get(&output.name) {
-                let named = source.as_ref().and_then(|name| sources.get(name));
+                let named = source.as_ref().and_then(|name| self.texts.get(name));
                 let (mut writers, mut places) = (HashMap::new(), HashMap::new());
-                for named in named.into_iter().flat_map(|s| source_files(s)) {
+                for (named, _) in named.into_iter().flatten() {
                     let stem = Path::new(named).file_stem().and_then(|s| s.to_str());
                     let path = output.render_runtime_path(stem.unwrap_or("source"), named)?;
                     if paths.contains(&path) {
@@ -775,11 +775,6 @@ impl Data<'_> {
         }
         Ok(result)
     }
-}
-
-/// The files a source reads. A test has the content of one, the first.
-fn source_files(source: &SourceConfig) -> impl Iterator<Item = &String> {
-    source.path.iter().chain(source.paths.iter().flatten())
 }
 
 /// The outputs that write a file for each source file, with the source those
@@ -1565,7 +1560,17 @@ fn attach(
     let extra: PipelineConfig = clinker_plan::yaml::from_str(&extra).ok()?;
     let mut config: PipelineConfig = clinker_plan::yaml::from_str(text).ok()?;
     ready(&mut config).ok()?;
-    use_own_files(&mut config);
+    for (node, prepared) in config.nodes.iter_mut().zip(&original.nodes) {
+        if let (
+            PipelineNode::Source { config, .. },
+            PipelineNode::Source {
+                config: prepared, ..
+            },
+        ) = (&mut node.value, &prepared.value)
+        {
+            config.source.clone_from(&prepared.source);
+        }
+    }
     for tap in taps.iter().filter(|t| t.matched) {
         let mut copy = original.nodes[tap.stage].clone();
         if let PipelineNode::Combine { header, config } = &mut copy.value {
@@ -1599,40 +1604,59 @@ fn attach(
     Some(config)
 }
 
-fn size_file(index: usize) -> String {
-    format!("./{TAP}size_{index}")
-}
+/// The files each source reads in this test, by its name.
+type Texts<'a> = HashMap<String, Vec<(String, &'a str)>>;
 
-/// The engine plans by the size of each file, which decides what it reads
-/// first and so when a limit on errors is reached. A test has no files, so
-/// this makes one for each source, as long as its text and without content.
-fn size_files(
-    config: &PipelineConfig,
-    inputs: &BTreeMap<String, String>,
+/// Find the files every source reads, and point it at stand-ins for them.
+///
+/// The engine plans by the size of its files, which decides what it reads
+/// first and so when a limit on errors is reached. A stand-in has the length of
+/// a file without its content, and its name does not depend on the authored
+/// one. Whether a source names one file, a list or a pattern stays as it is,
+/// because each is planned in its own way.
+fn use_own_files<'a>(
+    config: &mut PipelineConfig,
+    inputs: &'a BTreeMap<String, Vec<Upload>>,
     root: &Path,
-) -> io::Result<()> {
-    for (index, node) in config.nodes.iter().enumerate() {
-        if let PipelineNode::Source { header, .. } = &node.value {
-            let length = inputs.get(&header.name).map_or(0, String::len);
-            File::create(root.join(size_file(index)))?.set_len(length as u64)?;
-        }
-    }
-    Ok(())
-}
-
-/// Point every source at the file made for it. Nodes keep their order in every
-/// variant of a draft, so its position names it.
-fn use_own_files(config: &mut PipelineConfig) {
+) -> Result<(Texts<'a>, Vec<Read>), Refusal> {
+    let (mut texts, mut reads) = (Texts::new(), vec![]);
     for (index, node) in config.nodes.iter_mut().enumerate() {
-        if let PipelineNode::Source { config, .. } = &mut node.value {
-            let source = &mut config.source;
-            // A list of files is planned differently from a single one.
-            match &mut source.paths {
-                Some(paths) => *paths = vec![size_file(index)],
-                None => source.path = Some(size_file(index)),
-            }
+        let PipelineNode::Source { header, config } = &mut node.value else {
+            continue;
+        };
+        let source = &mut config.source;
+        let missing = || Refusal::MissingInput(header.name.clone());
+        let uploads = inputs.get(&header.name).ok_or_else(missing)?;
+        let folder = root.join(format!("{TAP}files_{index}"));
+        let (chosen, read) = files::choose(source, &header.name, uploads, &folder)?;
+        let mut stand_ins = vec![];
+        for (place, (_, upload)) in chosen.iter().enumerate() {
+            let name = format!("./{TAP}size_{index}_{place}");
+            File::create(root.join(&name))
+                .and_then(|file| file.set_len(uploads[*upload].text.len() as u64))
+                .map_err(|e| Refusal::Invalid(format!("The test could not be prepared: {e}")))?;
+            stand_ins.push(name);
         }
+        if let Some(paths) = &mut source.paths {
+            *paths = stand_ins;
+        } else if source.path.is_some() {
+            source.path = stand_ins.pop();
+        } else {
+            source.regex = None;
+            source.glob = Some(format!("./{TAP}size_{index}_*"));
+        }
+        // They have done their work.
+        source.exclude = None;
+        source.modified_after = None;
+        source.modified_before = None;
+        source.min_size = None;
+        source.max_size = None;
+        source.files = None;
+        let text = |(path, upload): (String, usize)| (path, uploads[upload].text.as_str());
+        texts.insert(source.name.clone(), chosen.into_iter().map(text).collect());
+        reads.push(read);
     }
+    Ok((texts, reads))
 }
 
 /// Remove the limits on how many records may fail before a run does.

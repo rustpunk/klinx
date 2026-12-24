@@ -1,4 +1,4 @@
-use super::{current_schema_syntax, node_needs, settings_need};
+use super::{Files, current_schema_syntax, node_needs, settings_need};
 use clinker_plan::{
     config::{CxlFieldScope, PipelineConfig, PipelineNode, composition::CompositionFile},
     resources::collect_direct_imports,
@@ -178,7 +178,7 @@ fn direct_calls(text: &str, nodes: &[Spanned<PipelineNode>], folder: &str) -> Op
                 return None;
             }
             calls.push((name.to_owned(), format!("{folder}{child}")));
-        } else if node_needs(&node.value).is_some() {
+        } else if node_needs(&node.value, Files::Named).is_some() {
             return None;
         }
     }

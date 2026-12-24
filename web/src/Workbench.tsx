@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { Failed } from "./api";
-import type { Clause, Refused } from "./api";
+import type { Clause, Refused, Unfit } from "./api";
 import { Changes, FieldsLens, Records } from "./Details";
 import { Versions } from "./Versions";
 import type { Earlier } from "./Versions";
@@ -74,8 +74,15 @@ function character(text: string, byte: number) {
   return index;
 }
 
+function unfit(stage: string, why: Unfit) {
+  if (why === "several") return `${stage} reads one file. Choose one to test it with.`;
+  if (why === "created") return `${stage} puts its files in order by when they were made, which a browser does not tell. Test it with one file.`;
+  if (why === "none") return `${stage} would not read any of these files. Their names, sizes or dates do not fit its settings.`;
+  if ("alike" in why) return `${stage} reads files named ${why.alike} from more than one folder. A test cannot tell those apart.`;
+  return `${stage} also reads ${list(why.missing)}. Choose all of its files to test it with.`;
+}
+
 function whyRefused(why: Refused["refused"]): [string, string?] {
-  if (why === "file_names") return ["This pipeline uses the names of its files, and one source reads several. A test has one file for each source, so its result could be wrong."];
   if (why === "limit") return ["This test needed more time or memory than a test run may use. Test with a smaller file. If the pipeline sets a low memory limit, raise it."];
   if (why === "engine") return ["Clinker met a fault of its own in this test, so there are no records to show. A real run may meet it too, or may finish."];
   if (why === "unwritable") return ["A step gives a value that a test run cannot show, such as the result of a division by zero inside a list, or a field a next to a field a.b that the schema of its source does not list. A real run may finish."];
@@ -96,7 +103,7 @@ function whyRefused(why: Refused["refused"]): [string, string?] {
       needs === "shared_steps"
         ? `${who} runs shared steps from another file. Test runs cannot include those yet, so records are not shown.`
         : needs === "other_data"
-          ? `${who} chooses its files by a pattern or reads from somewhere else. A test needs each source to name its file, so records are not shown.`
+          ? `${who} reads from somewhere other than files. Test runs cannot do that yet, so records are not shown.`
           : needs === "path"
             ? `${who} uses a path that a test cannot. Use one that starts at the pipeline's folder, stays inside it, and has no colon or backslash.`
             : needs === "schema"
@@ -110,6 +117,7 @@ function whyRefused(why: Refused["refused"]): [string, string?] {
     return [`${why.source_count} uses $source.count. A test cannot tell what a real run gives for it, so records are not shown.`];
   if ("names" in why)
     return [`${why.names} has another name in its config. Give it the same name in both places. Otherwise a real run can write an empty file or mix up records, so records are not shown.`];
+  if ("files" in why) return [unfit(why.files.stage, why.files.why)];
   if ("missing_input" in why) return [`Choose a file to test ${why.missing_input} with.`];
   return ["The draft has a problem, so it could not be tested.", why.invalid];
 }
@@ -627,6 +635,7 @@ export function Workbench({
                     fieldsOf={fieldsOf}
                     assigned={assigned}
                     mine={mine}
+                    used={stale ? undefined : shown?.result.inputs.find((u) => u.stage === stage.name)}
                     onEdit={(next, then) => (broken ? setSaid(elsewhere) : edit(next, then))}
                     onData={onData}
                     onYaml={() => {

@@ -2,7 +2,7 @@
 //! for a short time and are answered a page at a time. Nothing is written to
 //! the checkout, and no authored output is produced.
 use super::*;
-use crate::compile::trial::{MAX_INPUT, Refusal, Request as Run};
+use crate::compile::trial::{MAX_INPUT, Refusal, Request as Run, Upload};
 use axum::extract::{FromRequest, Request};
 use futures_core::Stream;
 use std::collections::BTreeMap;
@@ -15,6 +15,8 @@ use capture::{Capture, Clause, Problem, Sort};
 
 /// Long enough for the largest files over a slow connection.
 const UPLOAD: Duration = Duration::from_secs(120);
+/// The most files one test can have, over all sources.
+const MAX_FILES: usize = 500;
 pub(super) const LIFETIME: Duration = Duration::from_secs(30 * 60);
 pub(super) const SWEEP: Duration = Duration::from_secs(60);
 /// Drafts are tested often. Keep a few so a client can compare two of them.
@@ -126,7 +128,7 @@ struct Start {
 #[serde(rename_all = "snake_case")]
 enum Data {
     /// Sent by the person testing. Used for this run only.
-    Text(String),
+    Files(Vec<Upload>),
     /// A file the operator assigned to this pipeline.
     Assigned(String),
 }
@@ -320,6 +322,16 @@ async fn demo_ask(
     answer(host, owner, input).await
 }
 
+/// A file name as a browser gives it, without a folder.
+fn plain(name: &str) -> bool {
+    !matches!(name, "" | "." | "..") && name.len() < 256 && !name.contains(['/', '\0'])
+}
+
+fn alike(files: &[Upload]) -> bool {
+    let names: std::collections::HashSet<_> = files.iter().map(|f| &f.name).collect();
+    names.len() < files.len()
+}
+
 async fn execute(
     host: App,
     owner: Owner,
@@ -329,7 +341,12 @@ async fn execute(
     + Send
     + 'static,
 ) -> Result<Json<serde_json::Value>> {
-    if input.text.len() > 1024 * 1024 || input.inputs.len() > 64 {
+    let sent = input.inputs.values().map(|data| match data {
+        Data::Files(files) => files.len(),
+        Data::Assigned(_) => 1,
+    });
+    let sent: usize = sent.sum();
+    if input.text.len() > 1024 * 1024 || input.inputs.len() > 64 || sent > MAX_FILES {
         return Err(Error::InvalidRequest.into());
     }
     // Runs take far longer than a compile, so they never use its slots.
@@ -349,9 +366,12 @@ async fn execute(
         };
         for (stage, chosen) in input.inputs {
             match chosen {
-                Data::Text(text) => {
-                    used.push(json!({"stage": stage, "kind": "yours"}));
-                    run.inputs.insert(stage, text);
+                Data::Files(files) => {
+                    if !files.iter().all(|f| plain(&f.name)) || alike(&files) {
+                        return Err(Error::InvalidRequest);
+                    }
+                    used.push((stage.clone(), json!({"kind": "yours"})));
+                    run.inputs.insert(stage, files);
                 }
                 Data::Assigned(id) => {
                     files.insert(stage, Some(id));
@@ -365,10 +385,17 @@ async fn execute(
                 let Some((name, text)) = data(&stage, id.as_deref())? else {
                     return Ok(json!({"refused": {"missing_input": stage}}));
                 };
-                used.push(json!({"stage": stage, "kind": "assigned", "name": name}));
-                run.inputs.insert(stage, text);
+                used.push((stage.clone(), json!({"kind": "assigned", "name": name})));
+                let name = name.rsplit('/').next().unwrap_or_default().to_owned();
+                let file = Upload {
+                    name,
+                    modified: None,
+                    text,
+                };
+                run.inputs.insert(stage, vec![file]);
             }
-            if run.inputs.values().map(|t| t.len() as u64).sum::<u64>() > MAX_INPUT {
+            let given = run.inputs.values().flatten();
+            if given.map(|f| f.text.len() as u64).sum::<u64>() > MAX_INPUT {
                 return Ok(json!({"refused": "too_large"}));
             }
             match compile::run_trial(&run).map_err(|_| Error::Unavailable)? {
@@ -376,7 +403,16 @@ async fn execute(
                     files.insert(stage, None);
                 }
                 Err(refusal) => return Ok(json!({"refused": refusal})),
-                Ok((report, records)) => {
+                Ok((mut report, records)) => {
+                    let mut inputs = vec![];
+                    for read in std::mem::take(&mut report.inputs) {
+                        let of = used.iter().find(|(stage, _)| *stage == read.stage);
+                        let mut input = of.map_or_else(|| json!({}), |(_, of)| of.clone());
+                        input["stage"] = json!(read.stage);
+                        input["files"] = json!(read.files);
+                        input["left_out"] = json!(read.left_out);
+                        inputs.push(input);
+                    }
                     let capture = match Capture::new(report, &records) {
                         Ok(capture) => capture,
                         Err(Problem::TooLarge) => return Ok(json!({"refused": "limit"})),
@@ -398,7 +434,7 @@ async fn execute(
                         return Err(Error::Unauthenticated);
                     }
                     result["trial"] = json!(id);
-                    result["inputs"] = json!(used);
+                    result["inputs"] = json!(inputs);
                     result["lifetime_seconds"] = json!(LIFETIME.as_secs());
                     return Ok(result);
                 }
