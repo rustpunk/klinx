@@ -561,7 +561,7 @@ export function Workbench({
           {depth === "graph" && !wide && pipeline && stage ? (
             <Graph
               pipeline={pipeline}
-              counted={counted}
+              counted={failure ? new Map([...counted].filter(([, c]) => c.outcomes.some((o) => o.total))) : counted}
               stale={stale && !!shown}
               selected={stage.name}
               marks={marks}
