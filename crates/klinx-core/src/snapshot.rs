@@ -28,6 +28,61 @@ fn inline_schema(schema: &SourceSchema) -> bool {
     }
 }
 
+/// Why the fields that a step keeps in another file cannot be used.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SchemaProblem {
+    pub stage: String,
+    /// The file as the step names it.
+    pub path: String,
+    /// What is wrong with its content. Absent if the file was not given.
+    pub detail: Option<String>,
+}
+
+/// Put schemas that steps keep in other files into the pipeline itself, as the
+/// engine does when it loads one. `files` holds their text by the path that the
+/// step names. Reads nothing from the disk.
+///
+/// # Errors
+///
+/// The first step whose file is missing from `files` or is not a schema. Steps
+/// before it are already changed.
+pub fn include_schemas(
+    config: &mut PipelineConfig,
+    files: &std::collections::BTreeMap<String, String>,
+) -> Result<(), SchemaProblem> {
+    for node in &mut config.nodes {
+        let stage = node.value.name().to_owned();
+        let schema = match &mut node.value {
+            PipelineNode::Source { config, .. } => &mut config.schema,
+            PipelineNode::Sink { config, .. } => match &mut config.sink.schema {
+                Some(schema) => schema,
+                None => continue,
+            },
+            _ => continue,
+        };
+        let SourceSchema::File(path) = schema else {
+            continue;
+        };
+        let path = path.clone();
+        let problem = |detail| SchemaProblem {
+            stage: stage.clone(),
+            path: path.clone(),
+            detail,
+        };
+        let text = files.get(&path).ok_or_else(|| problem(None))?;
+        *schema = match clinker_plan::yaml::from_str(text) {
+            Ok(SourceSchema::File(_)) => {
+                return Err(problem(Some(
+                    "A schema file cannot point at another schema file.".into(),
+                )));
+            }
+            Ok(found) => found,
+            Err(e) => return Err(problem(Some(e.to_string()))),
+        };
+    }
+    Ok(())
+}
+
 /// What a pipeline needs beyond its own text and one named file per source.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]

@@ -250,6 +250,10 @@ impl Host {
                 "/events",
                 post(events::poll).layer(DefaultBodyLimit::max(1024)),
             )
+            .route(
+                "/schema-check",
+                post(pipelines::schema_check).layer(DefaultBodyLimit::max(1024 * 1024)),
+            )
             .route("/composition", post(bindings::check))
             .route(
                 "/composition/saved",
@@ -598,12 +602,34 @@ async fn save(
     })
     .await
 }
+/// A draft to compile, with the schema files it names. The client sends their
+/// text, so that a draft of a schema can be tried before it is saved.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Build {
+    identity: klinx_api::CompileIdentity,
+    text: String,
+    #[serde(default)]
+    schemas: compile::Schemas,
+}
+
+impl Build {
+    fn split(self) -> (CompileRequest, compile::Schemas) {
+        let request = CompileRequest {
+            identity: self.identity,
+            text: self.text,
+        };
+        (request, self.schemas)
+    }
+}
+
 async fn build(
     State(host): State<App>,
     headers: HeaderMap,
     axum::extract::RawQuery(query): axum::extract::RawQuery,
-    Json(request): Json<CompileRequest>,
+    Json(request): Json<Build>,
 ) -> Result<impl IntoResponse> {
+    let (request, schemas) = request.split();
     let checkout = host.checkout(&headers)?;
     if checkout.document != request.identity.document
         || (request.identity.channel.is_some() && !host.has_channels(&checkout))
@@ -620,7 +646,7 @@ async fn build(
         headers,
         checkout,
         "compile",
-        run_projection(host, request, projection),
+        run_projection(host, request, schemas, projection),
     )
     .await
 }
@@ -628,6 +654,7 @@ async fn build(
 async fn run_projection(
     host: App,
     request: CompileRequest,
+    schemas: compile::Schemas,
     projection: compile::Projection,
 ) -> Result<Json<impl serde::Serialize>> {
     let permit = host
@@ -637,7 +664,7 @@ async fn run_projection(
         .map_err(|_| Error::Unavailable)?;
     blocking(move || {
         let _permit = permit;
-        compile::project(request, projection)
+        compile::project(request, schemas, projection)
     })
     .await
 }

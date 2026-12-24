@@ -28,6 +28,7 @@ fn given(
     let request = Request {
         text: text.into(),
         inputs,
+        schemas: Default::default(),
     };
     let (report, records) = conduct(|pass| apart(most, pass, &request)).unwrap()?;
     Ok(Capture::new(report, &records).unwrap())
@@ -1051,6 +1052,7 @@ fn a_run_that_did_not_finish_is_never_read_as_an_empty_one() {
             vec![upload("scans.csv", "parcel,weight\nn,1\nn,x\ns,4\n")],
         )]
         .into(),
+        schemas: Default::default(),
     };
     let real = |text: &str, pass| apart(MAX_RECORDS, pass, &request(text));
     let passes = [Pass::Stages, Pass::Written, Pass::Rejected];
@@ -1826,6 +1828,7 @@ fn doubts(text: &str, files: &[Upload]) -> [bool; 3] {
     let request = Request {
         text: text.into(),
         inputs: [("visits".to_owned(), files.to_vec())].into(),
+        schemas: Default::default(),
     };
     let (report, _) = conduct(|pass| apart(MAX_RECORDS, pass, &request))
         .unwrap()
@@ -3048,4 +3051,49 @@ fn every_step_that_another_reads_is_listed() {
     );
     // The header record is not one of its records.
     assert_eq!(framed["received"], 2);
+}
+
+/// Fields kept in another file behave as if they were in the pipeline.
+#[test]
+fn a_schema_file_gives_the_same_test_as_its_fields_in_the_pipeline() {
+    let inline = pipeline(&format!(
+        "{}{}",
+        source("scans", &[("parcel", "string"), ("grams", "int")]),
+        sink("out", "scans"),
+    ));
+    let fields = inline.find("\n        - { name").unwrap();
+    let end = inline.find("  - type: sink").unwrap();
+    let (head, list) = (&inline[..fields], &inline[fields..end]);
+    let shared = format!("{head} ./fields/scans.schema.yaml\n{}", &inline[end..]);
+    let ask = |text: &str, schemas: &[(&str, &str)]| {
+        let request = Request {
+            text: text.into(),
+            inputs: [(
+                "scans".to_owned(),
+                vec![upload("scans.csv", "parcel,grams\na,1\nb,x\n")],
+            )]
+            .into(),
+            schemas: schemas
+                .iter()
+                .map(|(path, text)| ((*path).to_owned(), (*text).to_owned()))
+                .collect(),
+        };
+        conduct(|pass| apart(MAX_RECORDS, pass, &request)).unwrap()
+    };
+    let path = "./fields/scans.schema.yaml";
+    let told = |found: Result<_, Refusal>| {
+        let (report, records): (crate::compile::trial::Report, Vec<u8>) = found.unwrap();
+        (serde_json::to_value(report).unwrap(), records)
+    };
+    let expected = told(ask(&inline, &[]));
+    assert_eq!(expected.0["stops"].as_array().unwrap().len(), 1);
+    assert_eq!(told(ask(&shared, &[(path, list)])), expected);
+    let refused = |schemas: &[(&str, &str)]| match ask(&shared, schemas) {
+        Err(Refusal::Schema(problem)) => (problem.stage, problem.path, problem.detail.is_some()),
+        other => panic!("{:?}", other.err()),
+    };
+    assert_eq!(refused(&[]), ("scans".into(), path.into(), false));
+    for broken in ["[", "other.schema.yaml", "- { name: a, type: nothing }"] {
+        assert!(refused(&[(path, broken)]).2, "{broken}");
+    }
 }

@@ -117,7 +117,7 @@ impl Drop for Scratch {
 
 /// Compile a request after the caller authorizes its document. Blocking.
 pub(crate) fn compile(request: CompileRequest) -> Response {
-    project(request, Projection::Default)
+    project(request, Schemas::new(), Projection::Default)
 }
 
 #[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -135,9 +135,26 @@ impl Projection {
     }
 }
 
-pub(crate) fn project(request: CompileRequest, projection: Projection) -> Response {
+/// The text of schema files, by the path that a pipeline names them with.
+pub(crate) type Schemas = std::collections::BTreeMap<String, String>;
+
+/// Whether these can be sent to a worker along with a pipeline.
+pub(crate) fn schemas_fit(schemas: &Schemas) -> bool {
+    schemas.len() <= 16
+        && schemas.keys().all(|path| path.len() <= 4096)
+        && schemas.values().map(String::len).sum::<usize>() <= 512 * 1024
+}
+
+pub(crate) fn project(
+    request: CompileRequest,
+    schemas: Schemas,
+    projection: Projection,
+) -> Response {
+    if !schemas_fit(&schemas) {
+        return Err(WorkspaceError::InvalidRequest);
+    }
     let key = rule_expressions::document_key(&request.identity.document)?;
-    project_with_key(request, projection, key)
+    project_with_key(request, schemas, projection, key)
 }
 
 /// A single CLI export compares one path across independently identified revisions.
@@ -147,15 +164,21 @@ pub(crate) fn export(request: CompileRequest, scope: &klinx_api::DocumentId) -> 
     }
     project_with_key(
         request,
+        Schemas::new(),
         Projection::Default,
         rule_expressions::document_key(scope)?,
     )
 }
 
-fn project_with_key(request: CompileRequest, projection: Projection, key: [u8; 32]) -> Response {
+fn project_with_key(
+    request: CompileRequest,
+    schemas: Schemas,
+    projection: Projection,
+    key: [u8; 32],
+) -> Response {
     projection.check(&request)?;
-    let bytes = launch(&Job::Compile(Box::new(request), projection, Some(key)))
-        .map_err(|_| WorkspaceError::Unavailable)?;
+    let job = Job::Compile(Box::new(request), projection, Some(key), schemas);
+    let bytes = launch(&job).map_err(|_| WorkspaceError::Unavailable)?;
     decode_worker(&bytes).map_err(|_| WorkspaceError::Unavailable)?
 }
 
@@ -187,12 +210,14 @@ enum Job {
         Box<CompileRequest>,
         Projection,
         #[serde(default)] Option<[u8; 32]>,
+        #[serde(default)] Schemas,
     ),
     Templates(Vec<String>),
     SchemaUses {
         targets: Vec<String>,
         sources: Vec<String>,
     },
+    SchemaCheck(Box<stages::SchemaCheck>),
     Stages {
         query: String,
         sources: Vec<String>,
@@ -399,9 +424,10 @@ fn run_worker() -> io::Result<()> {
             let result = bindings::evaluate(*request, &std::env::current_dir()?);
             serde_json::to_writer(io::stdout().lock(), &result)?;
         }
-        Job::Compile(request, projection, key) => {
-            let result = evaluate(
+        Job::Compile(request, projection, key, schemas) => {
+            let result = evaluate_with(
                 *request,
+                &schemas,
                 &std::env::current_dir()?,
                 projection,
                 key.as_ref(),
@@ -417,12 +443,28 @@ fn run_worker() -> io::Result<()> {
                 &stages::schema_uses(&targets, &sources),
             )?;
         }
+        Job::SchemaCheck(check) => {
+            let result = check.run(&std::env::current_dir()?);
+            serde_json::to_writer(io::stdout().lock(), &result)?;
+        }
         Job::Templates(sources) => {
             let result: Vec<_> = sources.iter().map(|s| describe(s)).collect();
             serde_json::to_writer(io::stdout().lock(), &result)?;
         }
     }
     Ok(())
+}
+
+fn schema_message(problem: &klinx_core::snapshot::SchemaProblem) -> String {
+    let klinx_core::snapshot::SchemaProblem {
+        stage,
+        path,
+        detail,
+    } = problem;
+    match detail {
+        Some(detail) => format!("The schema file {path} of {stage} has a problem. {detail}"),
+        None => format!("The schema file {path} of {stage} could not be opened."),
+    }
 }
 
 fn error(message: impl Into<String>) -> Diagnostic {
@@ -457,8 +499,19 @@ fn node_lines(
     lines
 }
 
+#[cfg(test)]
 fn evaluate(
     request: CompileRequest,
+    root: &Path,
+    projection: Projection,
+    key: Option<&[u8; 32]>,
+) -> WorkerResponse {
+    evaluate_with(request, &Schemas::new(), root, projection, key)
+}
+
+fn evaluate_with(
+    request: CompileRequest,
+    schemas: &Schemas,
     root: &Path,
     projection: Projection,
     key: Option<&[u8; 32]>,
@@ -554,13 +607,17 @@ fn evaluate(
         }
         return Ok(response);
     }
-    let config = match klinx_core::sync::parse_yaml(&request.text) {
+    let mut config = match klinx_core::sync::parse_yaml(&request.text) {
         Ok(config) => config,
         Err(messages) => {
             response.diagnostics.extend(messages.into_iter().map(error));
             return Ok(response);
         }
     };
+    if let Err(problem) = klinx_core::snapshot::include_schemas(&mut config, schemas) {
+        response.diagnostics.push(error(schema_message(&problem)));
+        return Ok(response);
+    }
     if response.identity.target != "$document" && response.identity.target != config.pipeline.name {
         return Err(WorkspaceError::InvalidRequest);
     }
@@ -572,7 +629,7 @@ fn evaluate(
         {
             "The single-file canvas cannot bind composition calls. Check open composition drafts separately."
         } else {
-            "Use a self-contained pipeline with relative file paths and inline schemas. Discovery, remote sources and external rules are unavailable."
+            "Use a self-contained pipeline with relative file paths. Discovery, remote sources and external rules are unavailable."
         };
         response.diagnostics.push(error(message));
         return Ok(response);
@@ -708,7 +765,7 @@ mod tests {
         let input = serde_json::json!({"Compile": [request(BASE), "Default"]});
         assert!(matches!(
             serde_json::from_value::<Job>(input).unwrap(),
-            Job::Compile(_, Projection::Default, None)
+            Job::Compile(_, Projection::Default, None, _)
         ));
     }
 
@@ -784,13 +841,13 @@ mod tests {
         let mut input = request(BASE);
         input.identity.channel = Some("express".into());
         assert_eq!(
-            project(input, Projection::Raw),
+            project(input, Schemas::new(), Projection::Raw),
             Err(WorkspaceError::InvalidRequest)
         );
         let mut input = request(BASE);
         input.identity.inputs_revision = "stale".into();
         assert_eq!(
-            project(input, Projection::Raw),
+            project(input, Schemas::new(), Projection::Raw),
             Err(WorkspaceError::StaleInputs)
         );
         let mut input = request(BASE);

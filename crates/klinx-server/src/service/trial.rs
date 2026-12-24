@@ -122,6 +122,9 @@ struct Start {
     /// Test data by source stage. A source left out uses its default.
     #[serde(default)]
     inputs: BTreeMap<String, Data>,
+    /// The schema files that the draft names, as in a compile request.
+    #[serde(default)]
+    schemas: compile::Schemas,
 }
 
 #[derive(Deserialize)]
@@ -346,7 +349,11 @@ async fn execute(
         Data::Assigned(_) => 1,
     });
     let sent: usize = sent.sum();
-    if input.text.len() > 1024 * 1024 || input.inputs.len() > 64 || sent > MAX_FILES {
+    if input.text.len() > 1024 * 1024
+        || input.inputs.len() > 64
+        || sent > MAX_FILES
+        || !compile::schemas_fit(&input.schemas)
+    {
         return Err(Error::InvalidRequest.into());
     }
     // Runs take far longer than a compile, so they never use its slots.
@@ -363,6 +370,7 @@ async fn execute(
         let mut run = Run {
             text: input.text,
             inputs: BTreeMap::new(),
+            schemas: input.schemas,
         };
         for (stage, chosen) in input.inputs {
             match chosen {

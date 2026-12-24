@@ -19,6 +19,7 @@ enum Operation {
     Contracts(Vec<WorkspacePath>),
     Schemas(Vec<WorkspacePath>),
     SchemaUses(Vec<WorkspacePath>),
+    SchemaCheck(WorkspacePath, String),
     Search(TextSearch, String, bool),
     Stages(String, String),
     Select(WorkspacePath, Option<Uuid>),
@@ -102,6 +103,36 @@ pub(super) async fn schema_uses(
     schema_request(host, headers, request, Operation::SchemaUses).await
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SchemaDraft {
+    document: DocumentId,
+    path: WorkspacePath,
+    text: String,
+    git_ref: Option<Reference>,
+}
+
+/// Compile every pipeline that uses a schema file, with it as saved and as
+/// drafted, so its effect is known before it is saved.
+pub(super) async fn schema_check(
+    State(host): State<App>,
+    headers: HeaderMap,
+    Json(request): Json<SchemaDraft>,
+) -> Result<Json<Value>> {
+    if request.text.len() > 128 * 1024 {
+        return Err(Error::InvalidRequest.into());
+    }
+    let sources = SavedSources {
+        document: request.document,
+        paths: vec![request.path],
+        git_ref: request.git_ref,
+    };
+    schema_request(host, headers, sources, move |mut paths| {
+        Operation::SchemaCheck(paths.remove(0), request.text)
+    })
+    .await
+}
+
 pub(super) async fn schemas(
     State(host): State<App>,
     headers: HeaderMap,
@@ -114,7 +145,7 @@ async fn schema_request(
     host: App,
     headers: HeaderMap,
     request: SavedSources,
-    operation: fn(Vec<WorkspacePath>) -> Operation,
+    operation: impl FnOnce(Vec<WorkspacePath>) -> Operation,
 ) -> Result<Json<Value>> {
     if host.checkout(&headers)?.document != request.document {
         return Err(Error::Forbidden.into());
@@ -360,6 +391,62 @@ async fn browse(
                     uses.push(json!({"schema":schema,"pipeline":document.path}));
                 }
                 (json!({"document":active.document,"uses":uses,"partial":batch.partial || result.partial}), None)
+            }
+            Operation::SchemaCheck(path, draft) => {
+                if !paths.contains(&path) {
+                    return Err(Error::Forbidden);
+                }
+                let _slot = app
+                    .compilers
+                    .clone()
+                    .try_acquire_owned()
+                    .map_err(|_| Error::Unavailable)?;
+                let folder = active
+                    .remote
+                    .as_ref()
+                    .and_then(|remote| remote.workspace_folder.as_ref());
+                let mut saved = std::collections::BTreeMap::new();
+                let mut remaining = 512 * 1024usize;
+                let mut partial = false;
+                for path in paths.iter().filter(|path| schema_path(path)) {
+                    let id = DocumentId {
+                        workspace: request.workspace.clone(),
+                        path: path.clone(),
+                    };
+                    let text = active.store.read(&id).map(|found| found.text);
+                    match text.ok().filter(|text| text.len() <= remaining) {
+                        Some(text) => {
+                            remaining -= text.len();
+                            let name = schema_targets(folder, std::slice::from_ref(path))?;
+                            saved.extend(name.into_iter().map(|name| (name, text.clone())));
+                        }
+                        None => partial = true,
+                    }
+                }
+                let target = schema_targets(folder, std::slice::from_ref(&path))?.remove(0);
+                let batch = scan_sources(&active, &paths)?;
+                let check = compile::stages::SchemaCheck {
+                    target,
+                    draft,
+                    saved,
+                    sources: batch.sources,
+                };
+                let found =
+                    compile::stages::check_schema(check).map_err(|_| Error::Unavailable)?;
+                let mut uses = Vec::new();
+                for one in found.uses {
+                    let (document, _) =
+                        batch.identities.get(one.file).ok_or(Error::Unavailable)?;
+                    uses.push(json!({
+                        "pipeline": document.path, "steps": one.steps,
+                        "was": one.was, "now": one.now, "unchecked": one.unchecked,
+                    }));
+                }
+                let partial = partial || batch.partial || found.partial;
+                (
+                    json!({"document": active.document, "uses": uses, "partial": partial}),
+                    None,
+                )
             }
             Operation::Schemas(requested) => {
                 if requested.iter().any(|path| !paths.contains(path)) {

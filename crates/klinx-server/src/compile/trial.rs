@@ -86,6 +86,9 @@ pub(crate) struct Request {
     pub text: String,
     /// The files given for each source stage.
     pub inputs: BTreeMap<String, Vec<Upload>>,
+    /// The text of schema files, by the path that the draft names them with.
+    #[serde(default)]
+    pub schemas: super::Schemas,
 }
 
 /// A file as the person testing has it.
@@ -258,6 +261,9 @@ pub(crate) struct Report {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Refusal {
     Invalid(String),
+    /// The fields of this stage are in a file that was not given or that is not
+    /// a schema.
+    Schema(klinx_core::snapshot::SchemaProblem),
     /// The pipeline needs more than its own text and the files of the test.
     /// The stage that does is absent when a setting of the pipeline does.
     External {
@@ -463,6 +469,8 @@ fn run(most: u64, pass: Pass, request: &Request, root: &Path) -> Outcome {
     }
     let mut config = clinker_plan::config::parse_config_without_env(&request.text)
         .map_err(|e| Refusal::Invalid(e.to_string()))?;
+    klinx_core::snapshot::include_schemas(&mut config, &request.schemas)
+        .map_err(Refusal::Schema)?;
     if let Some((stage, needs)) = klinx_core::snapshot::needs_beside_files(&request.text, &config) {
         return Err(Refusal::External {
             stage: stage.map(str::to_owned),
@@ -1566,14 +1574,23 @@ fn attach(
     let mut config: PipelineConfig = clinker_plan::yaml::from_str(text).ok()?;
     ready(&mut config).ok()?;
     for (node, prepared) in config.nodes.iter_mut().zip(&original.nodes) {
-        if let (
-            PipelineNode::Source { config, .. },
-            PipelineNode::Source {
-                config: prepared, ..
-            },
-        ) = (&mut node.value, &prepared.value)
-        {
-            config.source.clone_from(&prepared.source);
+        match (&mut node.value, &prepared.value) {
+            (
+                PipelineNode::Source { config, .. },
+                PipelineNode::Source {
+                    config: prepared, ..
+                },
+            ) => {
+                config.source.clone_from(&prepared.source);
+                config.schema.clone_from(&prepared.schema);
+            }
+            (
+                PipelineNode::Sink { config, .. },
+                PipelineNode::Sink {
+                    config: prepared, ..
+                },
+            ) => config.sink.schema.clone_from(&prepared.sink.schema),
+            _ => {}
         }
     }
     for tap in taps.iter().filter(|t| t.matched) {

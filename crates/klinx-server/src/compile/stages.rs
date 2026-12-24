@@ -2,9 +2,16 @@
 use super::{Job, launch};
 use clinker_core_types::span::FileId;
 use clinker_plan::config::composition::CompositionFile;
+use clinker_plan::config::{CompileContext, PipelineConfig, PipelineNode, SourceSchema};
+use klinx_core::snapshot::{include_schemas, needs_beside_files};
 use klinx_core::{stage_search, sync};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::io;
+use std::path::{Component, Path};
+
+/// The most pipelines one answer about schema files names.
+const MAX_USES: usize = 100;
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Hit {
@@ -88,49 +95,62 @@ pub(crate) fn find_schema_uses(
 }
 
 // Match relative names in memory. Never open a path supplied by a pipeline.
+// Undefined for a name that leaves the workspace or is no file.
+fn plain(name: &str) -> Option<&Path> {
+    let path = Path::new(name);
+    let near = path
+        .components()
+        .all(|part| matches!(part, Component::Normal(_) | Component::CurDir));
+    (near && !name.is_empty() && !name.ends_with('/') && !name.ends_with("/."))
+        .then(|| path.strip_prefix(".").unwrap_or(path))
+}
+
+/// The steps that keep their fields in another file, with its name.
+fn schema_files(config: &PipelineConfig) -> impl Iterator<Item = (&str, &str)> {
+    config.nodes.iter().filter_map(|node| {
+        let schema = match &node.value {
+            PipelineNode::Source { config, .. } => &config.schema,
+            PipelineNode::Sink { config, .. } => config.sink.schema.as_ref()?,
+            _ => return None,
+        };
+        match schema {
+            SourceSchema::File(name) => Some((node.value.name(), name.as_str())),
+            _ => None,
+        }
+    })
+}
+
+/// A pipeline that can use a schema file. None when it cannot be read.
+fn reader(text: &str) -> Option<Option<PipelineConfig>> {
+    if text.contains('\0') || text.contains("${") {
+        return None;
+    }
+    if sync::is_composition_yaml(text) {
+        return Some(None);
+    }
+    sync::parse_yaml(text).ok().map(Some)
+}
+
 pub(super) fn schema_uses(targets: &[String], sources: &[String]) -> SchemaUses {
-    use clinker_plan::config::SourceSchema;
-    use std::path::{Component, Path};
     let mut result = SchemaUses::default();
     for (file, text) in sources.iter().enumerate() {
-        if text.contains('\0') || text.contains("${") {
-            result.partial = true;
-            continue;
-        }
-        if sync::is_composition_yaml(text) {
-            continue;
-        }
-        let Ok(config) = sync::parse_yaml(text) else {
+        let Some(config) = reader(text) else {
             result.partial = true;
             continue;
         };
         let mut matched = vec![false; targets.len()];
-        for body in config.source_bodies() {
-            let SourceSchema::File(name) = &body.schema else {
-                continue;
-            };
-            let path = Path::new(name);
-            if name.is_empty()
-                || name.ends_with('/')
-                || name.ends_with("/.")
-                || path
-                    .components()
-                    .any(|part| !matches!(part, Component::Normal(_) | Component::CurDir))
-            {
+        for (_, name) in config.iter().flat_map(schema_files) {
+            let Some(path) = plain(name) else {
                 result.partial = true;
                 continue;
-            }
-            let relative = path.strip_prefix(".").unwrap_or(path);
-            if let Some(index) = targets
-                .iter()
-                .position(|target| Path::new(target) == relative)
-            {
+            };
+            if let Some(index) = targets.iter().position(|target| Path::new(target) == path) {
                 matched[index] = true;
             }
         }
         for (index, found) in matched.into_iter().enumerate() {
             if found {
-                if result.pairs.len() == 100 {
+                if result.pairs.len() == MAX_USES {
                     result.partial = true;
                     return result;
                 }
@@ -139,6 +159,102 @@ pub(super) fn schema_uses(targets: &[String], sources: &[String]) -> SchemaUses 
         }
     }
     result
+}
+
+/// What a draft of a schema file does to the pipelines that use it.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct SchemaCheck {
+    /// The file, from the root of the workspace.
+    pub target: String,
+    pub draft: String,
+    /// Every schema file as saved, by its path from the root.
+    pub saved: BTreeMap<String, String>,
+    pub sources: Vec<String>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+pub(crate) struct SchemaEffects {
+    pub uses: Vec<SchemaUse>,
+    /// Some pipelines could not be read, or too many use the file.
+    pub partial: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct SchemaUse {
+    /// Its place in the sources.
+    pub file: usize,
+    pub steps: Vec<String>,
+    /// Why the pipeline does not compile with the saved file, or the draft.
+    pub was: Option<String>,
+    pub now: Option<String>,
+    /// It needs more than schema files, so it was not compiled.
+    pub unchecked: bool,
+}
+
+pub(crate) fn check_schema(check: SchemaCheck) -> io::Result<SchemaEffects> {
+    let bytes = launch(&Job::SchemaCheck(Box::new(check)))?;
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+impl SchemaCheck {
+    pub(super) fn run(&self, root: &Path) -> SchemaEffects {
+        let mut result = SchemaEffects::default();
+        let target = Path::new(&self.target);
+        for (file, text) in self.sources.iter().enumerate() {
+            let Some(config) = reader(text) else {
+                result.partial = true;
+                continue;
+            };
+            let Some(config) = config else { continue };
+            let files: Vec<_> = schema_files(&config).collect();
+            let uses = files.iter().filter(|(_, name)| plain(name) == Some(target));
+            let steps: Vec<_> = uses.map(|(step, _)| (*step).to_owned()).collect();
+            if steps.is_empty() {
+                continue;
+            }
+            if result.uses.len() == MAX_USES {
+                result.partial = true;
+                break;
+            }
+            let given = |draft: bool| -> BTreeMap<String, String> {
+                files
+                    .iter()
+                    .filter_map(|(_, name)| {
+                        let path = plain(name)?;
+                        let text = if draft && path == target {
+                            &self.draft
+                        } else {
+                            self.saved.get(path.to_str()?)?
+                        };
+                        Some(((*name).to_owned(), text.clone()))
+                    })
+                    .collect()
+            };
+            let compile = |draft| -> Result<Option<String>, ()> {
+                let mut config = config.clone();
+                if let Err(problem) = include_schemas(&mut config, &given(draft)) {
+                    return Ok(Some(super::schema_message(&problem)));
+                }
+                if needs_beside_files(text, &config).is_some() {
+                    return Err(());
+                }
+                let problems = config.compile(&CompileContext::new(root)).err();
+                Ok(problems.map(|all| {
+                    let told = all.iter().map(|d| format!("{} {}", d.code, d.message));
+                    told.collect::<Vec<_>>().join("\n")
+                }))
+            };
+            let (was, now) = (compile(false), compile(true));
+            result.uses.push(SchemaUse {
+                file,
+                steps,
+                unchecked: was.is_err() || now.is_err(),
+                was: was.ok().flatten(),
+                now: now.ok().flatten(),
+            });
+        }
+        result
+    }
 }
 
 #[cfg(test)]
@@ -181,6 +297,58 @@ mod tests {
         let result = schema_uses(&targets, &files);
         assert_eq!(result.pairs.len(), 100);
         assert!(result.partial);
+    }
+
+    #[test]
+    fn a_schema_draft_is_tried_on_every_pipeline_that_uses_it() {
+        let file = |name: &str, field: &str, more: &str| {
+            format!(
+                "pipeline: {{name: p}}\nnodes:\n  - type: source\n    name: a\n    config: {{name: a, type: csv, path: a.csv, schema: {name}{more}}}\n  - type: transform\n    name: t\n    input: a\n    config: {{cxl: emit x = {field}}}\n  - type: sink\n    name: out\n    input: t\n    config: {{name: out, type: csv, path: out.csv, schema: s/b.schema.yaml}}\n"
+            )
+        };
+        let remote = ", glob: ../elsewhere/*.csv";
+        let sources = vec![
+            file("./s/a.schema.yaml", "id", ""),
+            file("s/a.schema.yaml", "other", ""),
+            file("s/b.schema.yaml", "id", ""),
+            file("s/a.schema.yaml", "id", remote).replace("path: a.csv, ", ""),
+            EXAMPLE.into(),
+        ];
+        let ids = "- {name: id, type: string}\n";
+        let mut check = SchemaCheck {
+            target: "s/a.schema.yaml".into(),
+            draft: "- {name: other, type: string}\n".into(),
+            saved: ["s/a.schema.yaml", "s/b.schema.yaml"]
+                .map(|path| (path.to_owned(), ids.to_owned()))
+                .into(),
+            sources,
+        };
+        let root = std::env::temp_dir();
+        let found = check.run(&root);
+        assert!(!found.partial);
+        let told = |found: &SchemaEffects| -> Vec<_> {
+            let uses = found.uses.iter();
+            uses.map(|u| (u.file, u.was.is_some(), u.now.is_some(), u.unchecked))
+                .collect()
+        };
+        assert_eq!(
+            told(&found),
+            [
+                (0, false, true, false),
+                (1, true, false, false),
+                (3, false, false, true)
+            ]
+        );
+        assert_eq!(found.uses[0].steps, ["a"]);
+        // An output can keep its fields in a file too.
+        check.target = "s/b.schema.yaml".into();
+        check.draft = "[".into();
+        let found = check.run(&root);
+        assert_eq!(found.uses[1].steps, ["a", "out"].map(String::from)[1..]);
+        assert_eq!(found.uses[2].steps, ["a", "out"]);
+        assert!(found.uses.iter().all(|u| u.unchecked || u.now.is_some()));
+        check.sources.push("nodes: [".into());
+        assert!(check.run(&root).partial);
     }
 
     #[test]

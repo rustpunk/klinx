@@ -131,8 +131,9 @@ async fn preview(
 async fn project(
     State(host): State<App>,
     axum::extract::RawQuery(query): axum::extract::RawQuery,
-    Json(request): Json<CompileRequest>,
+    Json(request): Json<Build>,
 ) -> Result<impl IntoResponse> {
+    let (request, schemas) = request.split();
     let id = &request.identity;
     if id.document.workspace.0 != "demo"
         || !EXAMPLES
@@ -149,7 +150,7 @@ async fn project(
         Some("projection=raw") => compile::Projection::Raw,
         _ => return Err(Error::InvalidRequest.into()),
     };
-    run_projection(host, request, projection).await
+    run_projection(host, request, schemas, projection).await
 }
 
 // Only bind draft bytes provided by this tab. No persistent version exists
