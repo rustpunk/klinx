@@ -666,6 +666,23 @@ test("a comment stays with the step it is in", () => {
   expect(removeItem(less, at(parse(less), "nodes") as Sequence, 1)).toBe(less.replace("  - b: 2\n", ""));
 });
 
+test("a line of spaces does not join the text before a removed step", () => {
+  for (const mark of ["|", "|-", "|+", ">", ">-", ">+", "|2"])
+    for (const eol of ["\n", "\r\n"])
+      for (const spaces of ["", "    ", "      ", "       ", "            "])
+        for (const rest of ["", "\n", "\n\n", "\n  - d: 3\n", "\n# about d\n  - d: 3\n", "\nother: 1\n"])
+          for (const own of ["  - c: 2\n", "  - c: |\n      two\n"]) {
+            const before = `a:\n  - b: ${mark}\n      one\n`.replaceAll("\n", eol);
+            const text = before + `${own}${spaces}${rest}`.replaceAll("\n", eol);
+            const less = removeItem(text, at(parse(text), "a") as Sequence, 1)!;
+            const where = JSON.stringify(text);
+            expect(less.startsWith(before), where).toBe(true);
+            // Of what followed, only lines that would be read as text may go.
+            expect(less.slice(before.length).trim(), where).toBe(rest.replaceAll("\n", eol).trim());
+            expect(less, where).not.toMatch(/^ {7,}\r?$/m);
+          }
+});
+
 test("a decimal field is compared with an exact value", () => {
   const write = (source: string, type?: string, part = {}) =>
     expression({ tests: [typed({ ...condition(source)!.tests[0], ...part }, type)], join: "and" });

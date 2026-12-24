@@ -175,6 +175,12 @@ impl Host {
 
     pub(crate) fn into_server(self) -> (Router, impl FnOnce()) {
         let app = Arc::new(self);
+        #[cfg(feature = "debugger")]
+        tokio::spawn(trial::sweep(
+            Arc::downgrade(&app),
+            trial::SWEEP,
+            trial::LIFETIME,
+        ));
         let routes = if app.provider.is_some() {
             Router::new().route("/oidc/start", post(oidc::start))
         } else {
@@ -398,6 +404,8 @@ fn issue(
     sessions.retain(|_, s| s.expires > now);
     if let Some(key) = host.key(headers) {
         sessions.remove(&key);
+        #[cfg(feature = "debugger")]
+        host.trials.end(key);
     }
     if sessions.len() >= 256 {
         return Err(Error::Unavailable.into());
@@ -433,6 +441,8 @@ async fn logout(State(host): State<App>, headers: HeaderMap) -> Result<impl Into
             .lock()
             .map_err(|_| Error::Unavailable)?
             .remove(&key);
+        #[cfg(feature = "debugger")]
+        host.trials.end(key);
     }
     Ok((
         [(

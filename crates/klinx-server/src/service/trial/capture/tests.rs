@@ -1954,6 +1954,44 @@ fn a_run_is_given_only_to_the_session_and_document_it_belongs_to() {
     assert!(kept.get(&owner("ann", "first"), &id).is_ok());
     assert!(kept.get(&owner("ben", "first"), &id).is_err());
     assert!(kept.get(&owner("ann", "second"), &id).is_err());
+    let other = kept.keep(owner("ben", "first"), readings(1)).ok().unwrap();
+    kept.end(blake3::hash(b"ann"));
+    assert!(kept.get(&owner("ann", "first"), &id).is_err());
+    assert!(kept.get(&owner("ben", "first"), &other).is_ok());
+}
+
+/// The records of a test may be private. They must not stay on a server that
+/// nobody uses.
+#[tokio::test]
+async fn an_expired_run_is_dropped_without_another_request() {
+    use crate::service::{Host, trial};
+    use std::{sync::Arc, time::Duration};
+    let owner = trial::Owner {
+        session: None,
+        document: klinx_api::DocumentId {
+            workspace: klinx_api::WorkspaceId("demo".into()),
+            path: klinx_api::WorkspacePath::try_from("pipeline.yaml").unwrap(),
+        },
+    };
+    let host = Arc::new(Host::new("http://127.0.0.1:5555".into()));
+    let id = host.trials.keep(owner, readings(1)).ok().unwrap();
+    let held = Arc::downgrade(&host.trials.0.lock().unwrap()[&id].capture);
+    let (tick, long) = (Duration::from_millis(1), Duration::from_secs(60));
+    let idle = tokio::spawn(trial::sweep(Arc::downgrade(&host), tick, long));
+    tokio::time::sleep(20 * tick).await;
+    assert!(held.upgrade().is_some());
+    idle.abort();
+    let sweep = tokio::spawn(trial::sweep(Arc::downgrade(&host), tick, Duration::ZERO));
+    tokio::time::timeout(long, async {
+        while held.upgrade().is_some() {
+            tokio::time::sleep(tick).await;
+        }
+    })
+    .await
+    .unwrap();
+    // It must not keep a stopped server alive either.
+    drop(host);
+    tokio::time::timeout(long, sweep).await.unwrap().unwrap();
 }
 
 /// Without this, a crash would be blamed on the size of the test.

@@ -15,7 +15,8 @@ use capture::{Capture, Clause, Problem, Sort};
 
 /// Long enough for the largest files over a slow connection.
 const UPLOAD: Duration = Duration::from_secs(120);
-const LIFETIME: Duration = Duration::from_secs(30 * 60);
+pub(super) const LIFETIME: Duration = Duration::from_secs(30 * 60);
+pub(super) const SWEEP: Duration = Duration::from_secs(60);
 /// Drafts are tested often. Keep a few so a client can compare two of them.
 const PER_OWNER: usize = 8;
 /// Over all sessions. The oldest run makes room for a new one.
@@ -38,9 +39,23 @@ struct Held {
 pub(super) struct Trials(Mutex<HashMap<String, Held>>);
 
 impl Trials {
+    fn retain(&self, keep: impl Fn(&Held) -> bool) {
+        let mut held = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        held.retain(|_, h| keep(h));
+    }
+
+    fn expire(&self, after: Duration) {
+        self.retain(|h| h.used.elapsed() < after);
+    }
+
+    /// Nobody can read the runs of a session once it has ended.
+    pub(super) fn end(&self, session: blake3::Hash) {
+        self.retain(|h| h.owner.session != Some(session));
+    }
+
     fn keep(&self, owner: Owner, capture: Capture) -> Result<String> {
+        self.expire(LIFETIME);
         let mut held = self.0.lock().map_err(|_| Error::Unavailable)?;
-        held.retain(|_, h| h.used.elapsed() < LIFETIME);
         // The public demo has no sessions, and its visitors are told apart only
         // by the random id of their run. They share the overall limits, so a
         // busy demo can let go of a run early. The client then repeats it.
@@ -75,8 +90,8 @@ impl Trials {
     }
 
     fn get(&self, owner: &Owner, id: &str) -> Result<Arc<Capture>> {
+        self.expire(LIFETIME);
         let mut held = self.0.lock().map_err(|_| Error::Unavailable)?;
-        held.retain(|_, h| h.used.elapsed() < LIFETIME);
         // One answer for "expired" and "not yours".
         let found = held
             .get_mut(id)
@@ -84,6 +99,16 @@ impl Trials {
             .ok_or(Error::NotFound)?;
         found.used = Instant::now();
         Ok(found.capture.clone())
+    }
+}
+
+/// Let go of expired runs also while nobody starts or reads one. Ends with
+/// the server.
+pub(super) async fn sweep(host: std::sync::Weak<Host>, every: Duration, after: Duration) {
+    loop {
+        tokio::time::sleep(every).await;
+        let Some(host) = host.upgrade() else { return };
+        host.trials.expire(after);
     }
 }
 
@@ -362,7 +387,16 @@ async fn execute(
                         Some(why) => json!({"refused": {"together": why}}),
                         None => capture.summary(&[]).ok_or(Error::Unavailable)?,
                     };
+                    let session = owner.session;
                     let id = host.trials.keep(owner, capture).map_err(|f| f.0)?;
+                    // It may have ended while the test ran.
+                    if let Some(key) = session
+                        && !(host.sessions.lock().map_err(|_| Error::Unavailable)?)
+                            .contains_key(&key)
+                    {
+                        host.trials.end(key);
+                        return Err(Error::Unauthenticated);
+                    }
                     result["trial"] = json!(id);
                     result["inputs"] = json!(used);
                     result["lifetime_seconds"] = json!(LIFETIME.as_secs());

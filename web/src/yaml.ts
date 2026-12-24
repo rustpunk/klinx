@@ -422,6 +422,11 @@ function removeLines(text: string, node: Item, before?: Yaml) {
   else if (blank && /(^|\n)[ \t]*\r?\n$/.test(text.slice(0, start))) end += blank[0].length;
   // A comment that stays behind would become a part of the text before it.
   const block = ends(before);
+  // So would a line of spaces that is longer than its indentation.
+  let longer = 0;
+  for (const line of block ? text.slice(end).matchAll(/([ \t]*)(?:\r?\n|$)/gy) : [])
+    if (line[1].length > block!.depth) longer = line.index + line[0].length;
+  end += longer;
   const next = /^(?:[ \t]*\r?\n)*( *)#/.exec(text.slice(end));
   if (block && next && next[1].length >= block.depth && !/^\s*#/m.test(text.slice(before!.to, start))) return;
   return text.slice(0, start) + text.slice(end);
