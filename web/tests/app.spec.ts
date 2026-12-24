@@ -461,6 +461,49 @@ nodes:
   }, text, text);
 });
 
+test("runs on different files are never compared", async ({ page }) => {
+  const saved = `pipeline: { name: shares }
+error_handling: { strategy: continue }
+nodes:
+  - type: source
+    name: items
+    config: { name: items, type: csv, path: ./items.csv, correlation_key: g, schema: [{ name: g, type: string }, { name: v, type: int }] }
+  - type: transform
+    name: calc
+    input: items
+    config:
+      cxl: |
+        emit w = 10 / v
+  - type: sink
+    name: out
+    input: calc
+    config: { name: out, type: csv, path: ./out.csv }
+`;
+  await workspace(async (at) => {
+    await signIn(page, at);
+    await button(page, "Form").click();
+    await row(page, "items").locator(".stage-name").click();
+    const choose = (rows: string[]) =>
+      row(page, "items").locator("input[type=file]").setInputFiles({ name: "items.csv", mimeType: "text/csv", buffer: Buffer.from(["g,v", ...rows, ""].join("\n")) });
+    await choose(["a,1", "b,2"]);
+    await tested(page);
+    await button(page, "YAML").click();
+    await page.locator(".cm-content").getByText("emit w = 10 / v").click();
+    await page.keyboard.press("Home");
+    await page.keyboard.type("filter v != 0\n");
+    await button(page, "Changes").click();
+    await expect(details(page)).toContainText("Every stage passes on the same records with this test data.");
+    // The saved version cannot be counted on this file, and the draft can.
+    await button(page, "Form").click();
+    await row(page, "items").locator(".stage-name").click();
+    await choose(["a,1", "b,2", "c,3", "d,0", "e,5", "f,6"]);
+    await expect(row(page, "out")).toContainText("5 would be written");
+    await button(page, "Changes").click();
+    await expect(details(page)).toContainText("The effect on records is known once both versions can be tested on the files you chose.");
+    await expect(details(page).locator(".effects")).toHaveCount(0);
+  }, saved, saved);
+});
+
 test("a reply that is cut short does not lose the page or the draft", async ({ page }) => {
   await workspace(async (at) => {
     await signIn(page, at);

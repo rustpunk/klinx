@@ -72,8 +72,10 @@ export function useRuns(host: Host, opened: Opened, draft: string, inputs: Input
   const [effects, setEffects] = useState<{ key: string; list?: Effect[] }>();
   const redone = useRef<string>(undefined);
   const first = earlier === undefined ? base : old;
-  const before = first.last?.text === (earlier ?? saved) ? first.last.result.trial : undefined;
-  const after = (dirty || earlier !== undefined) && last?.text === draft ? last.result.trial : undefined;
+  // Only runs on the files chosen now can be compared. One of the two may have
+  // failed on them and still hold its result from the files before.
+  const before = first.last?.text === (earlier ?? saved) && first.last.inputs === inputs ? first.last.result.trial : undefined;
+  const after = (dirty || earlier !== undefined) && last?.text === draft && last.inputs === inputs ? last.result.trial : undefined;
   const key = before && after && `${before} ${after}`;
   useEffect(() => {
     if (!key || !before || !after) return;
@@ -102,6 +104,7 @@ export function useRuns(host: Host, opened: Opened, draft: string, inputs: Input
     effects: key && effects?.key === key ? effects.list : undefined,
     /** The compared version could not be tested, so effects will not come. */
     untested:
+      waiting ||
       (!!key && effects?.key === key && !effects.list) ||
       [first.run.state, run.state].some((s) => s === "refused" || s === "failed" || s === "off"),
   };

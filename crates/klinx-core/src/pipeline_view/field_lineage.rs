@@ -736,24 +736,102 @@ pub fn timed(cxl: &str, known: &HashSet<String>) -> Timed {
         reads.visit_expr(expr);
         reads.1
     }
-    /// Whether the time of the run itself is turned into another type, in
-    /// steps that are the same in every run. That goes well always or never.
-    fn steady(expr: &Expr, known: &HashSet<String>) -> bool {
-        match expr {
-            Expr::Now { .. } => true,
-            Expr::PipelineAccess { field, .. } => &**field == "start_time",
+    /// What is known of a value made from the time of the run alone, in steps
+    /// that are the same in every run.
+    enum Clock {
+        Time,
+        /// A part of it, such as the hour.
+        Number,
+        /// Such a part as text.
+        Digits,
+        /// All of it, written in this format.
+        Text(String),
+    }
+    fn clock(expr: &Expr) -> Option<Clock> {
+        let (receiver, method, args) = match expr {
+            Expr::Now { .. } => return Some(Clock::Time),
+            Expr::PipelineAccess { field, .. } => {
+                return (&**field == "start_time").then_some(Clock::Time);
+            }
             Expr::SourceAccess { field, .. } | Expr::QualifiedSourceAccess { field, .. } => {
-                &**field == "ingestion_timestamp"
+                return (&**field == "ingestion_timestamp").then_some(Clock::Time);
             }
             Expr::MethodCall {
                 receiver,
                 method,
                 args,
                 ..
-            } => {
-                &**method != "to_bool"
-                    && !args.iter().any(|a| reads(a, known))
-                    && steady(receiver, known)
+            } => (clock(receiver)?, &**method, args),
+            _ => return None,
+        };
+        let args: Option<Vec<_>> = (args.iter())
+            .map(|a| match a {
+                Expr::Literal { value, .. } => Some(value),
+                _ => None,
+            })
+            .collect();
+        match (receiver, method, args?.as_slice()) {
+            (Clock::Time, "year" | "month" | "day" | "hour" | "minute" | "second", []) => {
+                Some(Clock::Number)
+            }
+            (Clock::Time, "add_days" | "add_months" | "add_years", [LiteralValue::Int(_)]) => {
+                Some(Clock::Time)
+            }
+            (Clock::Time, "format_date", [LiteralValue::String(format)]) => {
+                Some(Clock::Text(format.to_string()))
+            }
+            (Clock::Time, "substring", [LiteralValue::Int(0), LiteralValue::Int(10)])
+            | (Clock::Time, "left", [LiteralValue::Int(10)]) => {
+                Some(Clock::Text("%Y-%m-%d".into()))
+            }
+            (Clock::Number, "to_string", []) => Some(Clock::Digits),
+            _ => None,
+        }
+    }
+    /// The parts of a format whose every part is a number of a fixed length,
+    /// and whether there is anything between them.
+    fn numbers(format: &str) -> Option<(String, bool)> {
+        let mut parts = String::new();
+        let mut between = false;
+        let mut rest = format.chars();
+        while let Some(c) = rest.next() {
+            if c != '%' {
+                between = true;
+                continue;
+            }
+            parts.push(rest.next().filter(|part| "YmdHMSjy".contains(*part))?);
+        }
+        Some((parts, between))
+    }
+    /// Whether turning the time of the run into another type goes well in
+    /// every run or in none. Only what is certain of that counts.
+    fn steady(expr: &Expr) -> bool {
+        let Expr::MethodCall {
+            receiver,
+            method,
+            args,
+            ..
+        } = expr
+        else {
+            return false;
+        };
+        match (clock(receiver), &**method) {
+            (Some(Clock::Number | Clock::Digits), "to_int" | "to_float" | "to_decimal") => true,
+            (Some(Clock::Text(format)), "to_int" | "to_float" | "to_decimal") => numbers(&format)
+                .is_some_and(|(parts, between)| !between && (1..=8).contains(&parts.len())),
+            (Some(Clock::Text(format)), "to_date" | "to_datetime") => {
+                let same = match args.as_slice() {
+                    [] => format == "%Y-%m-%d" || format == "%Y-%m-%dT%H:%M:%S",
+                    [
+                        Expr::Literal {
+                            value: LiteralValue::String(read),
+                            ..
+                        },
+                    ] => **read == *format,
+                    _ => false,
+                };
+                same && numbers(&format)
+                    .is_some_and(|(parts, _)| ['Y', 'm', 'd'].iter().all(|p| parts.contains(*p)))
             }
             _ => false,
         }
@@ -831,7 +909,7 @@ pub fn timed(cxl: &str, known: &HashSet<String>) -> Timed {
                     let late = given || self.reads(receiver);
                     (late && each && closures.any(|c| self.fails(c)))
                         || (given && &**method == "format_date")
-                        || (late && (self.converts)(method) && !steady(expr, self.known))
+                        || (late && (self.converts)(method) && !steady(expr))
                 }
                 Expr::IfThenElse {
                     condition,
@@ -1855,12 +1933,38 @@ nodes:
             ("emit a = at.to_int()", true),
             ("emit a = at.to_string()", false),
             ("emit a = $pipeline.execution_id.left(1).to_int()", true),
-            // The time itself always converts, or never does.
+            // Some of what is made from the time always converts, or never does.
             (
                 "emit a = $pipeline.start_time.substring(0, 10).to_date()",
                 false,
             ),
             ("emit a = now.format_date(\"%Y%m%d\").to_int()", false),
+            ("emit a = now.hour().to_string().to_int()", false),
+            (
+                "emit a = now.format_date(\"%d/%m/%Y\").to_date(\"%d/%m/%Y\")",
+                false,
+            ),
+            ("emit a = now.format_date(\"%Y-%m-%d\").to_date()", false),
+            // Other text only does on some days.
+            (
+                "emit a = now.day().to_string().substring(1, 1).to_int()",
+                true,
+            ),
+            (
+                "emit a = now.format_date(\"2023-%m-%d\").to_date(\"%Y-%m-%d\")",
+                true,
+            ),
+            (
+                "emit a = now.format_date(\"%Y-%d-%m\").to_date(\"%Y-%m-%d\")",
+                true,
+            ),
+            (
+                "emit a = now.format_date(\"2023-%m-%d\").to_date(\"2023-%m-%d\")",
+                true,
+            ),
+            ("emit a = now.format_date(\"%e\").to_int()", true),
+            ("emit a = now.format_date(\"%B\").to_int()", true),
+            ("emit a = now.second().to_string().to_date(\"%S\")", true),
             ("emit a = now.second().to_string().to_bool()", true),
             ("emit a = now.format_date(at)", true),
             // Or it decides whether something that can fail is worked out.

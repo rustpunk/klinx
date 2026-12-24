@@ -468,7 +468,7 @@ export function Changes({
     <>
       <div className="stack tight">
         <h2>{since ? "What changed since that version" : "What your changes do"}</h2>
-        <p className="hint">{effects ? `Compared with ${since ?? "the saved version"}, on the same test data. This covers the records each stage passes on, not how files are written or which records are rejected.` : running ? "Testing both versions…" : "The effect on records is known once the draft can be tested."}</p>
+        <p className="hint">{effects ? `Compared with ${since ?? "the saved version"}, on the same test data. This covers the records each stage passes on, not how files are written or which records are rejected.` : running ? "Testing both versions…" : "The effect on records is known once both versions can be tested on the files you chose."}</p>
       </div>
       {pick}
       {effects && !effects.length && <p>Every stage passes on the same records with this test data.</p>}
