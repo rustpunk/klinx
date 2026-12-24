@@ -43,7 +43,20 @@ function relink(text: string, changes: { at: Scalar; to: string }[]) {
     .reduce((t, c) => setScalar(t, c.at, c.to), text);
 }
 
-const spell = (i: Input) => (i.port ? `${i.stage}.${i.port}` : i.stage);
+const spell = (i: Input) => (i.port ? `${i.stage}.${i.port}` : i.at.value);
+
+/** Whether each step of the changed text reads what it should. A bare name can
+ * mean another output for a step of another name. */
+function reads(text: string, expected: { [name: string]: string[] }) {
+  const now = read(text)?.stages;
+  return now?.length === Object.keys(expected).length && now.every((s) => s.inputs.map(source).join("\n\n") === expected[s.name]?.join("\n\n"));
+}
+
+const source = (i: { stage: string; port?: string }) => `${i.stage}\n${i.port ?? ""}`;
+
+/** What every step reads when some of their inputs are joined to another. */
+const joined = (pipeline: Pipeline, moved: Input[], to: { stage: string; port?: string }) =>
+  Object.fromEntries(pipeline.stages.map((s) => [s.name, s.inputs.map((i) => source(moved.some((m) => m.at.from === i.at.from) ? to : i))]));
 
 export type NewStep = {
   name: string;
@@ -75,41 +88,31 @@ export function insert(
 ): Edit {
   if (pipeline.stages.some((s) => s.hidden)) return;
   const from = port ? `${after.name}.${port}` : after.name;
-  const linked =
-    step.kind === "sink"
-      ? text
-      : relink(
-          text,
-          pipeline.stages.flatMap((s) =>
-            s.inputs
-              .filter((i) => i.stage === after.name && i.port === port)
-              .map((i) => ({ at: i.at, to: step.name })),
-          ),
-        );
+  const moved = step.kind === "sink" ? [] : pipeline.stages.flatMap((s) => s.inputs.filter((i) => i.stage === after.name && i.port === port));
+  const linked = relink(text, moved.map((i) => ({ at: i.at, to: step.name })));
   // The references moved the offsets, so find the list again.
   const now = read(linked);
   if (!now) return;
   const gap = /\n[ \t]*\r?\n[ \t]*(#.*\n[ \t]*)*- /.test(text.slice(now.list.from)) ? "\n" : "";
-  return grown(pipeline, step, insertItem(linked, now.list, after.index, gap + entry(step, from)));
+  return grown(pipeline, step, insertItem(linked, now.list, after.index, gap + entry(step, from)), moved, { stage: after.name, port });
 }
 
-/** The text, if it has the new step and all the others. */
-function grown(pipeline: Pipeline, step: NewStep, text: Edit): Edit {
-  const now = text === undefined ? undefined : read(text);
-  const all = [...pipeline.stages.map((s) => s.name), step.name].sort();
-  const has = now?.stages.map((s) => s.name).sort();
-  return has && all.length === has.length && all.every((name, i) => name === has[i]) ? text : undefined;
+/** The text, if it has the new step and all the others, and each reads what
+ * it should. */
+function grown(pipeline: Pipeline, step: NewStep, text: Edit, moved: Input[], from: { stage: string; port?: string }): Edit {
+  const own = [source(from), ...(step.lookup ? [source({ stage: step.lookup })] : [])];
+  const all = joined(pipeline, moved, { stage: step.name });
+  return text !== undefined && !(step.name in all) && reads(text, { ...all, [step.name]: own }) ? text : undefined;
 }
 
 /** Put a step in front of one that writes its records. */
 export function insertBefore(text: string, pipeline: Pipeline, stage: Stage, step: NewStep): Edit {
   const input = stage.inputs[0];
-  const source = pipeline.stages.find((s) => s.name === input?.stage);
-  if (!input || !source || stage.hidden) return;
+  if (!input || !pipeline.stages.some((s) => s.name === input.stage) || stage.hidden) return;
   const linked = relink(text, [{ at: input.at, to: step.name }]);
   const now = read(linked);
   if (!now) return;
-  return grown(pipeline, step, insertItem(linked, now.list, stage.index - 1, "\n" + entry(step, spell(input))));
+  return grown(pipeline, step, insertItem(linked, now.list, stage.index - 1, "\n" + entry(step, spell(input))), [input], input);
 }
 
 /** The input whose records go on when the step is gone. */
@@ -128,18 +131,13 @@ export function removable(pipeline: Pipeline, stage: Stage) {
 export function remove(text: string, pipeline: Pipeline, stage: Stage): Edit {
   if (!removable(pipeline, stage)) return;
   const kept = main(stage);
-  const linked = kept
-    ? relink(
-        text,
-        pipeline.stages.flatMap((s) =>
-          s.inputs
-            .filter((i) => i.stage === stage.name)
-            .map((i) => ({ at: i.at, to: spell(kept) })),
-        ),
-      )
-    : text;
+  const moved = kept ? pipeline.stages.flatMap((s) => s.inputs.filter((i) => i.stage === stage.name)) : [];
+  const linked = relink(text, kept ? moved.map((i) => ({ at: i.at, to: spell(kept) })) : []);
   const now = read(linked);
-  return now && removeItem(linked, now.list, stage.index);
+  if (!now) return;
+  const { [stage.name]: _, ...rest } = joined(pipeline, moved, kept ?? stage.inputs[0]);
+  const next = removeItem(linked, now.list, stage.index);
+  return next !== undefined && reads(next, rest) ? next : undefined;
 }
 
 export function freeName(pipeline: Pipeline, base: string) {

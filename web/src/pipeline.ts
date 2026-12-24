@@ -6,6 +6,7 @@ import type { Mapping, Scalar, Sequence, Yaml } from "./yaml";
 
 export type Input = {
   stage: string;
+  /** The named output it reads, also where the text leaves the name out. */
   port?: string;
   /** The name a lookup gives this input in its expressions. */
   role?: string;
@@ -119,6 +120,14 @@ export function read(text: string): Pipeline | undefined {
       lastLine: lineOf(text, to),
     });
   }
+  // The engine lets a step read a split by its bare name, and gives it the
+  // branch that has the step's own name. Any other name stands for the rest.
+  for (const s of authored)
+    for (const input of s.inputs) {
+      const from = authored.find((a) => a.name === input.stage);
+      const named = input.port ?? s.name;
+      if (from) input.port = from.ports.includes(named) ? named : undefined;
+    }
   const stages: Stage[] = [];
   const waiting = [...authored];
   while (waiting.length) {

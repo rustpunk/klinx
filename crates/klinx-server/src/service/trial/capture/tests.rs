@@ -1216,6 +1216,10 @@ fn a_total_that_differs_from_the_engines_is_not_presented_as_complete() {
         let capture = Capture::within(4 << 20, report(written), row.as_bytes()).unwrap();
         let all = capture.summary(&[]).unwrap();
         assert_eq!(all["stages"][1]["seen"], seen, "{written:?}");
+        // A comparison cannot rest on counts that are not complete either.
+        let effects = capture.compare(&capture);
+        let doubt = json!([{"stage": "b", "change": "uncounted"}]);
+        assert_eq!(effects, if seen { json!([]) } else { doubt });
     }
 }
 
@@ -1285,6 +1289,67 @@ fn step(name: &str, input: &str, cxl: &str) -> String {
     format!(
         "  - type: transform\n    name: {name}\n    input: {input}\n    config:\n      cxl: |\n        {cxl}\n"
     )
+}
+
+/// The engine gives a step that reads a split by its bare name the branch that
+/// has the step's name, or the records a Cull removes.
+#[test]
+fn a_bare_name_reads_what_the_engine_gives_it() {
+    let route = "  - type: route\n    name: r\n    input: a\n    config:\n      mode: exclusive\n      conditions: { high: 'v > 2' }\n      default: low\n";
+    let cull = "  - type: cull\n    name: r\n    input: a\n    config:\n      partition_by: [k]\n      removed_to: high\n      rules: [{ name: big, drop_group_when: 'max(v) > 2' }]\n";
+    let look = |from: &str| {
+        format!(
+            "  - type: combine\n    name: high\n    input: {{ l: {from}, f: b }}\n    config:\n      where: 'l.k == f.k'\n      match: first\n      on_miss: null_fields\n      cxl: |\n        emit k = l.k\n        emit w = f.v\n      propagate_ck: driver\n"
+        )
+    };
+    let join = |from: &str| {
+        format!(
+            "  - type: merge\n    name: high\n    inputs: [{from}, b]\n    config: {{ mode: concat }}\n"
+        )
+    };
+    let inputs = [("a", "k,v\n1,1\n2,2\n3,3\n4,4\n5,5\n"), ("b", "k,v\n3,9\n")];
+    let table = |name: &str| source(name, &[("k", "string"), ("v", "int")]);
+    let test = |split: &str, reader: &str| {
+        let other = if split == route { "r.low" } else { "r" };
+        let nodes = [
+            table("a"),
+            table("b"),
+            split.into(),
+            reader.into(),
+            sink("rest", other),
+            sink("b_out", "b"),
+        ];
+        let capture = run(&pipeline(&nodes.concat()), &inputs);
+        let all = capture.summary(&[]).unwrap();
+        assert!(
+            all["stages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|s| s["seen"] == true),
+            "{all:#}"
+        );
+        (capture, all)
+    };
+    for split in [route, cull] {
+        for make in [
+            &(|from: &str| sink("high", from)) as &dyn Fn(&str) -> String,
+            &|from: &str| step("high", from, "emit k = k") + &sink("out", "high"),
+            &|from: &str| look(from) + &sink("out", "high"),
+            &|from: &str| join(from) + &sink("out", "high"),
+        ] {
+            let (bare, short) = test(split, &make("r"));
+            let (named, long) = test(split, &make("r.high"));
+            assert_eq!(short, long);
+            assert_eq!(bare.compare(&named), json!([]));
+        }
+        let (_, all) = test(split, &sink("high", "r"));
+        is(&all, "high", &[("written", 3)]);
+        is(&all, "rest", &[("written", 2)]);
+    }
+    // The main output of a Cull has a name too.
+    let (_, all) = test(cull, &(sink("high", "r") + &sink("kept", "r.main")));
+    is(&all, "kept", &[("written", 2)]);
 }
 
 /// Visits sent two ways, joined again, then checked.
@@ -1796,10 +1861,12 @@ fn counts_after_a_total_that_cannot_be_worked_out_are_not_vouched_for() {
     is(&all, "raw", &[("written", 10)]);
     // The same draft again, and one that does change a step.
     for draft in [draft("emit mean = mean"), draft("emit mean = 1")] {
-        let expected: Vec<_> = after
+        let mut expected: Vec<_> = after
             .iter()
             .map(|stage| json!({"stage": stage, "change": "unknown"}))
             .collect();
+        // What the outputs wrote together does not add up, so none is known.
+        expected.push(json!({"stage": "raw", "change": "uncounted"}));
         assert_eq!(saved.compare(&run(&draft, &inputs)), json!(expected));
     }
 }

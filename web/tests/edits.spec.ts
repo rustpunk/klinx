@@ -406,3 +406,35 @@ test("a step is never added inside a text that ends the one before", () => {
     expect(read(next!)!.stages.map((s) => s.name), value).toEqual(["a", "c", "b"]);
   }
 });
+
+/** The engine gives a step that reads a split by its bare name the branch that
+ * has the step's name. */
+test("steps are joined to the output that a bare name stands for", () => {
+  const start = "nodes:\n  - type: source\n    name: a\n    config: { name: a }\n";
+  const cull = "  - type: cull\n    name: r\n    input: a\n    config: { removed_to: gone }\n";
+  const sink = (name: string, input: string) => `  - type: sink\n    name: ${name}\n    input: ${input}\n    config: { name: ${name} }\n`;
+  const reads = (text: string | undefined) => Object.fromEntries(read(text!)!.stages.map((s) => [s.name, s.inputs.map((i) => [i.stage, i.port].filter(Boolean).join(".")).join()]));
+  const by = (text: string, name: string) => read(text)!.stages.find((s) => s.name === name)!;
+  const step = (name: string) => ({ name, kind: "transform", body: "cxl: filter x" });
+
+  const bare = orders.replace("route_priority.priority_report", "route_priority");
+  expect(bare).not.toBe(orders);
+  expect(reads(bare)).toEqual(reads(orders));
+  const after = insert(bare, read(bare)!, by(bare, "route_priority"), "priority_report", step("fewer"));
+  expect(reads(after)).toMatchObject({ fewer: "route_priority.priority_report", priority_report: "fewer" });
+  const before = insertBefore(bare, read(bare)!, by(bare, "priority_report"), step("fewer"));
+  expect(reads(before)).toEqual(reads(after));
+
+  const text = start + cull + sink("gone", "r") + sink("kept", "r");
+  expect(reads(text)).toMatchObject({ gone: "r.gone", kept: "r" });
+  const main = insert(text, read(text)!, by(text, "r"), undefined, step("fewer"));
+  expect(reads(main)).toMatchObject({ gone: "r.gone", fewer: "r", kept: "fewer" });
+
+  // Here a bare name would come to mean the other output.
+  const step2 = "  - type: transform\n    name: t\n    input: r\n    config: { cxl: filter x }\n";
+  const between = start + cull + sink("lost", "r.gone") + step2 + sink("gone", "t");
+  expect(remove(between, read(between)!, by(between, "t"))).toBeUndefined();
+  const free = start + cull + sink("lost", "r.gone") + sink("kept", "r");
+  expect(insert(free, read(free)!, by(free, "r"), undefined, step("gone"))).toBeUndefined();
+  expect(insert(free, read(free)!, by(free, "r"), undefined, step("fewer"))).toBeTruthy();
+});

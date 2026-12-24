@@ -1727,6 +1727,10 @@ impl Capture {
                 all.push(json!({"stage": name, "change": "unknown"}));
                 continue;
             }
+            if !old.seen || !level.seen {
+                all.push(json!({"stage": name, "change": "uncounted"}));
+                continue;
+            }
             let count = |l: &Level| {
                 l.events
                     .iter()

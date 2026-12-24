@@ -447,6 +447,7 @@ fn run(most: u64, pass: Pass, request: &Request, root: &Path) -> Outcome {
     let named = config.clone();
     use_own_files(&mut config);
     let mut stages: Vec<Stage> = config.nodes.iter().map(|n| stage(&n.value)).collect();
+    settle_ports(&mut stages);
     trace(&config, &mut stages);
     let varies = varies(&config, &stages);
     let written = compile(&config)?;
@@ -475,7 +476,7 @@ fn run(most: u64, pass: Pass, request: &Request, root: &Path) -> Outcome {
             for tap in &mut taps {
                 tap.decimals = decimals(&written, &stages[tap.stage].name);
             }
-            if attach(&request.text, &config, &taps)
+            if attach(&request.text, &config, &stages, &taps)
                 .and_then(|c| c.compile(&context).ok())
                 .is_none()
             {
@@ -483,7 +484,7 @@ fn run(most: u64, pass: Pass, request: &Request, root: &Path) -> Outcome {
                     tap.decimals.clear();
                 }
                 taps.retain(|tap| {
-                    attach(&request.text, &config, std::slice::from_ref(tap))
+                    attach(&request.text, &config, &stages, std::slice::from_ref(tap))
                         .is_some_and(|c| c.compile(&context).is_ok())
                 });
             }
@@ -495,7 +496,7 @@ fn run(most: u64, pass: Pass, request: &Request, root: &Path) -> Outcome {
                     stage.outputs[tap.output].table = Some(index);
                 }
             }
-            let tapped = attach(&request.text, &config, &taps).ok_or_else(|| {
+            let tapped = attach(&request.text, &config, &stages, &taps).ok_or_else(|| {
                 Refusal::Invalid("The test outputs could not be attached.".into())
             })?;
             tables = taps.iter().map(|_| Shared::default()).collect();
@@ -901,6 +902,27 @@ fn messages(all: &[clinker_core_types::Diagnostic]) -> String {
         .map(|d| format!("{} {}", d.code, d.message))
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// Name the output that each input reads, as the engine does. A stage that
+/// reads a split by its bare name gets the branch it shares its name with, and
+/// the same holds for the records a Cull removes. A name that is no output
+/// stands for the main one, which a Route does not have.
+fn settle_ports(stages: &mut [Stage]) {
+    let outputs: HashMap<String, Vec<String>> = stages
+        .iter()
+        .map(|s| {
+            let ports = s.outputs.iter().filter_map(|o| o.port.clone());
+            (s.name.clone(), ports.collect())
+        })
+        .collect();
+    for stage in stages {
+        for input in &mut stage.inputs {
+            let named = input.port.take().unwrap_or_else(|| stage.name.clone());
+            let known = outputs.get(&input.stage);
+            input.port = Some(named).filter(|n| known.is_some_and(|k| k.contains(n)));
+        }
+    }
 }
 
 fn stage(node: &PipelineNode) -> Stage {
@@ -1327,7 +1349,12 @@ fn names_folder(path: &Path) -> bool {
     path.as_os_str().as_encoded_bytes().ends_with(b"/") || path.file_name().is_none()
 }
 
-fn attach(text: &str, original: &PipelineConfig, taps: &[Tap]) -> Option<PipelineConfig> {
+fn attach(
+    text: &str,
+    original: &PipelineConfig,
+    stages: &[Stage],
+    taps: &[Tap],
+) -> Option<PipelineConfig> {
     // Names come from the parsed draft. Serialize them as JSON strings, which
     // YAML also accepts, so no name can add syntax of its own.
     let mut extra = String::from("pipeline: { name: t }\nnodes:\n");
@@ -1355,6 +1382,16 @@ fn attach(text: &str, original: &PipelineConfig, taps: &[Tap]) -> Option<Pipelin
         let mut copy = original.nodes[tap.stage].clone();
         if let PipelineNode::Combine { header, config } = &mut copy.value {
             header.name.clone_from(&tap.from);
+            // What a bare name reads can depend on the name of the reader.
+            for (input, read) in header.input.values_mut().zip(&stages[tap.stage].inputs) {
+                input.value = match read.port.clone() {
+                    Some(port) => NodeInput::Port {
+                        node: read.stage.clone(),
+                        port,
+                    },
+                    None => NodeInput::Single(read.stage.clone()),
+                };
+            }
             config.on_miss = OnMiss::Skip;
             // One found record is enough to tell. Trying all of them matters
             // where the draft does, because the first can fail.
