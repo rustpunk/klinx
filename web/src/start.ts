@@ -73,6 +73,23 @@ function separator(text: string) {
   return best.by;
 }
 
+/** A file that seems to have one column, because its first row has another
+ * number of cells than most of the others. */
+function misfit(text: string) {
+  for (const by of SEPARATORS) {
+    const all = records(text, by);
+    const names: number = all.next().value?.length ?? 0;
+    const widths = new Map<number, number>();
+    let rows = 0;
+    for (const row of all) {
+      widths.set(row.length, (widths.get(row.length) ?? 0) + 1);
+      if (++rows === TRIED) break;
+    }
+    const [cells, most] = [...widths].reduce((a, b) => (b[1] > a[1] ? b : a), [0, 0]);
+    if (names > 1 && cells > 1 && most * 2 > rows) return { names, cells };
+  }
+}
+
 function isDay(text: string) {
   const at = DATE.test(text) ? new Date(`${text}T00:00:00Z`) : undefined;
   // Browsers move 30 February into March or give no date at all.
@@ -104,6 +121,8 @@ export function readCsv(file: string, text: string): Csv {
   const all = records(text, delimiter);
   const head: string[] = all.next().value ?? [];
   if (!head.length || text.includes("\0")) throw new Error(`${file} does not hold any rows of text. Choose a CSV file.`);
+  const cut = head.length === 1 && misfit(text);
+  if (cut) throw new Error(`The first row of ${file} names ${count(cut.names)} columns, but most rows below it have ${count(cut.cells)} cells. ${cut.cells > cut.names ? "Name every column, or remove the extra separators at the end of the rows." : "Remove the names of columns that the rows do not have, or add the empty cells."}`);
   const blank = head.findIndex((h) => !h.trim());
   if (blank >= 0) throw new Error(`Column ${count(blank + 1)} of ${file} has no name. The first row must name every column.`);
   const twice = head.find((h, i) => head.indexOf(h) < i);

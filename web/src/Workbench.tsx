@@ -338,7 +338,10 @@ export function Workbench({
       if (!(e.metaKey || e.ctrlKey)) return;
       const typing = e.target instanceof HTMLElement && !!e.target.closest("input, textarea, .cm-editor");
       const key = e.key.toLowerCase();
-      if (key === "s") {
+      if (save.busy) {
+        // What is being saved must stay what is shown.
+        if (key === "s" || key === "z") e.preventDefault();
+      } else if (key === "s") {
         e.preventDefault();
         if (unsaved) review();
       } else if (!typing && key === "z") {
@@ -349,7 +352,7 @@ export function Workbench({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [unsaved, undo, redo]);
+  }, [unsaved, undo, redo, save.busy]);
 
   useEffect(() => {
     if (!unsaved) return;

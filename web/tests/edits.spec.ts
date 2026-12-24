@@ -752,6 +752,9 @@ test("the separator is the one that the records use", () => {
   expect(names("a;b\n")).toEqual([";", "a", "b"]);
   // A few short records do not make it a file of one column.
   expect(names("a,b\n1,2\n3,4\n5\n")).toEqual([",", "a", "b"]);
+  // Records that all have another number of cells do, and that is a mistake.
+  expect(() => names("id,n\n1,2,\n3,4,\n")).toThrow("The first row of t.csv names 2 columns, but most rows below it have 3 cells. Name every column");
+  expect(() => names("a;b;c\n1;2\n3;4\n")).toThrow("names 3 columns, but most rows below it have 2 cells. Remove the names");
 });
 
 test("columns are typed only by what every record holds", () => {

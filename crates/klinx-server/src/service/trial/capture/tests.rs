@@ -1923,6 +1923,18 @@ fn a_source_that_counts_the_age_of_its_files_can_end_differently_later() {
 }
 
 #[test]
+fn a_file_that_a_source_lists_twice_is_read_twice() {
+    let text = found_by("paths: [./in/a.csv, in/a.csv]");
+    let capture = given(
+        MAX_RECORDS,
+        &text,
+        [("visits".to_owned(), vec![upload("a.csv", "id\n1\n")])].into(),
+    )
+    .unwrap();
+    is(&capture.summary(&[]).unwrap(), "out", &[("written", 2)]);
+}
+
+#[test]
 fn files_that_a_source_would_not_read_are_refused() {
     let two = [upload("a.csv", "id\n1\n"), upload("b.csv", "id\n2\n")];
     for (settings, expected) in [

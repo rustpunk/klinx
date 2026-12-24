@@ -312,7 +312,7 @@ function Source(props: FormProps) {
           {used.guessed && <span className="hint">A browser does not tell which folder a file is in, so this one is a guess.</span>}
           {used.by_start && (
             <span className="hint">
-              This is for a run that is started in the folder of the pipeline. Started elsewhere, or with ./ before the name of the pipeline, its <span className="code">exclude</span> leaves out other files. One that begins with <span className="code">**/</span> is the same for all.
+              This is for a run that is started in the folder of the pipeline. Started in another way, such as from the folder above, its <span className="code">exclude</span> can leave out other files. One that begins with <span className="code">**/</span> is the same for all.
             </span>
           )}
           {used.tied && <span className="hint">Some of the files were changed in the same millisecond. A real run may take them in another order.</span>}

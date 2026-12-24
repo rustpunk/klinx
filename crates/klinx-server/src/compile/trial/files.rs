@@ -277,7 +277,7 @@ fn places(source: &SourceConfig, uploads: &[Upload]) -> Result<Vec<(String, usiz
             let mut missing = vec![];
             for path in several {
                 let wanted = name(path);
-                let taken = |place: &str| name(place) == wanted && place != path.as_str();
+                let taken = |place: &str| name(place) == wanted && !same(place, Path::new(path));
                 if places.iter().any(|(place, _)| taken(place)) {
                     return Err(Unfit::Alike(wanted));
                 }

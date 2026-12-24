@@ -286,6 +286,10 @@ test("a new pipeline is saved in a file set aside for one", async ({ page }) => 
     await press("Save as first.yaml");
     await expect(page.locator(".notice")).toContainText("first.yaml exists already, so it was left as it is. The new pipeline is still here.");
     expect(readFileSync(join(local, "first.yaml"), "utf8")).toBe(pipeline);
+    await page.getByRole("button", { name: "YAML", exact: true }).click();
+    await page.locator(".cm-content").press("Control+Home");
+    await page.keyboard.type("# kept\n");
+    await press("Save this pipeline");
     await page.getByLabel("Save it in").selectOption("second.yaml");
     // What is typed while it is saved would be lost, so nothing can be.
     let go = () => {};
@@ -304,6 +308,9 @@ test("a new pipeline is saved in a file set aside for one", async ({ page }) => 
     await press("Save as second.yaml");
     await expect(page.locator("[inert]")).toHaveCount(1);
     await page.keyboard.type("lost");
+    await page.keyboard.press("Control+z");
+    await expect(page.locator("header button", { hasText: "Undo" })).toHaveCount(1);
+    await expect(page.locator("header button", { hasText: "Redo" })).toHaveCount(0);
     go();
     await expect(page.locator(".notice")).toContainText("second.yaml is saved, but it could not be opened.");
     expect(readFileSync(join(local, "second.yaml"), "utf8")).not.toContain("lost");
