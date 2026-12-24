@@ -671,6 +671,63 @@ test("a step that reads the count of its source is named", async ({ page, demo }
   await expect(page.getByText("tally uses $source.count.")).toBeVisible();
 });
 
+test("a step whose config has another name is named", async ({ page, demo }) => {
+  await open(page, demo);
+  await row(page, "orders").locator(".stage-name").click();
+  await button(page, "YAML").click();
+  const line = page.locator(".cm-line", { hasText: /name: orders$/ }).nth(1);
+  await line.click();
+  await page.keyboard.press("End");
+  await page.keyboard.type("_2");
+  await expect(page.locator(".run")).toContainText("has another name in its config.");
+  await expect(page.locator(".run")).toContainText("Give it the same name in both places.");
+});
+
+test("a look-up in several inputs says what happens to a record that misses one", async ({ page }) => {
+  const source = (name: string, fields: string[]) =>
+    `  - type: source\n    name: ${name}\n    config:\n      name: ${name}\n      type: csv\n      path: ./${name}.csv\n      schema:\n${fields.map((f) => `        - { name: ${f}, type: string }\n`).join("")}`;
+  const text = `pipeline:
+  name: trips
+nodes:
+${source("trips", ["id", "driver", "depot"])}${source("drivers", ["driver", "name"])}${source("depots", ["depot", "town"])}  - type: combine
+    name: full
+    input: { t: trips, d: drivers, p: depots }
+    config:
+      where: "t.driver == d.driver and t.depot == p.depot"
+      match: first
+      on_miss: null_fields
+      cxl: |
+        emit id = t.id
+        emit name = d.name
+        emit town = p.town
+      propagate_ck: driver
+  - type: sink
+    name: report
+    input: full
+    config:
+      name: report
+      type: csv
+      path: ./report.csv
+`;
+  await workspace(async (at) => {
+    await signIn(page, at);
+    await button(page, "Form").click();
+    const file = async (name: string, data: string) => {
+      await row(page, name).locator(".stage-name").click();
+      await row(page, name).locator("input[type=file]").setInputFiles({ name: `${name}.csv`, mimeType: "text/csv", buffer: Buffer.from(data) });
+    };
+    await file("trips", "id,driver,depot\n1,a,x\n2,a,-\n3,-,x\n");
+    await file("drivers", "driver,name\na,Ann\n");
+    await file("depots", "depot,town\nx,Hull\n");
+    await tested(page);
+    await expect(row(page, "full")).toContainText("2 passed");
+    await expect(row(page, "full")).toContainText("1 left out, no match");
+    await expect(page.locator("body")).not.toContainText(/no match found|looked-up fields empty/);
+    await row(page, "full").locator(".stage-name").click();
+    await expect(page.getByText("The fields of the last look-up stay empty. A record that finds nothing in an earlier look-up is always left out.")).toBeVisible();
+  }, text, `${text}# first\n`);
+});
+
 test("conditions on looked-up records do not claim that nothing matched", async ({ page, demo }) => {
   await open(page, demo);
   await row(page, "products").locator(".stage-name").click();

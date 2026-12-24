@@ -105,6 +105,8 @@ function whyRefused(why: Refused["refused"]): [string, string?] {
   }
   if ("source_count" in why)
     return [`${why.source_count} uses $source.count. A test cannot tell what a real run gives for it, so records are not shown.`];
+  if ("names" in why)
+    return [`${why.names} has another name in its config. Give it the same name in both places. Otherwise a real run can write an empty file or mix up records, so records are not shown.`];
   if ("missing_input" in why) return [`Choose a file to test ${why.missing_input} with.`];
   return ["The draft has a problem, so it could not be tested.", why.invalid];
 }

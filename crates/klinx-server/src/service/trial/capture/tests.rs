@@ -1575,6 +1575,59 @@ fn records_are_followed_to_other_branches() {
     }
 }
 
+/// A bus trip with a driver and a depot, looked up in one step. The engine
+/// applies `on_miss` to the last look-up only, and drops a record that misses an
+/// earlier one.
+#[test]
+fn a_lookup_in_several_inputs_does_not_say_which_records_matched() {
+    let trips = |miss: &str| {
+        let text = pipeline(&format!(
+            "{}{}{}{}{}",
+            source(
+                "trips",
+                &[("id", "string"), ("driver", "string"), ("depot", "string")]
+            ),
+            source("drivers", &[("driver", "string"), ("name", "string")]),
+            source("depots", &[("depot", "string"), ("town", "string")]),
+            format_args!(
+                "  - type: combine\n    name: full\n    input: {{ t: trips, d: drivers, p: depots }}\n    config:\n      where: 't.driver == d.driver and t.depot == p.depot'\n      match: first\n      on_miss: {miss}\n      cxl: |\n        emit id = t.id\n        emit name = d.name\n        emit town = p.town\n      propagate_ck: driver\n"
+            ),
+            sink("report", "full"),
+        ));
+        let data = [
+            ("trips", "id,driver,depot\n1,a,x\n2,a,-\n3,-,x\n4,-,-\n"),
+            ("drivers", "driver,name\na,Ann\n"),
+            ("depots", "depot,town\nx,Hull\n"),
+        ];
+        run(&text, &data).summary(&[]).unwrap()
+    };
+    let kept = trips("null_fields");
+    is(&kept, "full", &[("passed", 2), ("left_out", 2)]);
+    assert_eq!(kept["stages"][3]["outcomes"][1]["reason"], "no_match");
+    is(&kept, "report", &[("written", 2)]);
+    is(&trips("skip"), "full", &[("passed", 1), ("left_out", 3)]);
+}
+
+/// The engine opens an output's file under one name and looks for it under the
+/// other, so a real run would not write what arrives at the step.
+#[test]
+fn a_source_or_output_with_two_names_is_refused() {
+    let whole = pipeline(&(source("a", &[("id", "string")]) + &sink("out", "a")));
+    let data = [("a", "id\n1\n")];
+    assert!(attempt(&whole, &data).is_ok());
+    for name in ["out", "a"] {
+        // The last place that gives the name is the one in the `config`.
+        let inner = format!("name: {name}");
+        let at = whole.rfind(&inner).unwrap();
+        let text = format!("{}name: other{}", &whole[..at], &whole[at + inner.len()..]);
+        match attempt(&text, &data) {
+            Err(Refusal::Names(stage)) => assert_eq!(stage, name),
+            Err(other) => panic!("{other:?}"),
+            Ok(_) => panic!("{name} was tested"),
+        }
+    }
+}
+
 /// The engine has no count while a source is read, and the attached outputs make
 /// it finish reading first.
 #[test]

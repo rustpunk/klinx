@@ -249,6 +249,10 @@ pub(crate) enum Refusal {
     /// This stage reads how many records a source has. The attached outputs can
     /// give that a value where a real run has none.
     SourceCount(String),
+    /// This source or output has another name in its `config`. The engine finds
+    /// its files by the one name and its records by the other, so a real run can
+    /// publish an empty file, or the records of another output.
+    Names(String),
     /// Keeping the records of every stage took more than a test run may use.
     Limit,
     /// The engine met a fault of its own, which a real run may not.
@@ -467,6 +471,9 @@ fn run(most: u64, pass: Pass, request: &Request, root: &Path) -> Outcome {
     compile(&config)?;
     if let Some(node) = config.nodes.iter().find(|n| reads_source_count(n)) {
         return Err(Refusal::SourceCount(node.value.name().to_owned()));
+    }
+    if let Some(stage) = config.nodes.iter().find_map(|n| misnamed(&n.value)) {
+        return Err(Refusal::Names(stage.to_owned()));
     }
     size_files(&config, &request.inputs, root)
         .map_err(|e| Refusal::Invalid(format!("The test could not be prepared: {e}")))?;
@@ -1052,8 +1059,12 @@ fn stage(node: &PipelineNode) -> Stage {
                 .collect();
             let rule = rule(&config.cxl.source);
             result.selects = rule.is_some();
+            // `on_miss` applies to the last look-up of several. A record that
+            // finds nothing in an earlier one is left out whatever it says.
+            let several = header.input.len() > 2;
             result.leaves = match (rule, config.on_miss) {
                 (None, OnMiss::Skip) => Leaves::NoMatch,
+                (None, _) if several => Leaves::NoMatch,
                 (None, _) => Leaves::Unstated,
                 (Some(_), OnMiss::Skip) => Leaves::Unstated,
                 (Some(rule), _) => rule,
@@ -1381,7 +1392,9 @@ fn attachments(stages: &[Stage]) -> Vec<Tap> {
                 fields: vec![],
             });
         }
-        if stage.kind == Kind::Combine {
+        // The engine looks several inputs up one after the other, so a record can
+        // find some of them. Then there is no one answer to whether it matched.
+        if stage.kind == Kind::Combine && stage.inputs.iter().filter(|i| i.lookup).count() == 1 {
             taps.push(Tap {
                 stage: index,
                 output: 0,
@@ -1393,6 +1406,16 @@ fn attachments(stages: &[Stage]) -> Vec<Tap> {
         }
     }
     taps
+}
+
+/// The name of a source or output whose `config` gives another one.
+fn misnamed(node: &PipelineNode) -> Option<&str> {
+    let within = match node {
+        PipelineNode::Source { config, .. } => &config.source.name,
+        PipelineNode::Sink { config, .. } => &config.sink.name,
+        _ => return None,
+    };
+    (within != node.name()).then(|| node.name())
 }
 
 /// What the command line does and checks before it runs a pipeline, and the

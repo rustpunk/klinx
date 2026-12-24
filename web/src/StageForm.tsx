@@ -355,10 +355,13 @@ function LookUp(props: FormProps) {
   const now = string(stage.config, "on_miss") ?? "null_fields";
   // A rule of the look-up's own can also leave out records without a match.
   const known = counted?.traced && !counted.outcomes.some((o) => o.kind === "passed" || (o.reason && o.reason !== "no_match"));
+  // The engine looks several up one after the other, and this rule is for the last.
+  const several = others.length > 1;
+  const earlier = "A record that finds nothing in an earlier look-up is always left out.";
   const choices: [string, string, string, string][] = [
-    ["null_fields", "Keep the record.", `Fields from ${names} stay empty.`, `${count(missing)} kept`],
+    ["null_fields", "Keep the record.", several ? `The fields of the last look-up stay empty. ${earlier}` : `Fields from ${names} stay empty.`, `${count(missing)} kept`],
     ["skip", "Leave the record out.", "It goes no further from here and is not listed as an error.", `${count(missing)} left out`],
-    ["error", "Fail the whole run.", "Nothing is finished, even for records that matched.", missing ? "this data would fail" : "this data is fine"],
+    ["error", "Fail the whole run.", several ? `Only if the last look-up finds nothing. ${earlier}` : "Nothing is finished, even for records that matched.", missing ? "this data would fail" : "this data is fine"],
   ];
   const sideFields = (side: string) => fieldsOf(stage.inputs.find((i) => i.role === side.split(".")[0])?.stage ?? "");
   return (
