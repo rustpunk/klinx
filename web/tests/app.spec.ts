@@ -175,6 +175,63 @@ test("your own file replaces the test data and nothing else", async ({ page, dem
   await expect(details(page)).toContainText("21 to 40 of 60");
 });
 
+test("a pipeline is started from a file, joined with another, and kept until it is saved", async ({ page, demo }) => {
+  const problems = await open(page, demo);
+  const lines = "Line No,Product,Qty\n1,P-1,2\n2,P-2,\n3,P-9,4\n";
+  const csv = (name: string, text: string) => ({ name, mimeType: "text/csv", buffer: Buffer.from(text) });
+  await button(page, "New pipeline").click();
+  const dialog = page.getByRole("dialog");
+  await dialog.locator("input[type=file]").setInputFiles(csv("lines.csv", "a,a\n1,2\n"));
+  await expect(dialog.getByRole("alert")).toHaveText("lines.csv has two columns named a. Every column needs a name of its own.");
+  await dialog.locator("input[type=file]").setInputFiles(csv("lines.csv", lines));
+  await expect(page.locator(".run")).toContainText("Your new pipeline. Tested on every record: 3 from lines.");
+  await expect(page.locator("header")).toContainText("lines.yamlNot saved yet");
+  await expect(row(page, "result")).toContainText("3 would be written");
+  await page.locator(".add-input input").setInputFiles(csv("products.csv", "Product;Name\nP-1;Lamp\nP-2;Chair\n"));
+  await expect(page.locator(".run")).toContainText("3 from lines and 2 from products");
+  await expect(page.locator(".form")).toContainText("No step uses these records yet.");
+  await page.locator(".add-input input").setInputFiles(csv("errors.csv", "a\n1\n"));
+  await expect(page.locator(".said")).toContainText("This pipeline writes a file named errors.csv itself");
+  await row(page, "lines").locator(".stage-name").click();
+  await expect(page.locator(".schema-row", { hasText: "Qty" })).toContainText("or empty");
+  await button(page, "Add a step after this one").click();
+  await button(page, "Look up").click();
+  await button(page, "Add step").click();
+  await expect(row(page, "look_up")).toContainText("2 matched");
+  // On the dark bar, the main button is the light one.
+  const [bar, main] = await Promise.all([page.locator("header"), button(page, "Save this pipeline")].map((l) => l.evaluate((e) => getComputedStyle(e).backgroundColor)));
+  expect(main).not.toBe(bar);
+  await button(page, "Save this pipeline").click();
+  await expect(details(page).getByRole("heading")).toHaveText("A new pipeline");
+  const file = page.waitForEvent("download");
+  await button(page, "Download the pipeline").click();
+  const kept = await file;
+  expect(kept.suggestedFilename()).toBe("lines.yaml");
+  expect(readFileSync(await kept.path(), "utf8")).toContain('{ name: line_no, source_name: "Line No", type: int }');
+  await expect(details(page).getByRole("status")).toContainText("Downloaded lines.yaml.");
+  page.once("dialog", (d) => void d.accept());
+  await button(page, "Leave").click();
+  await expect(page.getByLabel("Pipeline")).toHaveValue("order_fulfillment.yaml");
+  expect(problems).toEqual([]);
+});
+
+test("a file with an awkward name or content still gives a pipeline that runs", async ({ page, demo }) => {
+  await open(page, demo);
+  let ask = false;
+  page.on("dialog", (d) => void d.accept());
+  for (const [file, text, says] of [
+    ["2024.csv", 'n\n1\n""\n2\n', "3 from _2024"],
+    ["errors.csv", "name (a;b;c),v\nx,1\ny,2\n", "2 from errors"],
+  ]) {
+    if (ask) await button(page, "Leave").click();
+    ask = true;
+    await button(page, "New pipeline").click();
+    await page.getByRole("dialog").locator("input[type=file]").setInputFiles({ name: file, mimeType: "text/csv", buffer: Buffer.from(text) });
+    await expect(page.locator(".run")).toContainText(`Tested on every record: ${says}.`);
+    await expect(row(page, "result")).toContainText(`${says[0]} would be written`);
+  }
+});
+
 test("a pipeline with shared steps says why records are missing", async ({ page, demo }) => {
   await page.goto(`${demo}/?pipeline=customer_clean.yaml`);
   await expect(page.locator(".run")).toContainText("Test runs cannot include those yet");
@@ -222,7 +279,13 @@ for (const scheme of ["light", "dark"] as const)
       await check("records");
       await lens.getByRole("button", { name: "Fields" }).click();
       await check("fields");
+      await details(page).getByRole("button", { name: "line_total", exact: true }).click();
+      await check("the way of a field");
       await part("Pipeline");
+      await check("steps on the way");
+      await button(page, "Graph").click();
+      await page.getByLabel("Fields on every step").check();
+      await check("graph");
       await button(page, "Form").click();
       await page.getByRole("radio", { name: /Leave the record out/ }).check();
       await tested(page);
@@ -1008,6 +1071,59 @@ test("a pipeline that cannot be tested says which step stops it, and why", async
   }, parcels.replace("path: ./scans.csv", "path: /data/scans.csv"));
 });
 
+test("a source that finds its files by a pattern is tested with several", async ({ page }) => {
+  await workspace(async (at) => {
+    await signIn(page, at);
+    await expect(page.locator(".run")).toContainText("Choose a file to test scans with.");
+    await row(page, "scans").locator(".stage-name").click();
+    await button(page, "Form").click();
+    const form = page.locator(".form");
+    await expect(form.getByRole("textbox", { name: "Real runs read files like" })).toHaveValue("./in/may_*.csv");
+    const send = (names: string[]) =>
+      form.locator("input[type=file]").setInputFiles(names.map((name, i) => ({ name, mimeType: "text/csv", buffer: Buffer.from(`parcel,at\nP${i},2026-05-01\n`) })));
+    await send(["june_1.csv"]);
+    await expect(page.locator(".run")).toContainText("scans would not read any of these files.");
+    await send(["may_2.csv", "may_1.csv", "june_1.csv"]);
+    await expect(page.locator(".run")).toContainText("2 from scans");
+    await expect(form).toContainText("3 files, 2 records");
+    await expect(form.locator(".files li")).toHaveText(["in/may_1.csv", "in/may_2.csv"]);
+    await expect(form).toContainText("it does not fit the settings of this source: june_1.csv.");
+    await expect(page.locator(".run")).not.toContainText("is a guess");
+    const pattern = form.getByRole("textbox", { name: "Real runs read files like" });
+    await pattern.fill("./*/may_*.csv");
+    await pattern.press("Enter");
+    await expect(form.locator(".files li")).toHaveText(["x/may_1.csv", "x/may_2.csv"]);
+    await expect(page.locator(".run")).toContainText("The folder of the files of scans is a guess.");
+    await expect(form).toContainText("this one is a guess.");
+  }, parcels.replace("path: ./scans.csv", "glob: ./in/may_*.csv"));
+});
+
+test("a regular expression says how a real run has to be started", async ({ page }) => {
+  await workspace(async (at) => {
+    await signIn(page, at);
+    await row(page, "scans").locator(".stage-name").click();
+    await button(page, "Form").click();
+    const form = page.locator(".form");
+    await form.locator("input[type=file]").setInputFiles({ name: "may_1.csv", mimeType: "text/csv", buffer: Buffer.from("parcel,at\nP1,2026-05-01\n") });
+    await expect(page.locator(".run")).toContainText("A real run can read other files for scans. The form of that step says why.");
+    await expect(form).toContainText("Started as name.yaml, a real run finds no files and stops.");
+    await expect(form).not.toContainText("exclude");
+  }, parcels.replace("path: ./scans.csv", "regex: 'in/may_[0-9]+\\.csv'"));
+});
+
+test("a test says when a run that starts elsewhere would read other files", async ({ page }) => {
+  await workspace(async (at) => {
+    await signIn(page, at);
+    await row(page, "scans").locator(".stage-name").click();
+    await button(page, "Form").click();
+    const form = page.locator(".form");
+    await form.locator("input[type=file]").setInputFiles(["may_1.csv", "may_2.csv"].map((name, i) => ({ name, mimeType: "text/csv", buffer: Buffer.from(`parcel,at\nP${i},2026-05-01\n`) })));
+    await expect(form.locator(".files li")).toHaveText(["in/may_2.csv"]);
+    await expect(form).toContainText("This is for a run that is started in the folder of the pipeline.");
+    await expect(page.locator(".run")).toContainText("A real run can read other files for scans. The form of that step says why.");
+  }, parcels.replace("path: ./scans.csv", "glob: ./in/may_*.csv\n      exclude: ['in/may_1*']"));
+});
+
 test("a large file is tested as truly as a small one", async ({ page }) => {
   test.setTimeout(90_000);
   await workspace(async (at) => {
@@ -1134,7 +1250,7 @@ test("errors and records held back by rules are listed apart, with where they go
     const rows = ["id,day,minutes,status", "1,2026-01-01,30,done", "2,2026-01-02,an hour,done", "3,2026-01-03,20,cancelled", "4,2026-01-04,500,done", ...bad];
     await row(page, "visits").locator("input[type=file]").setInputFiles({ name: "visits.csv", mimeType: "text/csv", buffer: Buffer.from(rows.join("\n")) });
     // With no errors file, one record its source cannot read stops the run.
-    await expect(page.locator(".run")).toContainText("This run would fail.");
+    await expect(page.locator(".run")).toContainText('This run would fail. No output would be finished. Record 2 of visits, from visits.csv, has "an hour" in minutes, which is not a whole number.');
     const view = details(page);
     await row(page, "visits").locator(".stage-name").click();
     await expect(view).toContainText("This run would fail, so it would finish no output and no errors file.");
@@ -1512,7 +1628,7 @@ test("a server that is stopped during a test leaves no files behind", async () =
       "    input: a",
       "    config: { name: out, type: csv, path: ./out.csv, split: { max_records: 1 } }",
     ].join("\n");
-    const inputs = { a: { text: `id\n${Array.from({ length: 100 }, (_, i) => i).join("\n")}\n` } };
+    const inputs = { a: { files: [{ name: "a.csv", text: `id\n${Array.from({ length: 100 }, (_, i) => i).join("\n")}\n` }] } };
     const answer = fetch(`${server.url}/api/v1/demo/trial/start`, {
       method: "POST",
       headers: { "content-type": "application/json", "x-klinx": "1", origin: server.url },
@@ -1549,4 +1665,160 @@ test("a look-up is not added where it would lose a field that it cannot name", a
     await expect(panel.getByLabel("Field from orders").locator("option")).toHaveText(["k"]);
     await expect(button(page, "Add step")).toBeEnabled();
   }, `pipeline: { name: t }\nnodes:\n${source("orders", "{ name: unit price, type: int }")}${source("names", "{ name: label, type: string }")}  - type: sink\n    name: out\n    input: orders\n    config: { name: out, type: csv, path: ./out.csv }\n  - type: sink\n    name: rest\n    input: names\n    config: { name: rest, type: csv, path: ./rest.csv }\n`);
+});
+
+const card = (page: Page, stage: string) => page.locator(".card", { has: page.locator(".card-head strong", { hasText: new RegExp(`^${stage}$`) }) });
+const field = (page: Page, stage: string, name: string) => card(page, stage).locator(".field", { has: page.locator("span", { hasText: new RegExp(`^${name}$`) }) });
+
+test("a field picked on the graph is followed through every view until it is let go", async ({ page, demo }) => {
+  const problems = await open(page, demo);
+  await button(page, "Graph").click();
+  await expect(card(page, "orders")).toContainText("5 out");
+  await card(page, "normalize_fields").locator(".card-head").click();
+  await expect(card(page, "normalize_fields").locator("li .field")).toHaveCount(6);
+  await card(page, "normalize_fields").getByRole("button", { name: /^Show \d+ more$/ }).click();
+  await field(page, "normalize_fields", "line_total").click();
+  const following = page.locator(".following");
+  await expect(following).toHaveText(/Following line_total of normalize_fields through 6 steps/);
+  await expect(field(page, "orders", "quantity")).toContainText("read from the file");
+  await expect(field(page, "product_lookup", "shipping_cost")).toContainText("line_total * 0.1");
+  await expect(field(page, "priority_report", "is_high_value")).toBeVisible();
+  // Steps the field does not pass are set back, and list nothing.
+  await expect(card(page, "products")).not.toHaveClass(/on-path/);
+  await expect(card(page, "products").locator(".field")).toHaveCount(0);
+  await expect(page.locator(".cable").first()).toHaveAttribute("d", /^M/);
+
+  await button(page, "Steps").click();
+  await expect(row(page, "orders").locator(".passing")).toContainText("quantity read from the file");
+  await expect(row(page, "fulfilled_orders").locator(".passing")).toContainText("line_total unchanged");
+  await expect(row(page, "products").locator(".passing")).toHaveCount(0);
+  await button(page, "Fields").click();
+  const way = details(page).locator(".way > li");
+  await expect(way).toHaveCount(6);
+  await way.last().getByRole("button").click();
+  await expect(details(page)).toContainText("at priority_report");
+  await way.filter({ hasText: "quantity * unit_price" }).getByRole("button").click();
+  await expect(following).toContainText("line_total of normalize_fields");
+
+  // An edit keeps it, and shows the new way.
+  await typeInYaml(page, "emit line_total", " + unit_price");
+  await button(page, "Graph").click();
+  await expect(field(page, "normalize_fields", "line_total")).toContainText("quantity * unit_price + unit_price");
+  await page.keyboard.press("Escape");
+  await expect(following).toHaveCount(0);
+  await expect(page.locator(".cable")).toHaveCount(0);
+  await expect(row(page, "orders").locator(".passing")).toHaveCount(0);
+  expect(problems).toEqual([]);
+});
+
+test("the graph tells a field that decides from one that is passed on", async ({ page, demo }) => {
+  await open(page, demo, "layout_benchmark_order_lifecycle.yaml");
+  await button(page, "Graph").click();
+  await page.getByLabel("Fields on every step").check();
+  await field(page, "product_enriched", "category").click();
+  await expect(card(page, "product_enriched").locator(".note")).toHaveText("Records are matched by product_code");
+  await expect(field(page, "category_totals", "category")).toContainText("one group for each value");
+  await expect(page.locator(".cable.dashed").first()).toBeAttached();
+  // The whole of it fits when asked to.
+  const hidden = () => page.locator(".graph").evaluate((e) => {
+    const [frame, sheet] = [e.getBoundingClientRect(), e.firstElementChild!.getBoundingClientRect()];
+    return Math.max(sheet.right - frame.right, sheet.bottom - frame.bottom, frame.left - sheet.left);
+  });
+  expect(await hidden()).toBeGreaterThan(0);
+  await page.getByLabel("Fit the whole pipeline").check();
+  await expect.poll(hidden).toBeLessThanOrEqual(1);
+  await page.getByLabel("Fit the whole pipeline").uncheck();
+  // Again lets go.
+  await field(page, "product_enriched", "category").click();
+  await expect(page.locator(".following")).toHaveCount(0);
+});
+
+test("the graph does not show a count where records cannot be followed", async ({ page, demo }) => {
+  await open(page, demo);
+  await row(page, "products").locator(".stage-name").click();
+  await page.getByLabel("Field to search").selectOption("product_code");
+  await page.getByLabel("Value to find").fill("PROD-A");
+  await button(page, "Find").click();
+  await expect(row(page, "product_lookup")).toContainText("Records cannot be followed here");
+  await button(page, "Graph").click();
+  const number = card(page, "product_lookup").locator(".number");
+  await expect(number).toContainText("–");
+  await expect(number).toContainText("Records cannot be followed here from these conditions.");
+  await expect(card(page, "products").locator(".number")).toHaveText(/^1 out/);
+});
+
+test("the graph works from the keyboard", async ({ page, demo }) => {
+  await open(page, demo);
+  await button(page, "Graph").click();
+  await card(page, "orders").locator(".card-head").focus();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  await expect(card(page, "normalize_fields").locator(".card-head")).toBeFocused();
+  await expect(card(page, "normalize_fields").locator(".card-head")).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".following")).toContainText("Following order_id");
+});
+
+const clicks = `pipeline: { name: clicks }
+nodes:
+  - type: source
+    name: clicks
+    config:
+      name: clicks
+      type: csv
+      path: ./clicks.csv
+      watermark: { column: seen }
+      schema:
+        - { name: page, type: string }
+        - { name: seen, type: date_time }
+  - type: transform
+    name: tidy
+    input: clicks
+    config:
+      cxl: |
+        emit site = page.trim()
+  - type: aggregate
+    name: hourly
+    input: tidy
+    config:
+      group_by: [site]
+      time_window: { tumbling: { size: 1h } }
+      cxl: |
+        emit site = site
+        emit views = count(*)
+        emit first = min(page)
+  - type: sink
+    name: out
+    input: hourly
+    config:
+      name: out
+      type: csv
+      path: ./out.csv
+      include_unmapped: true
+      exclude: [first]
+      mapping: [{ visits: views }]
+`;
+
+test("a followed field is seen in its time window and under the name that is written", async ({ page }) => {
+  await workspace(async (at) => {
+    await signIn(page, at);
+    await row(page, "out").locator(".stage-name").click();
+    await button(page, "Fields").click();
+    const fields = page.locator(".fields");
+    await expect(fields.getByRole("rowheader")).toContainText(["visits", "site"]);
+    await expect(fields).toContainText("hourly.views");
+    await fields.getByRole("button", { name: "visits", exact: true }).click();
+    const way = page.getByLabel("The way of the followed field");
+    await expect(way).toContainText("Records are put in time windows by seen");
+    await expect(way).toContainText("views count(*)");
+    await expect(way).toContainText("visits was views");
+    await button(page, "Graph").click();
+    // The time goes from its source past the step in between.
+    await expect(page.locator(".graph")).toContainText("Records are put in time windows by seen");
+    await expect(field(page, "clicks", "seen")).toBeVisible();
+    // One line to the step in between, and one on from there, besides the one
+    // for the group.
+    await expect(page.locator(".cable.dashed")).toHaveCount(3);
+  }, clicks);
 });

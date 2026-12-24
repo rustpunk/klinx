@@ -1,17 +1,33 @@
 use super::*;
-use crate::compile::trial::{MAX_RECORDS, Pass, Refusal, Request, conduct, evaluate_within};
+use crate::compile::trial::{
+    MAX_RECORDS, Pass, Refusal, Request, Unfit, Upload, conduct, evaluate_within,
+};
 
 fn attempt(text: &str, inputs: &[(&str, &str)]) -> Result<Capture, Refusal> {
     attempt_within(MAX_RECORDS, text, inputs)
 }
 
 fn attempt_within(most: u64, text: &str, inputs: &[(&str, &str)]) -> Result<Capture, Refusal> {
+    let one = |(name, data): &(&str, &str)| ((*name).into(), vec![upload("mine.csv", data)]);
+    given(most, text, inputs.iter().map(one).collect())
+}
+
+fn upload(name: &str, text: &str) -> Upload {
+    Upload {
+        name: name.into(),
+        modified: None,
+        text: text.into(),
+    }
+}
+
+fn given(
+    most: u64,
+    text: &str,
+    inputs: std::collections::BTreeMap<String, Vec<Upload>>,
+) -> Result<Capture, Refusal> {
     let request = Request {
         text: text.into(),
-        inputs: inputs
-            .iter()
-            .map(|(name, data)| ((*name).into(), (*data).into()))
-            .collect(),
+        inputs,
     };
     let (report, records) = conduct(|pass| apart(most, pass, &request)).unwrap()?;
     Ok(Capture::new(report, &records).unwrap())
@@ -416,6 +432,7 @@ fn records_that_share_no_fields_cannot_use_up_memory() {
             .collect();
         let report = Report {
             stages: vec![],
+            inputs: vec![],
             tables: vec![rows.len() as u64],
             known: vec![],
             stops: vec![],
@@ -906,7 +923,7 @@ fn a_test_that_needs_other_files_names_the_stage_that_does() {
     };
     let at = |stage: &str| Some(stage.to_owned());
     assert_eq!(
-        refused("path: ./a.csv", "glob: ./*.csv"),
+        refused("path: ./a.csv", "resource: orders"),
         (at("a"), Needs::OtherData)
     );
     assert_eq!(
@@ -1029,7 +1046,11 @@ fn a_run_that_did_not_finish_is_never_read_as_an_empty_one() {
     ));
     let request = |text: &str| Request {
         text: text.into(),
-        inputs: [("scans".to_owned(), "parcel,weight\nn,1\nn,x\ns,4\n".into())].into(),
+        inputs: [(
+            "scans".to_owned(),
+            vec![upload("scans.csv", "parcel,weight\nn,1\nn,x\ns,4\n")],
+        )]
+        .into(),
     };
     let real = |text: &str, pass| apart(MAX_RECORDS, pass, &request(text));
     let passes = [Pass::Stages, Pass::Written, Pass::Rejected];
@@ -1666,15 +1687,293 @@ fn rules_read_the_file_name_the_pipeline_states() {
         "out",
         &[("written", 2)],
     );
-    let several = text.replace("path: ./visits.csv", "paths: [./visits.csv, ./more.csv]");
-    let refused = attempt(&several, &data).err();
-    assert!(matches!(refused, Some(Refusal::FileNames)));
-    let unused = several.replace("$source.file == \"./visits.csv\"", "id == \"1\"");
-    is(
-        &run(&unused, &data).summary(&[]).unwrap(),
-        "out",
-        &[("written", 1)],
-    );
+}
+
+/// A source with these settings in place of its path, and rules that keep the
+/// name of the file each record came from.
+fn found_by(settings: &str) -> String {
+    let text = pipeline(&format!(
+        "{}{}{}",
+        source("visits", &[("id", "string")]).replace("path: ./visits.csv", settings),
+        step(
+            "mine",
+            "visits",
+            "emit id = id\nemit from = $source.file\nemit row = $source.row"
+        ),
+        sink("out", "mine"),
+    ));
+    assert!(text.contains(settings));
+    text
+}
+
+/// The files that records of a run came from, in the order it read them.
+fn read_from(text: &str, files: &[Upload]) -> Result<Vec<String>, Refusal> {
+    let capture = given(
+        MAX_RECORDS,
+        text,
+        [("visits".to_owned(), files.to_vec())].into(),
+    )?;
+    assert_eq!(capture.failure, None);
+    let page = capture.rows("mine", &[], None, 0, 99).unwrap();
+    let from = |row: &Value| row["cells"][1].as_str().unwrap().to_owned();
+    let mut read: Vec<_> = page["rows"].as_array().unwrap().iter().map(from).collect();
+    read.dedup();
+    Ok(read)
+}
+
+#[test]
+fn a_source_reads_every_file_that_its_pattern_finds() {
+    let files = [
+        upload("may_2.csv", "id\n3\n"),
+        upload("may_1.csv", "id\n1\n2\n"),
+        upload("june_1.csv", "id\n4\n"),
+    ];
+    for (settings, read) in [
+        ("glob: ./in/may_*.csv", ["in/may_1.csv", "in/may_2.csv"]),
+        (
+            "glob: 'in/*/may_?.csv'",
+            ["in/x/may_1.csv", "in/x/may_2.csv"],
+        ),
+        (
+            "regex: 'in/may_\\d+\\.csv$'",
+            ["./in/may_1.csv", "./in/may_2.csv"],
+        ),
+        (
+            "glob: '*.csv'\n      exclude: ['june*']",
+            ["may_1.csv", "may_2.csv"],
+        ),
+        (
+            "paths: [./b/may_2.csv, ./a/may_1.csv]",
+            ["./a/may_1.csv", "./b/may_2.csv"],
+        ),
+    ] {
+        assert_eq!(
+            read_from(&found_by(settings), &files).unwrap(),
+            read,
+            "{settings}"
+        );
+    }
+}
+
+#[test]
+fn each_file_goes_to_a_folder_in_which_its_pattern_reads_it() {
+    let files = [upload("a.csv", "id\n1\n"), upload("b.csv", "id\n2\n3\n")];
+    for (settings, read) in [
+        (
+            r"regex: '(north/a|south/b)\.csv$'",
+            ["./north/a.csv", "./south/b.csv"],
+        ),
+        (
+            r"regex: 'in/a\.csv|out/b\.csv'",
+            ["./in/a.csv", "./out/b.csv"],
+        ),
+        (r"regex: '\p{L}+/[ab]\.csv$'", ["./x/a.csv", "./x/b.csv"]),
+        (r"regex: '/[ab]\.csv$'", ["./a.csv", "./b.csv"]),
+        (
+            "regex: '[[:alpha:]]+/[ab]\\.csv$'",
+            ["./x/a.csv", "./x/b.csv"],
+        ),
+        (
+            r"regex: 'in/[^\w]/[ab]\.csv$'",
+            ["./in/-/a.csv", "./in/-/b.csv"],
+        ),
+        ("glob: 'in/[]x]/*.csv'", ["in/x/a.csv", "in/x/b.csv"]),
+        ("glob: 'in/[!]]/*.csv'", ["in/x/a.csv", "in/x/b.csv"]),
+        (
+            "glob: './in/*/*.csv'\n      exclude: ['**/x/**']",
+            ["in/a/a.csv", "in/a/b.csv"],
+        ),
+        (
+            "regex: '(north/a|south/b)\\.csv$'\n      files: { sort_by: name, take_first: 5 }",
+            ["./north/a.csv", "./south/b.csv"],
+        ),
+    ] {
+        assert_eq!(
+            read_from(&found_by(settings), &files).unwrap(),
+            read,
+            "{settings}"
+        );
+    }
+}
+
+#[test]
+fn files_are_chosen_by_age_and_size_as_a_run_would() {
+    let day = 24 * 60 * 60 * 1000;
+    let mut files = [
+        upload("a.csv", "id\n1\n"),
+        upload("b.csv", "id\n2\n"),
+        upload("c.csv", "id\n3\n4\n5\n6\n"),
+    ];
+    for (file, at) in files.iter_mut().zip([20_002, 20_001, 20_000]) {
+        file.modified = Some(at * day);
+    }
+    for (more, read) in [
+        (
+            "files: { sort_by: modified }",
+            vec!["c.csv", "b.csv", "a.csv"],
+        ),
+        ("files: { sort_by: modified, take_last: 1 }", vec!["a.csv"]),
+        ("max_size: 6B", vec!["a.csv", "b.csv"]),
+    ] {
+        let text = found_by(&format!("glob: '*.csv'\n      {more}"));
+        assert_eq!(read_from(&text, &files).unwrap(), read, "{more}");
+    }
+}
+
+/// Whether another run may read other files than this one: because the folder is
+/// guessed, by where it starts, or by an age.
+fn doubts(text: &str, files: &[Upload]) -> [bool; 3] {
+    let request = Request {
+        text: text.into(),
+        inputs: [("visits".to_owned(), files.to_vec())].into(),
+    };
+    let (report, _) = conduct(|pass| apart(MAX_RECORDS, pass, &request))
+        .unwrap()
+        .unwrap();
+    let read = &report.inputs[0];
+    [read.guessed, read.by_start, read.tied]
+}
+
+/// An `exclude` is held against a path that begins with the folder of the
+/// pipeline as it was typed.
+#[test]
+fn a_test_says_when_an_exclude_goes_by_where_a_run_starts() {
+    let files = [upload("old_a.csv", "id\n1\n"), upload("b.csv", "id\n2\n")];
+    let all = "glob: './in/*.csv'";
+    let listed = "paths: [./in/old_a.csv, ./in/b.csv]";
+    for (reads, more, by_start) in [
+        (all, "exclude: ['in/old_*']", true),
+        (listed, "exclude: ['./in/old_*']", true),
+        // This one rules out nothing, wherever a run starts.
+        (all, "exclude: ['./in/old_*']", false),
+        (all, "exclude: ['**/in/old_*']", false),
+        (listed, "exclude: ['**/old_*']", false),
+        (all, "exclude: ['other/**']", false),
+        (all, "files: { sort_by: name }", false),
+    ] {
+        let text = found_by(&format!("{reads}\n      {more}"));
+        assert_eq!(
+            doubts(&text, &files),
+            [false, by_start, false],
+            "{reads} {more}"
+        );
+    }
+}
+
+/// The engine finds no file for a `regex` when the pipeline is typed as a bare
+/// file name, so where it does find some depends on how a run is started.
+#[test]
+fn a_test_says_that_a_regex_goes_by_how_a_run_is_started() {
+    let files = [upload("a.csv", "id\n1\n")];
+    for reads in [r"regex: '^\./a\.csv$'", r"regex: 'in/a\.csv$'"] {
+        let [_, by_start, tied] = doubts(&found_by(reads), &files);
+        assert!(by_start && !tied, "{reads}");
+    }
+}
+
+#[test]
+fn a_test_says_when_two_files_are_the_same_age_for_a_browser() {
+    let mut files = [upload("a.csv", "id\n1\n"), upload("b.csv", "id\n2\n")];
+    files[0].modified = Some(1_000);
+    for (other, tied) in [(1_000, true), (1_001, false)] {
+        files[1].modified = Some(other);
+        for (sort, by_age) in [("modified", true), ("name", false)] {
+            let text = found_by(&format!(
+                "glob: '*.csv'\n      files: {{ sort_by: {sort} }}"
+            ));
+            let expected = [false, false, tied && by_age];
+            assert_eq!(doubts(&text, &files), expected, "{sort} {other}");
+        }
+    }
+}
+
+#[test]
+fn a_test_does_not_make_up_the_age_of_a_file() {
+    let undated = [upload("a.csv", "id\n1\n")];
+    for more in [
+        "modified_after: 1h",
+        "modified_before: 2020-01-01T00:00:00Z",
+    ] {
+        let refused = read_from(&found_by(&format!("glob: '*.csv'\n      {more}")), &undated);
+        assert!(
+            matches!(
+                &refused,
+                Err(Refusal::Files {
+                    why: Unfit::Age,
+                    ..
+                })
+            ),
+            "{more}: {refused:?}"
+        );
+    }
+    // One file is in order however old it is.
+    let one = found_by("glob: '*.csv'\n      files: { sort_by: modified }");
+    assert_eq!(read_from(&one, &undated).unwrap(), ["a.csv"]);
+}
+
+#[test]
+fn a_source_that_counts_the_age_of_its_files_can_end_differently_later() {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let mut file = upload("a.csv", "id\n1\n");
+    file.modified = Some(now.unwrap().as_millis() as u64 - 600_000);
+    for (more, later) in [
+        ("modified_after: 1h", true),
+        ("modified_after: 2020-01-01T00:00:00Z", false),
+        ("max_size: 1KB", false),
+    ] {
+        let text = found_by(&format!("glob: '*.csv'\n      {more}"));
+        let result = given(
+            MAX_RECORDS,
+            &text,
+            [("visits".into(), vec![file.clone()])].into(),
+        )
+        .unwrap();
+        let summary = result.summary(&[]).unwrap();
+        assert_eq!(summary["stages"][0]["by_time"], later, "{more}");
+    }
+}
+
+#[test]
+fn a_file_that_a_source_lists_twice_is_read_twice() {
+    let text = found_by("paths: [./in/a.csv, in/a.csv]");
+    let capture = given(
+        MAX_RECORDS,
+        &text,
+        [("visits".to_owned(), vec![upload("a.csv", "id\n1\n")])].into(),
+    )
+    .unwrap();
+    is(&capture.summary(&[]).unwrap(), "out", &[("written", 2)]);
+}
+
+#[test]
+fn files_that_a_source_would_not_read_are_refused() {
+    let two = [upload("a.csv", "id\n1\n"), upload("b.csv", "id\n2\n")];
+    for (settings, expected) in [
+        ("path: ./visits.csv", Unfit::Several),
+        (
+            "paths: [./a.csv, ./c.csv]",
+            Unfit::Missing(vec!["c.csv".into()]),
+        ),
+        (
+            "paths: [./x/a.csv, ./y/a.csv]",
+            Unfit::Alike("a.csv".into()),
+        ),
+        ("glob: './*.txt'", Unfit::None),
+        ("regex: 'c\\.csv'", Unfit::Folder),
+        ("glob: './*/c.csv'", Unfit::Folder),
+        (
+            "glob: '*.csv'\n      files: { sort_by: created }",
+            Unfit::Created,
+        ),
+    ] {
+        match read_from(&found_by(settings), &two) {
+            Err(Refusal::Files { stage, why }) => {
+                assert_eq!((stage.as_str(), why), ("visits", expected), "{settings}");
+            }
+            Err(other) => panic!("{settings}: {other:?}"),
+            Ok(read) => panic!("{settings}: {read:?}"),
+        }
+    }
 }
 
 /// The engine reads the smaller of two unrelated files first. How many records
@@ -1850,8 +2149,7 @@ fn files_of_a_run_that_get_in_each_others_way_fail_it() {
     assert!(run(&text, &[("visits", "id\n1\n")]).failure.is_none());
 }
 
-/// An output can have a file for each source file. A test has the records of
-/// the first only, but the names of all.
+/// An output can have a file for each source file.
 #[test]
 fn an_output_for_each_source_file_is_named_after_it() {
     let failure = |files: &str, path: &str, other: &str| {
@@ -1862,8 +2160,11 @@ fn an_output_for_each_source_file_is_named_after_it() {
                 + &sink("other", "visits").replace("./other.csv", other)),
         );
         assert!(text.contains("paths:"));
-        let rows = [("visits", "id\n1\n2\n")];
-        attempt(&text, &rows).unwrap().failure
+        let rows = "id\n1\n2\n";
+        let files = vec![upload("may.csv", rows), upload("june.csv", rows)];
+        given(MAX_RECORDS, &text, [("visits".to_owned(), files)].into())
+            .unwrap()
+            .failure
     };
     let two = "./may.csv, ./june.csv";
     let each = "'./{source_file}_out.csv'";
@@ -1874,7 +2175,14 @@ fn an_output_for_each_source_file_is_named_after_it() {
     assert_eq!(failure(two, parts, "./may_out_0003.csv"), None);
     let taken = failure(two, parts, "./may_out_0002.csv").unwrap();
     assert!(taken.contains("output destination collision"), "{taken}");
-    let same = failure("./a/may.csv, ./b/may.csv", each, "./other.csv").unwrap();
+    // Outputs are named without the ending of the source file.
+    let text = pipeline(
+        &(source("visits", &[("id", "string")]).replace("path: ./visits.csv", "glob: ./may.*")
+            + &sink("out", "visits").replace("./out.csv", each)),
+    );
+    let files = vec![upload("may.csv", "id\n1\n"), upload("may.txt", "id\n2\n")];
+    let capture = given(MAX_RECORDS, &text, [("visits".to_owned(), files)].into()).unwrap();
+    let same = capture.failure.unwrap();
     assert!(same.contains("for two source files"), "{same}");
 }
 
@@ -2048,13 +2356,15 @@ fn counts_after_a_total_that_cannot_be_worked_out_are_not_vouched_for() {
     is(&all, "raw", &[("written", 10)]);
     // The same draft again, and one that does change a step.
     for draft in [draft("emit mean = mean"), draft("emit mean = 1")] {
-        let mut expected: Vec<_> = after
-            .iter()
-            .map(|stage| json!({"stage": stage, "change": "unknown"}))
-            .collect();
-        // What the outputs wrote together does not add up, so none is known.
-        expected.push(json!({"stage": "raw", "change": "uncounted"}));
-        assert_eq!(saved.compare(&run(&draft, &inputs)), json!(expected));
+        let changes = saved.compare(&run(&draft, &inputs));
+        let (told, rest) = changes.as_array().unwrap().split_at(after.len());
+        let unknown = after.map(|stage| json!({"stage": stage, "change": "unknown"}));
+        assert_eq!(told, unknown);
+        // How many groups the engine drops is chance. What the outputs wrote
+        // together seldom adds up, and then this one is not known either. If
+        // it does add up, nothing changed here.
+        let uncounted = json!({"stage": "raw", "change": "uncounted"});
+        assert!(rest.iter().all(|change| *change == uncounted), "{rest:?}");
     }
 }
 

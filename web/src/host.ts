@@ -24,7 +24,8 @@ export type Opened = {
 
 export type Version = { oid: string; committed_at: number; subject?: string | null };
 
-export type Data = { text: string } | { assigned: string };
+/** Files as they are here. A browser does not tell which folder they are in. */
+export type Data = { files: { name: string; modified: number; text: string }[] } | { assigned: string };
 
 export type Host = {
   demo: boolean;

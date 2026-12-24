@@ -163,6 +163,8 @@ export function outcome(o: Outcome, kind: string): string {
   return kind === "cull" ? "kept" : "passed";
 }
 
+export const LOST = "Records cannot be followed here from these conditions.";
+
 /** Why the counts of a stage are not the whole story, if they are not. */
 export const doubt = (c: Pick<Counted, "seen" | "varies" | "by_time">) =>
   c.varies === "order"
@@ -188,6 +190,30 @@ export const again = (varies: Varies) =>
       : varies
         ? "Another run can end differently, because a total could not be worked out."
         : "";
+
+const NEEDED: { [type: string]: string } = {
+  Int: "a whole number",
+  Float: "a number",
+  Decimal: "a number",
+  Bool: "true or false",
+  Date: "a date",
+  DateTime: "a date and time",
+};
+
+/** Why a run ended. The engine reports a value of the wrong type as a list of
+ * details; any other message is a sentence already. */
+export function reason(failure: string) {
+  const line = failure.split("\n")[0];
+  const m = /\[E126\] source="([^"\\]*)" file="([^"\\]*)" row=(\d+) .*?field="([^"\\]*)" declared_type=(?:Nullable\()?(\w+)\)? preview="([^"\\]*)" original_bytes=(\d+):/.exec(line);
+  const type = m && NEEDED[m[5]];
+  if (!type) return line;
+  const [, source, path, row, field, , value, bytes] = m;
+  // A source can read several files, and counts its records over all of them.
+  const name = path.split("/").at(-1);
+  // A long value is cut short in the message.
+  const whole = new TextEncoder().encode(value).length === Number(bytes);
+  return `Record ${row} of ${source}${name ? `, from ${name},` : ""} ${value ? `has ${whole ? `"${value}"` : "a value"} in ${field}, which is not ${type}` : `has nothing in ${field}, which must be ${type}`}.`;
+}
 
 /** That a draft fails, said no more firmly than is known. */
 export const fails = (varies: Varies) => (varies ? "This run failed" : "This run would fail");

@@ -1,10 +1,11 @@
-import { useState } from "react";
-import type { Counted } from "./api";
-import { Conditions } from "./Conditions";
+import { Fragment, useState } from "react";
+import type { Counted, Used } from "./api";
+import { Conditions, Cut } from "./Conditions";
 import type { Field } from "./Conditions";
 import { AddStep } from "./AddStep";
 import { note, option, removable, remove, setting } from "./edits";
 import type { Edit } from "./edits";
+import { MOST_BYTES } from "./start";
 import { Entry, Line, Pick } from "./parts";
 import { apart, crowded, driver, following, matches, rename, sets, setStatement, statements } from "./pipeline";
 import type { Pipeline, Setting, Stage, Statement } from "./pipeline";
@@ -24,6 +25,8 @@ export type FormProps = {
   fieldsOf: (stage: string) => Field[];
   assigned: { [stage: string]: string };
   mine: { [stage: string]: { name: string; data: Data } };
+  /** What this source read in the test that is shown. */
+  used?: Used;
   /** Apply a change, or say that it could not be made. */
   onEdit: (next: Edit, select?: string) => void;
   onData: (stage: string, file?: { name: string; data: Data }) => void;
@@ -102,7 +105,8 @@ function Fields_({ props, group = false }: { props: FormProps; group?: boolean }
         const set = (fn: string, field: string) => put(s, `emit ${s.name} = ${fn}(${fn === "count" ? "*" : field})`);
         const other = total && total[2] !== "*" ? total[2] : (arriving[0]?.name ?? "");
         return (
-          <div className="assign" key={s.name}>
+          <Fragment key={s.name}>
+          <div className="assign">
             <Entry
               label={`Name of ${s.name}`}
               value={s.name!}
@@ -132,6 +136,8 @@ function Fields_({ props, group = false }: { props: FormProps; group?: boolean }
               Remove
             </button>
           </div>
+          {!group && <Cut source={s.body} fields={arriving} />}
+          </Fragment>
         );
       })}
       {!made.length && <span className="hint">None yet.</span>}
@@ -248,28 +254,40 @@ function FieldList({ props, name, label, fields }: { props: FormProps; name: str
   );
 }
 
+/** The most files that the server takes for one test. */
+const MOST_FILES = 500;
+const SHOWN_FILES = 10;
+
 function Source(props: FormProps) {
-  const { stage, text, onEdit, onData, mine, assigned, counted, stale } = props;
+  const { pipeline, stage, text, onEdit, onData, mine, assigned, used, counted, stale } = props;
   const [problem, setProblem] = useState("");
   const schema = at(stage.config, "schema");
   const own = mine[stage.name];
   const csv = string(stage.config, "type") === "csv";
   const options = at(stage.config, "options");
   const header = string(options, "has_header");
-  const load = async (file?: File) => {
-    if (!file) return;
-    if (file.size > 24 * 1024 * 1024) return setProblem("Choose a file smaller than 24 MB.");
-    try {
-      const bytes = await file.arrayBuffer();
-      const content = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
-      setProblem("");
-      onData(stage.name, { name: file.name, data: { text: content } });
-    } catch {
-      setProblem("This file is not UTF-8 text.");
+  const paths = strings(at(stage.config, "paths"));
+  const pattern = !!at(stage.config, "regex");
+  const several = paths.length > 1 || !!at(stage.config, "glob") || pattern;
+  const load = async (chosen: File[]) => {
+    if (!chosen.length) return;
+    if (chosen.length > MOST_FILES) return setProblem(`Choose at most ${count(MOST_FILES)} files.`);
+    if (chosen.reduce((n, f) => n + f.size, 0) > MOST_BYTES) return setProblem(chosen.length > 1 ? "Choose files smaller than 24 MB together." : "Choose a file smaller than 24 MB.");
+    const files = [];
+    for (const file of chosen) {
+      try {
+        const content = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(await file.arrayBuffer());
+        files.push({ name: file.name, modified: Math.max(0, file.lastModified), text: content });
+      } catch {
+        return setProblem(`${file.name} is not UTF-8 text.`);
+      }
     }
+    setProblem("");
+    onData(stage.name, { name: files.length > 1 ? `${count(files.length)} files` : files[0].name, data: { files } });
   };
   return (
     <>
+      {!pipeline.stages.some((s) => s.hidden) && !following(pipeline, stage.name).length && <p className="hint">No step uses these records yet. Open a step of another input, choose “Add a step after this one”, then “Look up”.</p>}
       <Line label="Test with">
         <div className="row">
           <span>
@@ -277,15 +295,52 @@ function Source(props: FormProps) {
             {counted && !stale && `, ${count(counted.received)} ${counted.received === 1 ? "record" : "records"}`}
           </span>
           <label className="button">
-            {own || assigned[stage.name] ? "Use another file" : "Choose a file"}
-            <input type="file" className="visually-hidden" onChange={(e) => void load(e.target.files?.[0])} />
+            {own || assigned[stage.name] ? (several ? "Use other files" : "Use another file") : several ? "Choose files" : "Choose a file"}
+            <input type="file" multiple={several} className="visually-hidden" onChange={(e) => void load([...(e.target.files ?? [])])} />
           </label>
           {own && assigned[stage.name] && <button onClick={() => onData(stage.name)}>Go back to {assigned[stage.name]}</button>}
         </div>
         {problem ? <span className="problem-text">{problem}</span> : <span className="hint">Only this test uses it. The pipeline and its real input stay as they are.</span>}
       </Line>
+      {used && (used.files.length > 1 || used.left_out.length > 0 || used.guessed || used.by_start) && (
+        <Line label="Read in this test">
+          <ol className="files code">
+            {used.files.slice(0, SHOWN_FILES).map((f) => (
+              <li key={f}>{f}</li>
+            ))}
+          </ol>
+          {used.files.length > SHOWN_FILES && <span className="hint">and {count(used.files.length - SHOWN_FILES)} more.</span>}
+          {used.guessed && <span className="hint">A browser does not tell which folder a file is in, so this one is a guess.</span>}
+          {used.by_start && pattern && (
+            <span className="hint">
+              Clinker finds files for this kind of pattern only when the pipeline is started as <span className="code">./name.yaml</span> or from another folder. Started as <span className="code">name.yaml</span>, a real run finds no files and stops.
+            </span>
+          )}
+          {used.by_start && !pattern && (
+            <span className="hint">
+              This is for a run that is started in the folder of the pipeline. Started in another way, such as from the folder above, its <span className="code">exclude</span> can leave out other files. One that begins with <span className="code">**/</span> is the same for all.
+            </span>
+          )}
+          {used.tied && <span className="hint">Some of the files were changed in the same millisecond. A real run may take them in another order.</span>}
+          {used.left_out.length > 0 && (
+            <span className="hint">
+              Not read, because {used.guessed ? `no folder was found in which ${used.left_out.length === 1 ? "it fits" : "they fit"}` : used.left_out.length === 1 ? "it does not fit" : "they do not fit"} the settings of this source: {list(used.left_out.length > SHOWN_FILES ? [...used.left_out.slice(0, SHOWN_FILES), `${count(used.left_out.length - SHOWN_FILES)} more`] : used.left_out)}.
+            </span>
+          )}
+        </Line>
+      )}
       <TextOption props={props} name="path" label="Real runs read" />
-      <TextOption props={props} name="glob" label="Real runs read" />
+      <TextOption props={props} name="glob" label="Real runs read files like" />
+      <TextOption props={props} name="regex" label="Real runs read files that match" />
+      {paths.length > 0 && (
+        <Line label="Real runs read">
+          <ul className="files code">
+            {paths.map((p) => (
+              <li key={p}>{p}</li>
+            ))}
+          </ul>
+        </Line>
+      )}
       {csv && header !== undefined && options?.kind === "map" && (
         <Line label="First row">
           <Pick
@@ -305,7 +360,10 @@ function Source(props: FormProps) {
           <div className="schema">
             {schema.items.map((item, i) => {
               const name = string(item.value, "name");
-              const type = at(item.value, "type");
+              const whole = at(item.value, "type");
+              // A field that may be empty wraps its type.
+              const inner = at(whole, "nullable");
+              const type = inner ?? whole;
               if (!name || item.value?.kind !== "map") return null;
               return (
                 <div key={i} className="schema-row">
@@ -313,6 +371,7 @@ function Source(props: FormProps) {
                   {type?.kind === "scalar" && (
                     <Pick label={`Type of ${name}`} value={type.value} options={TYPES} onChange={(v) => onEdit(setScalar(text, type, v))} />
                   )}
+                  {inner && <span className="hint">or empty</span>}
                   <button
                     aria-label={`Remove ${name}`}
                     disabled={schema.items.length < 2}

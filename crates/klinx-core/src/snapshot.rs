@@ -34,7 +34,8 @@ fn inline_schema(schema: &SourceSchema) -> bool {
 pub enum Needs {
     /// Steps kept in another file.
     SharedSteps,
-    /// Files chosen by a pattern or a property, or data from elsewhere.
+    /// Data from elsewhere, or files chosen by a pattern or a property where
+    /// those cannot be given.
     OtherData,
     /// A path that is empty, absolute or leaves the pipeline's folder.
     Path,
@@ -46,13 +47,20 @@ pub enum Needs {
     Environment,
 }
 
-fn node_needs(node: &PipelineNode) -> Option<Needs> {
+/// Whether the files of a source are only those it names, or any it can find.
+#[derive(Clone, Copy, PartialEq)]
+enum Files {
+    Named,
+    Found,
+}
+
+fn node_needs(node: &PipelineNode, files: Files) -> Option<Needs> {
     match node {
         PipelineNode::Source { config, .. } => {
             let source = &config.source;
-            let named = config.resource.is_none()
-                && source.transport.is_file()
-                && source.glob.is_none()
+            let found = files == Files::Found;
+            let near = config.resource.is_none() && source.transport.is_file();
+            let named = source.glob.is_none()
                 && source.regex.is_none()
                 && source.exclude.is_none()
                 && source.modified_after.is_none()
@@ -63,9 +71,11 @@ fn node_needs(node: &PipelineNode) -> Option<Needs> {
             let paths: Vec<_> = match (&source.path, &source.paths) {
                 (Some(path), None) => vec![path],
                 (None, Some(paths)) => paths.iter().collect(),
+                // A `regex` is not a path. It matches some below the folder.
+                _ if found => source.glob.iter().collect(),
                 _ => vec![],
             };
-            if !named || paths.is_empty() {
+            if !near || (!found && (!named || paths.is_empty())) {
                 Some(Needs::OtherData)
             } else if !inline_schema(&config.schema) {
                 Some(Needs::Schema)
@@ -118,17 +128,30 @@ fn current_schema_syntax(text: &str) -> bool {
 /// the authored schema keys as well as the parsed pipeline, because the unified
 /// schema parser can silently ignore a legacy format schema.
 pub fn independent(text: &str, config: &PipelineConfig) -> bool {
-    needs(text, config).is_none()
+    needs(text, config, Files::Named).is_none()
 }
 
-/// The first thing a pipeline needs beyond its own text, with the stage that
-/// needs it, if it is one.
-pub fn needs<'a>(text: &str, config: &'a PipelineConfig) -> Option<(Option<&'a str>, Needs)> {
+/// The first thing a pipeline needs beyond its own text and the files its
+/// sources read, with the stage that needs it, if it is one. A source may
+/// choose its files by a pattern or a property.
+pub fn needs_beside_files<'a>(
+    text: &str,
+    config: &'a PipelineConfig,
+) -> Option<(Option<&'a str>, Needs)> {
+    needs(text, config, Files::Found)
+}
+
+fn needs<'a>(
+    text: &str,
+    config: &'a PipelineConfig,
+    files: Files,
+) -> Option<(Option<&'a str>, Needs)> {
     config
         .nodes
         .iter()
         .find_map(|n| {
-            let needs = node_needs(&n.value).or_else(|| imports(n).then_some(Needs::Rules))?;
+            let needs =
+                node_needs(&n.value, files).or_else(|| imports(n).then_some(Needs::Rules))?;
             Some((Some(n.value.name()), needs))
         })
         .or_else(|| Some((None, settings_need(text, config)?)))

@@ -104,6 +104,14 @@ function grown(pipeline: Pipeline, step: NewStep, text: Edit, moved: Input[], fr
   return text !== undefined && !(step.name in all) && reads(text, { ...all, [step.name]: own }) ? text : undefined;
 }
 
+/** Add a step that reads a file, after the others that do. No step uses it yet. */
+export function insertSource(text: string, pipeline: Pipeline, name: string, entry: string): Edit {
+  if (pipeline.stages.some((s) => s.hidden || s.name === name)) return;
+  const last = pipeline.stages.filter((s) => s.kind === "source").at(-1);
+  const next = insertItem(text, pipeline.list, last?.index ?? -1, last ? `\n${entry}` : `${entry}\n`);
+  return next !== undefined && reads(next, { ...joined(pipeline, [], { stage: name }), [name]: [] }) ? next : undefined;
+}
+
 /** Put a step in front of one that writes its records. */
 export function insertBefore(text: string, pipeline: Pipeline, stage: Stage, step: NewStep): Edit {
   const input = stage.inputs[0];

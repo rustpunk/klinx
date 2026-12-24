@@ -29,7 +29,10 @@ npm test        # editing rules, then every screen against the real server
 |---|---|
 | `Workbench.tsx` | The screen: stages on the left, records, fields or changes on the right |
 | `Steps.tsx`, `lanes.ts` | The list of stages, with a rail for branches and joins |
+| `Graph.tsx`, `layout.ts` | The same stages as cards from left to right, with the lines between them. `layout.ts` is the whole layout; it uses no library |
+| `lineage.ts` | The way of one field through the whole pipeline |
 | `StageForm.tsx`, `AddStep.tsx` | Forms for one stage and for a new one |
+| `start.ts`, `PickCsv.tsx`, `NewPipeline.tsx` | A pipeline or an input step from a CSV file |
 | `YamlPane.tsx` | The YAML, with each stage's counts above it |
 | `Details.tsx` | Records, one record, fields and the effect of a change |
 | `Git.tsx`, `Versions.tsx`, `Repositories.tsx` | Commit and push, earlier versions, linked accounts |

@@ -1,29 +1,35 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { Failed } from "./api";
-import type { Clause, Refused } from "./api";
+import type { Clause, Refused, Unfit } from "./api";
 import { Changes, FieldsLens, Records } from "./Details";
 import { Versions } from "./Versions";
 import type { Earlier } from "./Versions";
 import type { Filter } from "./Details";
+import { freeName, insertSource } from "./edits";
 import type { Edit } from "./edits";
 import { Rejected } from "./Rejected";
 import { StageForm } from "./StageForm";
+import { Graph } from "./Graph";
+import { trace } from "./lineage";
+import type { Pin } from "./lineage";
 import { explain } from "./host";
 import type { Data, Host, Opened } from "./host";
 import { Pick, Tabs } from "./parts";
-import { read, stepless } from "./pipeline";
+import { PickCsv } from "./PickCsv";
+import { read, replaced, sameFile, stepless } from "./pipeline";
 import type { Stage } from "./pipeline";
+import { source, stepName } from "./start";
 import { Steps } from "./Steps";
 import type { Mark } from "./Steps";
 import { useCompiled, useRuns } from "./useRuns";
 import type { Inputs } from "./useRuns";
-import { again, count, does, fails, hasProblem, list, outcome, place, rejection } from "./words";
+import { again, count, does, fails, hasProblem, list, outcome, place, reason, rejection } from "./words";
 import { YamlPane, units } from "./YamlPane";
 import type { Problem } from "./YamlPane";
 import { at, string } from "./yaml";
 
-type Depth = "steps" | "form" | "yaml";
+type Depth = "steps" | "graph" | "form" | "yaml";
 type Lens = "records" | "fields" | "rejected" | "changes";
 
 const FIND = [
@@ -71,8 +77,17 @@ function character(text: string, byte: number) {
   return index;
 }
 
+function unfit(stage: string, why: Unfit) {
+  if (why === "several") return `${stage} reads one file. Choose one to test it with.`;
+  if (why === "age") return `${stage} goes by the age of its files, which is not known for data kept on the server. Choose a file to test it with.`;
+  if (why === "created") return `${stage} puts its files in order by when they were made, which a browser does not tell. Test it with one file.`;
+  if (why === "none") return `${stage} would not read any of these files. Their names, sizes or dates do not fit its settings.`;
+  if (why === "folder") return `No folder could be worked out in which ${stage} reads any of these files. Check its pattern, and the names, sizes and dates of the files. If they are right, a real run can still find them.`;
+  if ("alike" in why) return `${stage} reads files named ${why.alike} from more than one folder. A test cannot tell those apart.`;
+  return `${stage} also reads ${list(why.missing)}. Choose all of its files to test it with.`;
+}
+
 function whyRefused(why: Refused["refused"]): [string, string?] {
-  if (why === "file_names") return ["This pipeline uses the names of its files, and one source reads several. A test has one file for each source, so its result could be wrong."];
   if (why === "limit") return ["This test needed more time or memory than a test run may use. Test with a smaller file. If the pipeline sets a low memory limit, raise it."];
   if (why === "engine") return ["Clinker met a fault of its own in this test, so there are no records to show. A real run may meet it too, or may finish."];
   if (why === "unwritable") return ["A step gives a value that a test run cannot show, such as the result of a division by zero inside a list, or a field a next to a field a.b that the schema of its source does not list. A real run may finish."];
@@ -82,7 +97,7 @@ function whyRefused(why: Refused["refused"]): [string, string?] {
     const { first, rejected, failure, varies } = why.together;
     const value = first.value ? ` (${first.value})` : "";
     return [
-      (failure ? `${fails(varies)}. ${failure.split("\n")[0]} ` : "") + "Stage counts cannot be shown for this data. In this pipeline one failed record also rejects the others in its group or file.",
+      (failure ? `${fails(varies)}. ${reason(failure)} ` : "") + "Stage counts cannot be shown for this data. In this pipeline one failed record also rejects the others in its group or file.",
       `The first failure is record ${count(first.row)}${first.origin && first.origin !== first.stage ? ` of ${first.origin}` : ""} at ${place(first.stage)}: ${rejection(first.reason, first.field, !!first.value)}${value}. ${count(rejected)} ${rejected === 1 ? "record" : "records"} ${varies ? `${rejected === 1 ? "was" : "were"} rejected in this test. ${again(varies)}` : "would be rejected."}`,
     ];
   }
@@ -93,7 +108,7 @@ function whyRefused(why: Refused["refused"]): [string, string?] {
       needs === "shared_steps"
         ? `${who} runs shared steps from another file. Test runs cannot include those yet, so records are not shown.`
         : needs === "other_data"
-          ? `${who} chooses its files by a pattern or reads from somewhere else. A test needs each source to name its file, so records are not shown.`
+          ? `${who} reads from somewhere other than files. Test runs cannot do that yet, so records are not shown.`
           : needs === "path"
             ? `${who} uses a path that a test cannot. Use one that starts at the pipeline's folder, stays inside it, and has no colon or backslash.`
             : needs === "schema"
@@ -107,11 +122,12 @@ function whyRefused(why: Refused["refused"]): [string, string?] {
     return [`${why.source_count} uses $source.count. A test cannot tell what a real run gives for it, so records are not shown.`];
   if ("names" in why)
     return [`${why.names} has another name in its config. Give it the same name in both places. Otherwise a real run can write an empty file or mix up records, so records are not shown.`];
+  if ("files" in why) return [unfit(why.files.stage, why.files.why)];
   if ("missing_input" in why) return [`Choose a file to test ${why.missing_input} with.`];
   return ["The draft has a problem, so it could not be tested.", why.invalid];
 }
 
-export type SaveState = { label: string; busy?: boolean; act: (text: string) => void; note?: ReactNode };
+export type SaveState = { label: string; busy?: boolean; act: (text: string, inputs: Inputs) => void; note?: ReactNode };
 
 export function Workbench({
   host,
@@ -122,6 +138,8 @@ export function Workbench({
   git,
   notice,
   onDirty,
+  inputs = {},
+  fresh = false,
 }: {
   host: Host;
   opened: Opened;
@@ -134,13 +152,18 @@ export function Workbench({
   /** Something went wrong outside the pipeline itself. */
   notice?: ReactNode;
   onDirty: (dirty: boolean) => void;
+  /** Files to test with from the start. */
+  inputs?: Inputs;
+  /** The pipeline is in no file yet. */
+  fresh?: boolean;
 }) {
   const saved = opened.document.text;
   const draft = useDraft(saved);
   const text = draft.now;
   const dirty = text !== saved;
+  const unsaved = dirty || fresh;
   const editable = opened.role === "editor";
-  useEffect(() => onDirty(dirty), [dirty, onDirty]);
+  useEffect(() => onDirty(unsaved), [unsaved, onDirty]);
 
   // While YAML is half typed, keep showing the last version that made sense.
   const parsed = useMemo(() => read(text), [text]);
@@ -149,7 +172,7 @@ export function Workbench({
   const pipeline = good.current?.pipeline;
   const base = useMemo(() => read(saved), [saved]);
 
-  const [mine, setMine] = useState<Inputs>({});
+  const [mine, setMine] = useState<Inputs>(inputs);
   const [earlier, setEarlier] = useState<Earlier>();
   const runs = useRuns(host, opened, text, mine, earlier?.text);
   const compiled = useCompiled(host, opened, text);
@@ -164,6 +187,7 @@ export function Workbench({
   const [filters, setFilters] = useState<Filter[]>([]);
   const [find, setFind] = useState({ field: "", op: "is", value: "" });
   const [said, setSaid] = useState("");
+  const [pin, setPin] = useState<Pin>();
 
   // On a phone the page itself scrolls, so start each part at its top.
   const switcher = useRef<HTMLDivElement>(null);
@@ -247,12 +271,12 @@ export function Workbench({
     const now = good.current!.text;
     for (const s of pipeline.stages) {
       const old = base?.stages.find((b) => b.name === s.name);
-      const changed = !old ? "new" : saved.slice(old.from, old.to) !== now.slice(s.from, s.to) ? "changed" : undefined;
+      const changed = fresh ? undefined : !old ? "new" : saved.slice(old.from, old.to) !== now.slice(s.from, s.to) ? "changed" : undefined;
       const problem = problems.find((p) => p.stage?.name === s.name)?.message.split("\n")[0];
       if (changed || problem) all.set(s.name, { changed, problem });
     }
     return all;
-  }, [pipeline, base, saved, problems]);
+  }, [pipeline, base, saved, problems, fresh]);
 
   const fieldsOf = useCallback(
     (name: string) => {
@@ -270,16 +294,28 @@ export function Workbench({
     [compiled, pipeline, shown],
   );
 
+  // A draft that does not compile keeps the lines of the last one that did.
+  const current = compiled?.result.outcome.view;
+  const known = useRef(current);
+  if (current) known.current = current;
+  const view = current ?? known.current;
+  const path = useMemo(() => (pin ? trace(view, pin, pipeline) : undefined), [view, pin, pipeline]);
+  const follow = (next: Pin) => {
+    setPin(pin?.stage === next.stage && pin.field === next.field ? undefined : next);
+    setSelected(next.stage);
+  };
+
   const select = (name: string) => {
     setSelected(name);
     setJump((n) => n + 1);
   };
   const edit = (next: Edit, then?: string) => {
     // Never put a change in place that the file could not be read back from.
-    if (next === undefined || !read(next)) return setSaid("That could not be changed here. Edit it in the YAML.");
+    if (next === undefined || !read(next)) return void setSaid("That could not be changed here. Edit it in the YAML.");
     setSaid("");
     draft.put(next);
     if (then) select(then);
+    return true;
   };
   const toggle = (f: Filter) => {
     if (active.length >= 16 && !active.some((a) => a.id === f.id)) return setSaid("Remove a condition first. Up to 16 can be used together.");
@@ -298,12 +334,16 @@ export function Workbench({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !(e.target instanceof HTMLElement && e.target.closest("input, select, textarea, dialog, .cm-editor"))) setPin(undefined);
       if (!(e.metaKey || e.ctrlKey)) return;
       const typing = e.target instanceof HTMLElement && !!e.target.closest("input, textarea, .cm-editor");
       const key = e.key.toLowerCase();
-      if (key === "s") {
+      if (save.busy) {
+        // What is being saved must stay what is shown.
+        if (key === "s" || key === "z") e.preventDefault();
+      } else if (key === "s") {
         e.preventDefault();
-        if (dirty) review();
+        if (unsaved) review();
       } else if (!typing && key === "z") {
         e.preventDefault();
         if (e.shiftKey) redo();
@@ -312,14 +352,14 @@ export function Workbench({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [dirty, undo, redo]);
+  }, [unsaved, undo, redo, save.busy]);
 
   useEffect(() => {
-    if (!dirty) return;
+    if (!unsaved) return;
     const warn = (e: BeforeUnloadEvent) => e.preventDefault();
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
-  }, [dirty]);
+  }, [unsaved]);
 
   const assigned = useMemo(() => {
     const names: { [stage: string]: string } = {};
@@ -335,7 +375,11 @@ export function Workbench({
 
   const sources = shown?.result.stages.filter((s) => s.kind === "source") ?? [];
   const tested = sources.length ? `Tested on every record: ${list(sources.map((s) => `${count(s.received)} from ${s.name}`))}.` : "";
-  const which = dirty ? "Your unsaved draft." : "The saved version.";
+  const guessed = shown?.result.inputs.filter((u) => u.guessed).map((u) => u.stage) ?? [];
+  const other = shown?.result.inputs.filter((u) => u.by_start || u.tied).map((u) => u.stage) ?? [];
+  const unlike = other.length > 0 && `A real run can read other files for ${list(other)}. The form of that step says why.`;
+  const guess = guessed.length > 0 && `The folder of the files of ${list(guessed)} is a guess. A real run can read other ones of them or in another order, and rules that read their path can give another result.`;
+  const which = fresh ? "Your new pipeline." : dirty ? "Your unsaved draft." : "The saved version.";
   const refused = run.state === "refused" ? whyRefused(run.why) : undefined;
   const missing = run.state === "refused" && typeof run.why === "object" && "missing_input" in run.why ? run.why.missing_input : undefined;
   // The errors of a run can be listed even when its stages cannot be counted.
@@ -356,12 +400,12 @@ export function Workbench({
     <div className="workbench">
       <header>
         {file}
-        <span className={dirty ? "status draft" : "status"}>{dirty ? "Unsaved draft" : "Saved"}</span>
+        <span className={unsaved ? "status draft" : "status"}>{fresh ? "Not saved yet" : dirty ? "Unsaved draft" : "Saved"}</span>
         <span className="grow" />
         {draft.past.length > 0 && <button onClick={undo}>Undo</button>}
         {draft.future.length > 0 && <button onClick={redo}>Redo</button>}
-        <button className={dirty ? "primary" : ""} onClick={review}>
-          {dirty ? `Review ${count(lineCount)} ${lineCount === 1 ? "line" : "lines"} and save` : "No changes"}
+        <button className={unsaved ? "primary" : ""} onClick={review}>
+          {fresh ? "Save this pipeline" : dirty ? `Review ${count(lineCount)} ${lineCount === 1 ? "line" : "lines"} and save` : "No changes"}
         </button>
         {account}
       </header>
@@ -401,11 +445,11 @@ export function Workbench({
           </span>
         ) : failure ? (
           <span>
-            <strong>{fails(varies)}.</strong> No output would be finished. {failure.split(/\n/)[0]} {again(varies)}
+            <strong>{fails(varies)}.</strong> No output would be finished. {reason(failure)} {again(varies)} {guess} {unlike}
           </span>
         ) : (
           <span>
-            <strong>{which}</strong> {tested} Nothing was written to the outputs. {again(varies)}
+            <strong>{which}</strong> {tested} Nothing was written to the outputs. {again(varies)} {guess} {unlike}
           </span>
         )}
         {(run.state === "failed" || runs.waiting) && <button onClick={runs.start}>Test {runs.waiting ? "this draft" : "again"}</button>}
@@ -491,7 +535,7 @@ export function Workbench({
         />
       </div>
 
-      <div className={`panes ${wide ? "wide" : ""}`} data-pane={pane}>
+      <div className={`panes ${wide ? "wide" : depth === "graph" ? "across" : ""}`} data-pane={pane}>
         <main className="left" aria-label="Stages">
           {!wide && (
             <div className="bar-top">
@@ -504,6 +548,7 @@ export function Workbench({
                 }}
                 options={[
                   ["steps", "Steps"],
+                  ["graph", "Graph"],
                   ["form", "Form"],
                   ["yaml", "YAML"],
                 ]}
@@ -525,7 +570,41 @@ export function Workbench({
               )}
             </div>
           )}
-          {depth === "yaml" && !wide ? (
+          {pin && (
+            <div className="following" role="status">
+              <span className="wrap">
+                {path ? (
+                  <>
+                    Following <strong className="code">{pin.field}</strong> of <strong className="code">{pin.stage}</strong> through {count(path.fields.size)} {path.fields.size === 1 ? "step" : "steps"}
+                    {path.unsure && ". Some links of this pipeline are not known, so the way can be longer"}
+                  </>
+                ) : (
+                  <>
+                    <strong className="code">{pin.field}</strong> of <strong className="code">{pin.stage}</strong> {view ? "is not in the pipeline any more" : "can be followed once the pipeline has no problems"}
+                  </>
+                )}
+              </span>
+              <button onClick={() => setPin(undefined)}>Stop following</button>
+            </div>
+          )}
+          {depth === "graph" && !wide && pipeline && stage ? (
+            <Graph
+              pipeline={pipeline}
+              counted={failure ? new Map([...counted].filter(([, c]) => c.outcomes.some((o) => o.total))) : counted}
+              filtered={filtered}
+              stale={stale && !!shown}
+              selected={stage.name}
+              marks={marks}
+              fieldsOf={fieldsOf}
+              pin={pin}
+              path={path}
+              onSelect={(s) => {
+                setSelected(s.name);
+                if (lens === "changes" || lens === "rejected") setLens("records");
+              }}
+              onPin={follow}
+            />
+          ) : depth === "yaml" && !wide ? (
             <YamlPane
               text={text}
               onChange={(t) => draft.put(t, true)}
@@ -541,6 +620,7 @@ export function Workbench({
               problems={problems}
             />
           ) : pipeline && stage ? (
+            <>
             <Steps
               pipeline={pipeline}
               counted={counted}
@@ -550,6 +630,7 @@ export function Workbench({
               selected={stage.name}
               marks={marks}
               compact={wide}
+              path={path}
               onSelect={(s) => {
                 setSelected(s.name);
                 if (lens === "changes" || lens === "rejected") setLens("records");
@@ -577,6 +658,7 @@ export function Workbench({
                     fieldsOf={fieldsOf}
                     assigned={assigned}
                     mine={mine}
+                    used={stale ? undefined : shown?.result.inputs.find((u) => u.stage === stage.name)}
                     onEdit={(next, then) => (broken ? setSaid(elsewhere) : edit(next, then))}
                     onData={onData}
                     onYaml={() => {
@@ -588,6 +670,23 @@ export function Workbench({
                   <p className="form hint">You can look at this pipeline but not change it. {does(stage, pipeline)}.</p>
                 ))}
             </Steps>
+            {editable && !wide && (
+              <div className="row add-input">
+                <PickCsv
+                  label="Add an input file"
+                  onPick={(file, csv, given) => {
+                    if (broken) return setSaid(elsewhere);
+                    if (replaced(pipeline).some((path) => sameFile(path, file)))
+                      return setSaid(`This pipeline writes a file named ${file} itself, so a run would replace the one you add. Give one of them another name.`);
+                    const name = freeName(pipeline, stepName(file));
+                    if (!edit(insertSource(text, pipeline, name, source(name, file, csv)), name)) return;
+                    onData(name, given);
+                    setDepth("form");
+                  }}
+                />
+              </div>
+            )}
+            </>
           ) : (
             <p className="empty">
               {stepless(text)
@@ -629,6 +728,7 @@ export function Workbench({
                 }}
                 pick={opened.history && <Versions host={host} opened={opened} value={earlier} onChange={setEarlier} />}
                 git={git?.(dirty)}
+                fresh={fresh}
               >
                 <div className="stack tight">
                   <div className="row">
@@ -642,8 +742,8 @@ export function Workbench({
                         Go back to this version
                       </button>
                     )}
-                    {editable && dirty && (
-                      <button className="primary" disabled={save.busy} onClick={() => save.act(text)}>
+                    {editable && unsaved && (
+                      <button className="primary" disabled={save.busy} onClick={() => save.act(text, mine)}>
                         {save.label}
                       </button>
                     )}
@@ -675,7 +775,7 @@ export function Workbench({
                 onEdit={(next) => (broken ? setSaid(elsewhere) : edit(next))}
               />
             ) : lens === "fields" && stage ? (
-              <FieldsLens stage={stage} counted={here} compiled={compiled?.result} fieldsOf={fieldsOf} onSelect={select} />
+              <FieldsLens stage={stage} counted={here} view={view} fieldsOf={fieldsOf} onSelect={select} pipeline={pipeline!} pin={pin} path={path} onPin={follow} />
             ) : here && shown && stage ? (
               <Records
                 key={stage.name}

@@ -1082,7 +1082,10 @@ fn field_edge(edge: &FieldEdge) -> LayoutEdge {
     // a cable without distorting the structural layout; `GroupBy` (which replaced
     // the group-key `Derive`) stays an ordinary weighted field edge (#147).
     let kind = match edge.kind {
-        FieldEdgeKind::Filter | FieldEdgeKind::JoinKey | FieldEdgeKind::Conditional => {
+        FieldEdgeKind::Filter
+        | FieldEdgeKind::JoinKey
+        | FieldEdgeKind::Conditional
+        | FieldEdgeKind::TimeWindow => {
             LayoutEdgeKind::IndirectField
         }
         FieldEdgeKind::Passthrough

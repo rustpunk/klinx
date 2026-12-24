@@ -114,10 +114,16 @@ export type Errors = {
   fields: string[];
   rows: (Stop & { id: number; at: { stage: string; record: number } | null; cells: Cell[] })[];
 };
-export type Used = { stage: string; kind: "yours" | "assigned"; name?: string };
+/** What a source read: its files in order, and the names of those it passed over.
+ * The folder of the files is `guessed` where a pattern leaves it open. What an
+ * `exclude` rules out, and whether a `regex` finds anything, can go `by_start`,
+ * the way a run is started. Files
+ * that are `tied` are ordered by an age that is the same for a browser. */
+export type Used = { stage: string; kind: "yours" | "assigned"; name?: string; files: string[]; left_out: string[]; guessed?: boolean; by_start?: boolean; tied?: boolean };
+export type Unfit = "several" | "none" | "folder" | "created" | "age" | { missing: string[] } | { alike: string };
 export type Trial = Totals & { trial: string; inputs: Used[] };
 export type Refused = {
-  refused: "file_names" | "limit" | "engine" | "unwritable" | "varies" | "too_large" | { source_count: string } | { names: string } | { invalid: string } | { missing_input: string } | { external: { stage: string | null; needs: "shared_steps" | "other_data" | "path" | "schema" | "rules" | "environment" } } | { together: { first: Stop; rejected: number; failure: string | null; varies: Varies } };
+  refused: "limit" | "engine" | "unwritable" | "varies" | "too_large" | { source_count: string } | { names: string } | { invalid: string } | { missing_input: string } | { files: { stage: string; why: Unfit } } | { external: { stage: string | null; needs: "shared_steps" | "other_data" | "path" | "schema" | "rules" | "environment" } } | { together: { first: Stop; rejected: number; failure: string | null; varies: Varies } };
   /** Kept when the rejected records can still be listed. */
   trial?: string;
 };
@@ -161,12 +167,13 @@ export type FieldEdge = {
   to_node: number;
   to_field: string;
   kind: string;
+  precision?: "exact" | "approximate" | "unknown";
 };
 export type Compiled = {
   outcome: {
     state: string;
     view?: {
-      stages: { id: string; label: string; fields?: { name: string; ty: string }[] }[];
+      stages: { id: string; label: string; kind: string; fields?: { name: string; ty: string; lineage_precision?: FieldEdge["precision"] }[] }[];
       field_edges: FieldEdge[] };
   };
   diagnostics: Diagnostic[];

@@ -1,0 +1,207 @@
+// Turns a CSV file into the first lines of a pipeline.
+import type { Data } from "./host";
+import { count } from "./words";
+import { DATE, nameable } from "./pipeline";
+import { double, scalar } from "./yaml";
+
+export const MOST_BYTES = 24 * 1024 * 1024;
+
+export type Column = { name: string; source_name?: string; type: string; empty: boolean };
+export type Csv = { delimiter: string; columns: Column[] };
+export type Given = { name: string; data: Data };
+
+/** Read the file as text, or say why that is not possible. */
+export async function textOf(file: File): Promise<string> {
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(await file.arrayBuffer());
+  } catch {
+    throw new Error(`${file.name} is not UTF-8 text.`);
+  }
+}
+
+/** Every record of a CSV text as cells. Quotes can hold separators and line ends. */
+export function* records(text: string, delimiter: string): Generator<string[]> {
+  let row: string[] = [];
+  let i = text.startsWith("\uFEFF") ? 1 : 0;
+  while (i < text.length) {
+    let cell = "";
+    const quoted = text[i] === '"';
+    if (quoted) {
+      for (i++; i < text.length; ) {
+        const end = text.indexOf('"', i);
+        cell += text.slice(i, end < 0 ? undefined : end);
+        i = end < 0 ? text.length : end + 1;
+        if (text[i] !== '"') break;
+        cell += '"';
+        i++;
+      }
+    }
+    const from = i;
+    while (i < text.length && text[i] !== delimiter && text[i] !== "\n" && text[i] !== "\r") i++;
+    row.push(cell + text.slice(from, i));
+    if (text[i] === delimiter) {
+      i++;
+      if (i < text.length) continue;
+      row.push("");
+    } else i += text.startsWith("\r\n", i) ? 2 : 1;
+    // An empty line holds no record. A cell of empty quotes is one.
+    if (row.length > 1 || row[0] || quoted) yield row;
+    row = [];
+  }
+}
+
+const SEPARATORS = [",", ";", "\t", "|"];
+/** So many records tell which separator a file has. */
+const TRIED = 200;
+
+/** The separator that gives most records as many cells as the first row. That
+ * row alone can hold others, as in "size (s;m;l)". */
+function separator(text: string) {
+  const tried = SEPARATORS.map((by) => {
+    const all = records(text, by);
+    const width: number = all.next().value?.length ?? 0;
+    let [fit, rows] = [0, 0];
+    for (const row of all) {
+      if (row.length === width) fit++;
+      if (++rows === TRIED) break;
+    }
+    return { by, width, fit: rows ? fit / rows : 1 };
+  });
+  // A file of one column has no separator, so any that it does not use will do.
+  const split = tried.filter((t) => t.width > 1 && t.fit >= 0.5);
+  const best = (split.length ? split : tried).reduce((a, b) => (b.fit > a.fit || (b.fit === a.fit && b.width > a.width) ? b : a));
+  return best.by;
+}
+
+/** A file that seems to have one column, because its first row has another
+ * number of cells than most of the others. */
+function misfit(text: string) {
+  for (const by of SEPARATORS) {
+    const all = records(text, by);
+    const names: number = all.next().value?.length ?? 0;
+    const widths = new Map<number, number>();
+    let rows = 0;
+    for (const row of all) {
+      widths.set(row.length, (widths.get(row.length) ?? 0) + 1);
+      if (++rows === TRIED) break;
+    }
+    const [cells, most] = [...widths].reduce((a, b) => (b[1] > a[1] ? b : a), [0, 0]);
+    if (names > 1 && cells > 1 && most * 2 > rows) return { names, cells };
+  }
+}
+
+function isDay(text: string) {
+  const at = DATE.test(text) ? new Date(`${text}T00:00:00Z`) : undefined;
+  // Browsers move 30 February into March or give no date at all.
+  return !!at && !Number.isNaN(at.getTime()) && at.toISOString().startsWith(text);
+}
+
+/** Only what the engine reads as the same value. A code such as 007 is text. */
+const FORMS: [string, (cell: string) => boolean][] = [
+  ["int", (c) => /^(0|-?[1-9]\d{0,14})$/.test(c)],
+  // A float keeps 15 digits in all.
+  ["float", (c) => /^-?(0|[1-9]\d*)(\.\d+)?$/.test(c) && c.replace(/\D/g, "").replace(/^0+/, "").length <= 15],
+  ["bool", (c) => /^(true|false)$/i.test(c)],
+  ["date", isDay],
+];
+
+/** A name that expressions can use, close to the one in the file. */
+export function plainName(text: string, other: string) {
+  const name = text
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^A-Za-z0-9_]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .toLowerCase();
+  return !name ? other : /^\d/.test(name) ? `_${name}` : nameable(name) ? name : `${name}_`;
+}
+
+export function readCsv(file: string, text: string): Csv {
+  const delimiter = separator(text);
+  const all = records(text, delimiter);
+  const head: string[] = all.next().value ?? [];
+  if (!head.length || text.includes("\0")) throw new Error(`${file} does not hold any rows of text. Choose a CSV file.`);
+  const cut = head.length === 1 && misfit(text);
+  if (cut) throw new Error(`The first row of ${file} names ${count(cut.names)} columns, but most rows below it have ${count(cut.cells)} cells. ${cut.cells > cut.names ? "Name every column, or remove the extra separators at the end of the rows." : "Remove the names of columns that the rows do not have, or add the empty cells."}`);
+  const blank = head.findIndex((h) => !h.trim());
+  if (blank >= 0) throw new Error(`Column ${count(blank + 1)} of ${file} has no name. The first row must name every column.`);
+  const twice = head.find((h, i) => head.indexOf(h) < i);
+  if (twice !== undefined) throw new Error(`${file} has two columns named ${twice}. Every column needs a name of its own.`);
+  // Clinker puts a value of the machine in place of such a name.
+  const named = [file, ...head].find((name) => name.includes("${"));
+  if (named !== undefined) throw new Error(`${named} has \${ in it, which Clinker takes for a value of the machine it runs on. Use another name in the file.`);
+  const fits = head.map(() => FORMS.map(() => true));
+  const seen = head.map(() => ({ empty: false, filled: false }));
+  for (const row of all)
+    for (let c = 0; c < head.length; c++) {
+      const cell = row[c] ?? "";
+      if (!cell) {
+        seen[c].empty = true;
+        continue;
+      }
+      seen[c].filled = true;
+      FORMS.forEach(([, is], f) => (fits[c][f] &&= is(cell)));
+    }
+  const taken = new Set<string>();
+  const columns = head.map((h, c): Column => {
+    // Expressions can use a name of one word only. The file keeps its own.
+    const base = nameable(h) ? h : plainName(h, `column_${c + 1}`);
+    let name = base;
+    for (let i = 2; taken.has(name) || (name !== h && head.includes(name)); i++) name = `${base}_${i}`;
+    taken.add(name);
+    const type = (seen[c].filled && FORMS.find((_, f) => fits[c][f])?.[0]) || "string";
+    return { name, source_name: name === h ? undefined : h, type, empty: seen[c].empty && type !== "string" };
+  });
+  return { delimiter, columns };
+}
+
+const stem = (file: string) => file.replace(/\.[^.]*$/, "");
+export const stepName = (file: string) => plainName(stem(file), "input");
+
+/** A step that reads the file. Lines after the first are not indented. */
+export function source(name: string, file: string, csv: Csv) {
+  return [
+    "- type: source",
+    `  name: ${scalar(name, true)}`,
+    "  config:",
+    `    name: ${scalar(name, true)}`,
+    "    type: csv",
+    `    path: ${scalar(`./${file}`, true)}`,
+    "    options:",
+    "      has_header: true",
+    ...(csv.delimiter === "," ? [] : [`      delimiter: ${double(csv.delimiter)}`]),
+    "    schema:",
+    ...csv.columns.map(
+      (c) =>
+        `      - { name: ${scalar(c.name, true)}${c.source_name === undefined ? "" : `, source_name: ${double(c.source_name)}`}, type: ${c.empty ? `{ nullable: ${c.type} }` : c.type} }`,
+    ),
+  ].join("\n");
+}
+
+/** A whole pipeline that reads the file and writes every record of it. */
+export function starter(file: string, csv: Csv) {
+  const name = stepName(file);
+  const result = name === "result" ? "result_out" : "result";
+  // A run replaces its error file, so it must not be the one it reads.
+  const errors = file.toLowerCase() === "errors.csv" ? "rejected" : "errors";
+  const steps = `${source(name, file, csv)}
+
+- type: sink
+  name: ${result}
+  input: ${scalar(name, true)}
+  config:
+    name: ${result}
+    type: csv
+    path: ./${result}.csv
+`;
+  return `pipeline:
+  name: ${scalar(name, true)}
+
+error_handling:
+  strategy: continue
+  dlq:
+    path: ./${errors}.csv
+
+nodes:
+${steps.replace(/^(?=.)/gm, "  ")}`;
+}

@@ -13,7 +13,7 @@
 //! conservative and never panic.
 
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use clinker_plan::{
     config::{CxlFieldScope, PipelineNode},
@@ -151,6 +151,11 @@ pub enum FieldEdgeKind {
     /// representation of the post-Aggregate failure grain (it retired the former
     /// `FieldRow::is_aggregate_grain` flag, so the grain is represented once).
     GroupBy,
+    /// INDIRECT: the event-time column of a source, which places records in the
+    /// `time_window` of an `Aggregate`. The engine reads it at the source and
+    /// carries it along, so this link can pass over the steps in between.
+    /// OpenLineage `WINDOW`.
+    TimeWindow,
     /// INDIRECT (#147): an input column read by a `Combine` join predicate
     /// (`where_expr`, e.g. `products.product_code == inventory.product_code`). It
     /// is the real join key on which the inputs are matched — derived from the
@@ -183,7 +188,7 @@ impl FieldEdgeKind {
     ///
     /// The carry/derive kinds and the composition `Boundary` crossing are
     /// [`EdgeNature::Direct`] (a value is carried, derived, or ridden across a
-    /// composition wall unchanged); the four influence kinds are
+    /// composition wall unchanged); the five influence kinds are
     /// [`EdgeNature::Indirect`]. This is the only place nature is decided: deriving
     /// it from the kind (rather than storing it alongside) makes an inconsistent
     /// edge unrepresentable.
@@ -195,6 +200,7 @@ impl FieldEdgeKind {
             | FieldEdgeKind::Boundary => EdgeNature::Direct,
             FieldEdgeKind::Filter
             | FieldEdgeKind::GroupBy
+            | FieldEdgeKind::TimeWindow
             | FieldEdgeKind::JoinKey
             | FieldEdgeKind::Conditional => EdgeNature::Indirect,
         }
@@ -395,9 +401,11 @@ impl FieldEdge {
     }
 
     /// Construct an INDIRECT influence edge (`Filter`/`GroupBy`/`JoinKey`/
-    /// `Conditional`), always [`Precision::Approximate`] (#148): an influence edge
+    /// `Conditional`), graded [`Precision::Approximate`] (#148): an influence edge
     /// states which rows exist or how they group/join, a sound over-approximation
-    /// of a value dependency rather than an exact one. `kind` MUST be INDIRECT.
+    /// of a value dependency rather than an exact one. The one exception is a field
+    /// that places a record in a window, which the caller regrades. `kind` MUST be
+    /// INDIRECT.
     pub fn influence(
         from_node: usize,
         from_field: String,
@@ -414,6 +422,7 @@ impl FieldEdge {
             FieldEdgeKind::Filter => "INDIRECT filter predicate influence",
             FieldEdgeKind::GroupBy => "INDIRECT group-by grain influence",
             FieldEdgeKind::JoinKey => "INDIRECT join-key influence",
+            FieldEdgeKind::TimeWindow => "INDIRECT event-time window influence",
             FieldEdgeKind::Conditional => "INDIRECT branch-condition influence",
             _ => "INDIRECT influence edge",
         };
@@ -1047,6 +1056,95 @@ pub fn timed(cxl: &str, known: &HashSet<String>) -> Timed {
     let Timed { sets, clears, .. } = &mut found;
     clears.retain(|name| !sets.contains(name));
     found
+}
+
+/// The input fields that a `distinct by` goes by, also through a `let`. A bare
+/// `distinct` goes by every field, so it says nothing about any one of them.
+pub(super) fn distinct_support(statements: &[Statement]) -> BTreeSet<String> {
+    let mut reads = HashSet::new();
+    for statement in statements.iter().rev() {
+        match statement {
+            Statement::Distinct {
+                field: Some(field), ..
+            } => {
+                reads.insert(field.to_string());
+            }
+            Statement::Let { name, expr, .. } => {
+                if reads.remove(&**name) {
+                    expr.support_into(&mut reads);
+                }
+            }
+            _ => {}
+        }
+    }
+    reads.into_iter().collect()
+}
+
+/// The fields that an expression makes with a window, also through a `let`.
+/// `None` when a window decides which records there are, and so about them all.
+pub(super) fn window_reach(statements: &[Statement]) -> Option<BTreeSet<String>> {
+    struct Uses<'a>(&'a HashSet<String>, bool);
+    impl Visitor for Uses<'_> {
+        fn visit_expr(&mut self, expr: &Expr) {
+            self.1 |= match expr {
+                Expr::WindowCall { .. } => true,
+                Expr::FieldRef { name, .. } => self.0.contains(&**name),
+                _ => false,
+            };
+            walk_expr(self, expr);
+        }
+    }
+    fn find(
+        statements: &[Statement],
+        lets: &mut HashSet<String>,
+        fields: &mut BTreeSet<String>,
+    ) -> Option<()> {
+        for statement in statements {
+            let uses = |expr: &Expr| {
+                let mut uses = Uses(lets, false);
+                uses.visit_expr(expr);
+                uses.1
+            };
+            match statement {
+                Statement::Let { name, expr, .. } => {
+                    if uses(expr) {
+                        lets.insert(name.to_string());
+                    } else {
+                        lets.remove(&**name);
+                    }
+                }
+                Statement::Emit {
+                    name, expr, target, ..
+                } => {
+                    if *target == EmitTarget::Field && uses(expr) {
+                        fields.insert(name.to_string());
+                    }
+                }
+                Statement::Filter {
+                    predicate: expr, ..
+                } if uses(expr) => return None,
+                Statement::Distinct {
+                    field: Some(field), ..
+                } if lets.contains(&**field) => return None,
+                Statement::EmitEach { source, body, .. }
+                | Statement::ExplodeOuter { source, body, .. } => {
+                    if uses(source) {
+                        return None;
+                    }
+                    find(body, lets, fields)?;
+                }
+                Statement::Filter { .. }
+                | Statement::Distinct { .. }
+                | Statement::Trace { .. }
+                | Statement::UseStmt { .. }
+                | Statement::ExprStmt { .. } => {}
+            }
+        }
+        Some(())
+    }
+    let mut fields = BTreeSet::new();
+    find(statements, &mut HashSet::new(), &mut fields)?;
+    Some(fields)
 }
 
 /// A short, lowercase datatype label for inline display on a field row, e.g.
@@ -1833,6 +1931,29 @@ mod tests {
     }
 
     #[test]
+    fn a_window_reaches_what_is_made_with_it() {
+        let reach = |cxl: &str| {
+            let found = window_reach(&parse_clean(cxl).expect(cxl).statements);
+            found.map(|all| all.into_iter().collect::<Vec<_>>().join(" "))
+        };
+        assert_eq!(reach("emit a = b"), Some(String::new()));
+        assert_eq!(
+            reach("let n = $window.count()\nemit a = n + 1\nemit b = 2\nemit c = $window.sum(b)"),
+            Some("a c".into())
+        );
+        assert_eq!(
+            reach("let n = $window.count()\nlet n = 1\nemit a = n"),
+            Some(String::new())
+        );
+        for all in [
+            "filter $window.count() > 1",
+            "let n = $window.count()\ndistinct by n",
+        ] {
+            assert_eq!(reach(all), None, "{all}");
+        }
+    }
+
+    #[test]
     fn expressions_that_rely_on_the_order_of_records_are_found() {
         for relies in [
             "distinct by a",
@@ -2025,7 +2146,7 @@ nodes:
     }
 
     /// `nature()` partitions EVERY variant: the three carry/derive kinds are
-    /// DIRECT, the four influence kinds are INDIRECT. Listing every variant by
+    /// DIRECT, the five influence kinds are INDIRECT. Listing every variant by
     /// name (no wildcard) makes this test fail to compile if a future variant is
     /// added without a nature decision — the partition can never silently drift.
     #[test]

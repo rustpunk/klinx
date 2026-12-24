@@ -236,6 +236,18 @@ impl Host {
     }
 }
 
+impl Host {
+    /// Whether what the operator keeps on the server may be named or read here.
+    /// Anyone who can write to a linked repository decides what its pipelines
+    /// do, so they are not told of it.
+    pub(super) fn data_allowed(&self, checkout: &Checkout) -> bool {
+        #[cfg(feature = "debugger")]
+        return self.preview_allowed(checkout);
+        #[cfg(not(feature = "debugger"))]
+        checkout.remote.is_none()
+    }
+}
+
 pub(super) async fn list(
     State(host): State<App>,
     headers: HeaderMap,
@@ -267,7 +279,7 @@ async fn access(
     path: Option<WorkspacePath>,
 ) -> Result<Json<serde_json::Value>> {
     let checkout = github::checkout::accessible(&host, &headers).await?;
-    if checkout.document != document {
+    if checkout.document != document || !host.data_allowed(&checkout) {
         return Err(Error::Forbidden.into());
     }
     let role = host.role(&headers)?;

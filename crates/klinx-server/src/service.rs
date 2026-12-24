@@ -531,7 +531,7 @@ fn opened_locked(
         }
     }
     let locations = host.locations.names(checkout.owner, role);
-    if !locations.is_empty() {
+    if !locations.is_empty() && host.data_allowed(checkout) {
         data["data_locations"] = json!(locations);
     }
     if let Some(remote) = &checkout.remote

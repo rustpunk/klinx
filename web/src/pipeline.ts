@@ -322,8 +322,12 @@ export function rename(cxl: string, s: Statement, name: string) {
 }
 
 /** Whether an expression can name a field. The engine has no way to write
- * a name with a space or a dot in it. */
-export const nameable = (name: string) => /^[A-Za-z_]\w*$/.test(name);
+ * a name with a space or a dot in it, or one of its own words. */
+export const nameable = (name: string) => /^(?!_$)[A-Za-z_]\w*$/.test(name) && !reserved(name);
+
+/** Words that mean something else in an expression. */
+const RESERVED = new Set("let emit if then else and or not match use as fn trace null true false now it filter distinct by for in".split(" "));
+export const reserved = (name: string) => RESERVED.has(name);
 
 export type Test = { field: string; op: string; value: string; text: boolean; date?: boolean; decimal?: boolean };
 export type Condition = { tests: Test[]; join: "and" | "or" };
@@ -412,6 +416,36 @@ export function typed({ date: _, decimal, ...test }: Test, type?: string): Test 
   if (TRUTH.test(value) && (/^bool/i.test(type ?? "") || loose)) return { ...test, value, text: false };
   return { ...test, text: true };
 }
+
+/** A division of a whole-number field by a whole number, which the engine cuts
+ * to a whole number, written so that it keeps the decimals. */
+export function uncut(source: string, fields: { name: string; type?: string }[]) {
+  const whole = (name: string) => /^(int|integer)\??$/i.test(fields.find((f) => f.name === name)?.type ?? "");
+  const code = source.replace(new RegExp(TEXT, "g"), '""');
+  const cut = (name: string) => /^\d+$/.test(name) || whole(name);
+  // What is multiplied before it counts too: one decimal there keeps the rest.
+  for (const [, before, a, b] of code.matchAll(/(?<![\w.]|[*/%]\s*)((?:[\w.]+\s*[*/%]\s*)*?)(\w+)\s*\/\s*(\w+)(?![\w.(])/g)) {
+    if (!cut(a) || !cut(b) || !before.split(/[*/%]/).every((x) => !x.trim() || cut(x.trim()))) continue;
+    if (whole(a)) return `${a}.to_float() / ${b}`;
+    const field = before.match(/[A-Za-z_]\w*/)?.[0];
+    if (field) return `${before.replace(field, `${field}.to_float()`)}${a} / ${b}`;
+  }
+}
+
+/** The files that a run of the pipeline replaces, as far as their names tell. */
+export function replaced(pipeline: Pipeline): string[] {
+  const errors = at(pipeline.root, "error_handling", "dlq");
+  const each = at(errors, "per_source");
+  return [
+    ...pipeline.stages.filter((s) => s.kind === "sink").map((s) => string(s.config, "path")),
+    string(errors, "path"),
+    ...(each?.kind === "map" ? each.pairs.map((p) => string(p.value, "path")) : []),
+  ].filter((path) => path !== undefined);
+}
+
+const plainPath = (path: string) => path.replace(/^(\.\/)+/, "").toLowerCase();
+/** Whether both name the same file, also on a disk that ignores capitals. */
+export const sameFile = (a: string, b: string) => plainPath(a) === plainPath(b);
 
 /** `a.x == b.x` pairs of a lookup, or undefined for any other rule. */
 export function matches(where: string) {

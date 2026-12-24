@@ -1,11 +1,16 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Failed, post } from "./api";
 import type { Id } from "./api";
 import { explain, host as connect } from "./host";
-import type { Opened } from "./host";
+import type { Host, Opened } from "./host";
 import { Git } from "./Git";
+import { NewPipeline } from "./NewPipeline";
+import type { Started } from "./NewPipeline";
+import { Pick } from "./parts";
 import { Repositories } from "./Repositories";
+import type { Inputs } from "./useRuns";
 import { Workbench } from "./Workbench";
+import type { SaveState } from "./Workbench";
 
 const auth = document.documentElement.dataset.auth ?? "local";
 
@@ -47,11 +52,52 @@ function download(name: string, text: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+/** A pipeline that is in no file yet. */
+function Fresh({ host, started, save, downloads, notice, onDirty, onLeave }: { host: Host; started: Started; save: SaveState; downloads?: boolean; notice?: React.ReactNode; onDirty: (dirty: boolean) => void; onLeave: () => void }) {
+  const [kept, setKept] = useState(false);
+  // Nothing typed while it is saved would be in the file or on the next screen.
+  const saver = useRef<Element | null>(null);
+  useEffect(() => {
+    if (!save.busy && saver.current instanceof HTMLElement) saver.current.focus();
+  }, [save.busy]);
+  const leave = kept ? "Leave this new pipeline? Changes made after you downloaded it will be lost." : "Leave this new pipeline? It is not saved, so it will be lost.";
+  return (
+    <div inert={save.busy}>
+    <Workbench
+      fresh
+      host={host}
+      opened={started.opened}
+      inputs={started.inputs}
+      onDirty={onDirty}
+      file={<h1 className="code">{started.name}</h1>}
+      notice={notice}
+      account={<button onClick={() => confirm(leave) && onLeave()}>Leave</button>}
+      save={{
+        ...save,
+        act: (text, inputs) => {
+          saver.current = document.activeElement;
+          save.act(text, inputs);
+          if (downloads) setKept(true);
+        },
+        note: (
+          <>
+            <p role="status" className="hint">{kept && `Downloaded ${started.name}. Download it again after you change more.`}</p>
+            {save.note}
+          </>
+        ),
+      }}
+    />
+    </div>
+  );
+}
+
 function Demo() {
   const [all, setAll] = useState<Opened[]>();
   const [path, setPath] = useState("");
   const [problem, setProblem] = useState("");
   const [dirty, setDirty] = useState(false);
+  const [asking, setAsking] = useState(false);
+  const [started, setStarted] = useState<Started>();
   const host = useMemo(() => connect(true), []);
   useEffect(() => {
     post<Opened[]>("demo/examples")
@@ -67,6 +113,18 @@ function Demo() {
   if (problem) return <Shell title="Klinx">{problem}</Shell>;
   const opened = all?.find((e) => e.document.id.path === path);
   if (!opened) return <Shell title="Opening…" />;
+  const demoNote = <p className="hint">This demo does not keep files. In your own workspace this saves to the pipeline's file.</p>;
+  if (started)
+    return (
+      <Fresh
+        host={host}
+        started={started}
+        onDirty={setDirty}
+        onLeave={() => setStarted(undefined)}
+        downloads
+        save={{ label: "Download the pipeline", act: (text) => download(started.name, text), note: demoNote }}
+      />
+    );
   return (
     <Workbench
       key={path}
@@ -77,8 +135,24 @@ function Demo() {
       save={{
         label: "Download the changed file",
         act: (text) => download(path.split("/").at(-1)!, text),
-        note: <p className="hint">This demo does not keep files. In your own workspace this saves to the pipeline's file.</p>,
+        note: demoNote,
       }}
+      account={
+        <>
+          <button onClick={() => setAsking(true)}>New pipeline</button>
+          {asking && (
+            <NewPipeline
+              from={opened}
+              dirty={dirty}
+              onClose={() => setAsking(false)}
+              onStart={(s) => {
+                setAsking(false);
+                setStarted(s);
+              }}
+            />
+          )}
+        </>
+      }
     />
   );
 }
@@ -139,8 +213,17 @@ function Workspace() {
   const [busy, setBusy] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [linking, setLinking] = useState(false);
+  const [asking, setAsking] = useState(false);
+  const [started, setStarted] = useState<Started>();
+  /** Files that a new pipeline may be saved to. */
+  const [places, setPlaces] = useState<string[]>([]);
+  const [place, setPlace] = useState("");
+  /** The test files of a pipeline that was just saved. */
+  const [given, setGiven] = useState<{ path: string; inputs: Inputs }>();
   const host = useMemo(() => connect(false), []);
+  /** Open what the session is at, and give its path. */
   const open = useCallback(async () => {
+    let at: string | undefined;
     setProblem("");
     try {
       const next = await post<Opened>("open");
@@ -148,15 +231,20 @@ function Workspace() {
       setOpened(next);
       setVisit((n) => n + 1);
       setSaving(undefined);
+      at = next.document.id.path;
       if (next.browse)
         // The opened pipeline is usable without this list. Never close it.
-        post<{ paths: string[] }>("pipelines", { workspace: next.document.id.workspace, git_ref: next.git_ref ?? undefined })
-          .then(({ paths }) => setFiles(paths))
+        post<{ paths: string[]; creatable?: string[] }>("pipelines", { workspace: next.document.id.workspace, git_ref: next.git_ref ?? undefined })
+          .then(({ paths, creatable = [] }) => {
+            setFiles(paths);
+            setPlaces(creatable);
+          })
           .catch((e) => setProblem(`The other pipelines could not be listed. ${explain(e)}`));
     } catch (e) {
       if (e instanceof Failed && e.status === 401) setSignIn(true);
       else setProblem(explain(e));
     }
+    return at;
   }, []);
   useEffect(() => void open(), [open]);
   if (signIn) return <SignIn onDone={() => void open()} />;
@@ -169,6 +257,76 @@ function Workspace() {
     );
   if (!opened) return <Shell title="Opening…" />;
   const id: Id = opened.document.id;
+  const failed = problem && (
+    <>
+      <span className="grow">{problem}</span>
+      <button onClick={() => setProblem("")}>Dismiss</button>
+    </>
+  );
+  if (started) {
+    const to = places.includes(place) ? place : places[0];
+    const create = async (text: string, inputs: Inputs) => {
+      setBusy(true);
+      setProblem("");
+      try {
+        await post("save-as", { document: id, path: to, text });
+      } catch (e) {
+        setBusy(false);
+        const taken = e instanceof Failed && e.status === 409;
+        // The next free place is offered, or a download if there is none.
+        if (taken) setPlaces((all) => all.filter((p) => p !== to));
+        return setProblem(
+          taken
+            ? `${to} exists already, so it was left as it is. The new pipeline is still here.`
+            : `${explain(e)} The pipeline is still here, and ${to} may or may not have been written.`,
+        );
+      }
+      // It is in its file now, whatever happens to the rest.
+      setGiven({ path: to, inputs });
+      await post("select", { document: id, git_ref: opened.git_ref ?? undefined, path: to }).catch(() => undefined);
+      if ((await open()) !== to) {
+        setFiles((all) => (all.includes(to) ? all : [...all, to].sort()));
+        setPlaces((all) => all.filter((p) => p !== to));
+        setProblem(`${to} is saved, but it could not be opened. Choose it from the list of pipelines.`);
+      }
+      setStarted(undefined);
+      setBusy(false);
+    };
+    const keep = (text: string) => download(started.name, text);
+    return (
+      <Fresh
+        host={host}
+        started={started}
+        notice={failed}
+        onDirty={setDirty}
+        onLeave={() => setStarted(undefined)}
+        downloads={!to}
+        save={
+          to
+            ? {
+                label: busy ? "Saving…" : `Save as ${to}`,
+                busy,
+                act: (text, inputs) => void create(text, inputs),
+                note: places.length > 1 && (
+                  <label className="row">
+                    <span className="line-label">Save it in</span>
+                    <Pick label="Save it in" value={to} options={places} onChange={setPlace} code />
+                  </label>
+                ),
+              }
+            : {
+                label: "Download the pipeline",
+                act: keep,
+                note: (
+                  <p className="hint">
+                    {opened.repository ? `Klinx cannot add a file to ${opened.repository} yet. Add the downloaded file with a Git client, then open it here.` : "This server has no file set aside for a new pipeline. Put the downloaded file beside your data files."}
+                  </p>
+                ),
+              }
+        }
+      />
+    );
+  }
   const ref = opened.git_ref;
   const providers = [...(opened.github && opened.clone ? (["github"] as const) : []), ...(opened.tangled_clone ? (["tangled"] as const) : [])];
   return (
@@ -189,14 +347,8 @@ function Workspace() {
           }
         />
       }
-      notice={
-        problem && (
-          <>
-            <span className="grow">{problem}</span>
-            <button onClick={() => setProblem("")}>Dismiss</button>
-          </>
-        )
-      }
+      notice={failed}
+      inputs={given?.path === id.path ? given.inputs : undefined}
       git={
         ref && opened.role === "editor"
           ? (unsaved) => (
@@ -213,6 +365,18 @@ function Workspace() {
       }
       account={
         <>
+        {opened.role === "editor" && <button onClick={() => setAsking(true)}>New pipeline</button>}
+        {asking && (
+          <NewPipeline
+            from={opened}
+            dirty={dirty}
+            onClose={() => setAsking(false)}
+            onStart={(s) => {
+              setAsking(false);
+              setStarted(s);
+            }}
+          />
+        )}
         {opened.repository ? (
           <button
             onClick={() => {

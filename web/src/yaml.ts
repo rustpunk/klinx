@@ -208,12 +208,17 @@ export function strings(node: Yaml | null | undefined, ...path: Path) {
   );
 }
 
+/** In double quotes. YAML breaks a line at two characters that JSON leaves be. */
+export const double = (value: string) => JSON.stringify(value).replace(/[\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16)}`);
+
 /** Write a value so that YAML reads back the same text or number. */
 export function scalar(value: string, text = false): string {
   const plain =
     /^[\p{L}_./$][\p{L}\p{N}_./$ -]*$/u.test(value) &&
     !value.endsWith(" ") &&
-    !/^\.(\d|inf$|nan$)/i.test(value) &&
+    // The engine reads "_2024" as the number 2024.
+    !/^[._]*\d/.test(value) &&
+    !/^\.(inf|nan)$/i.test(value) &&
     !/^(true|false|null|yes|no|on|off|y|n|~)$/i.test(value);
   if (plain) return value;
   const typed = /^-?(\d+(\.\d+)?|\.\d+)$/.test(value) || /^(true|false)$/.test(value);
@@ -221,7 +226,7 @@ export function scalar(value: string, text = false): string {
   // Expressions are full of double quotes. Single quotes keep them readable.
   if (value.includes('"') && !/['\\]|[^\x20-\x7e]/.test(value))
     return `'${value}'`;
-  return JSON.stringify(value);
+  return double(value);
 }
 
 const replace = (text: string, { from, to }: Span, by: string) =>
@@ -253,7 +258,7 @@ export function setScalar(text: string, node: Scalar, value: string, asText = fa
   let next = scalar(value, asText || node.style === "quoted");
   // Single quotes hold any text on one line that needs no escapes.
   if (node.style === "quoted" && quote === "'" && /^([^\p{C}\p{Z}]| )*$/u.test(value)) next = `'${value.replaceAll("'", "''")}'`;
-  else if (node.style === "quoted" && !next.startsWith("'") && !next.startsWith('"')) next = JSON.stringify(value);
+  else if (node.style === "quoted" && !next.startsWith("'") && !next.startsWith('"')) next = double(value);
   return replace(text, node, next);
 }
 
@@ -298,7 +303,7 @@ export function setLiteral(text: string, node: Scalar, value: string) {
   const by = from === undefined ? 0 : depth.length - from;
   if (by < 1 || by > 9)
     // It cannot be stated here. Quotes keep the space as well.
-    return replace(text, { from: mark.from, to: node.to }, JSON.stringify(text.slice(mark.from, mark.to).includes("-") ? value : `${value}\n`) + last);
+    return replace(text, { from: mark.from, to: node.to }, double(text.slice(mark.from, mark.to).includes("-") ? value : `${value}\n`) + last);
   return written.slice(0, mark.from + 1) + by + written.slice(mark.from + 1);
 }
 
