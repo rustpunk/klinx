@@ -116,7 +116,8 @@ export type Errors = {
 };
 /** What a source read: its files in order, and the names of those it passed over.
  * The folder of the files is `guessed` where a pattern leaves it open. What an
- * `exclude` rules out can go `by_start`, the folder a run is started in. Files
+ * `exclude` rules out, and whether a `regex` finds anything, can go `by_start`,
+ * the way a run is started. Files
  * that are `tied` are ordered by an age that is the same for a browser. */
 export type Used = { stage: string; kind: "yours" | "assigned"; name?: string; files: string[]; left_out: string[]; guessed?: boolean; by_start?: boolean; tied?: boolean };
 export type Unfit = "several" | "none" | "folder" | "created" | "age" | { missing: string[] } | { alike: string };

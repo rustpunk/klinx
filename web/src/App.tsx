@@ -272,8 +272,11 @@ function Workspace() {
         await post("save-as", { document: id, path: to, text });
       } catch (e) {
         setBusy(false);
+        const taken = e instanceof Failed && e.status === 409;
+        // The next free place is offered, or a download if there is none.
+        if (taken) setPlaces((all) => all.filter((p) => p !== to));
         return setProblem(
-          e instanceof Failed && e.status === 409
+          taken
             ? `${to} exists already, so it was left as it is. The new pipeline is still here.`
             : `${explain(e)} The pipeline is still here, and ${to} may or may not have been written.`,
         );

@@ -1860,6 +1860,17 @@ fn a_test_says_when_an_exclude_goes_by_where_a_run_starts() {
     }
 }
 
+/// The engine finds no file for a `regex` when the pipeline is typed as a bare
+/// file name, so where it does find some depends on how a run is started.
+#[test]
+fn a_test_says_that_a_regex_goes_by_how_a_run_is_started() {
+    let files = [upload("a.csv", "id\n1\n")];
+    for reads in [r"regex: '^\./a\.csv$'", r"regex: 'in/a\.csv$'"] {
+        let [_, by_start, tied] = doubts(&found_by(reads), &files);
+        assert!(by_start && !tied, "{reads}");
+    }
+}
+
 #[test]
 fn a_test_says_when_two_files_are_the_same_age_for_a_browser() {
     let mut files = [upload("a.csv", "id\n1\n"), upload("b.csv", "id\n2\n")];

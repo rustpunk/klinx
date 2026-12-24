@@ -151,6 +151,11 @@ pub enum FieldEdgeKind {
     /// representation of the post-Aggregate failure grain (it retired the former
     /// `FieldRow::is_aggregate_grain` flag, so the grain is represented once).
     GroupBy,
+    /// INDIRECT: the event-time column of a source, which places records in the
+    /// `time_window` of an `Aggregate`. The engine reads it at the source and
+    /// carries it along, so this link can pass over the steps in between.
+    /// OpenLineage `WINDOW`.
+    TimeWindow,
     /// INDIRECT (#147): an input column read by a `Combine` join predicate
     /// (`where_expr`, e.g. `products.product_code == inventory.product_code`). It
     /// is the real join key on which the inputs are matched — derived from the
@@ -183,7 +188,7 @@ impl FieldEdgeKind {
     ///
     /// The carry/derive kinds and the composition `Boundary` crossing are
     /// [`EdgeNature::Direct`] (a value is carried, derived, or ridden across a
-    /// composition wall unchanged); the four influence kinds are
+    /// composition wall unchanged); the five influence kinds are
     /// [`EdgeNature::Indirect`]. This is the only place nature is decided: deriving
     /// it from the kind (rather than storing it alongside) makes an inconsistent
     /// edge unrepresentable.
@@ -195,6 +200,7 @@ impl FieldEdgeKind {
             | FieldEdgeKind::Boundary => EdgeNature::Direct,
             FieldEdgeKind::Filter
             | FieldEdgeKind::GroupBy
+            | FieldEdgeKind::TimeWindow
             | FieldEdgeKind::JoinKey
             | FieldEdgeKind::Conditional => EdgeNature::Indirect,
         }
@@ -416,6 +422,7 @@ impl FieldEdge {
             FieldEdgeKind::Filter => "INDIRECT filter predicate influence",
             FieldEdgeKind::GroupBy => "INDIRECT group-by grain influence",
             FieldEdgeKind::JoinKey => "INDIRECT join-key influence",
+            FieldEdgeKind::TimeWindow => "INDIRECT event-time window influence",
             FieldEdgeKind::Conditional => "INDIRECT branch-condition influence",
             _ => "INDIRECT influence edge",
         };
@@ -2139,7 +2146,7 @@ nodes:
     }
 
     /// `nature()` partitions EVERY variant: the three carry/derive kinds are
-    /// DIRECT, the four influence kinds are INDIRECT. Listing every variant by
+    /// DIRECT, the five influence kinds are INDIRECT. Listing every variant by
     /// name (no wildcard) makes this test fail to compile if a future variant is
     /// added without a nature decision — the partition can never silently drift.
     #[test]

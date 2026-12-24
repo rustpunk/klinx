@@ -51,8 +51,8 @@ pub(crate) struct Read {
     /// them under other paths, in another order, or not the same ones.
     #[serde(default)]
     pub guessed: bool,
-    /// Its `exclude` rules out other files for a pipeline that is named in
-    /// another way on the command line.
+    /// Its `exclude` rules out other files, or its `regex` finds none, for a
+    /// pipeline that is named in another way on the command line.
     #[serde(default)]
     pub by_start: bool,
     /// Files changed at the same moment, as far as a browser tells, are put in
@@ -126,7 +126,9 @@ pub(super) fn choose(
         files: chosen.iter().map(|(path, _)| path.clone()).collect(),
         left_out,
         guessed: open,
-        by_start: !open && goes_by_start(source, folder, &found)?,
+        // The engine finds nothing for a `regex` if the pipeline was typed as a
+        // bare file name.
+        by_start: source.regex.is_some() || (!open && goes_by_start(source, folder, &found)?),
         tied: goes_by_order_of_age(source) && tied(uploads),
     };
     Ok((chosen, read))

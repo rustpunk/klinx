@@ -391,11 +391,14 @@ export function FieldsLens({
   const made = expressions(stage);
   // Where nothing went on, the counts hold the fields of what came in.
   const passed = counted?.outcomes.some((o) => !o.ends && o.total);
-  const names = (passed ? counted?.fields.map((f) => f.name) : undefined) ?? view?.stages[at]?.fields?.map((f) => f.name).filter((f) => !f.startsWith("$")) ?? [];
+  // An output counts what arrives, but can write other columns.
+  const names = (passed && !(stage.kind === "sink" && view?.stages[at]?.fields?.length) ? counted?.fields.map((f) => f.name) : undefined) ?? view?.stages[at]?.fields?.map((f) => f.name).filter((f) => !f.startsWith("$")) ?? [];
   const types = new Map(view?.stages[at]?.fields?.map((f) => [f.name, f.ty]) ?? []);
   const label = (i: number) => view!.stages[i].id;
   // A field is copied from one input, worked out from an expression, or handed on.
   const origin = (name: string): { stage: string; field: string } | { made: string } | undefined => {
+    const fills = stage.kind === "sink" && view?.field_edges.find((e) => e.to_node === at && e.to_field === name);
+    if (fills) return { stage: label(fills.from_node), field: fills.from_field };
     if (unread(stage)) return { made: "See the expression in the YAML" };
     const body = made.get(name);
     const copied = body && /^(?:([\w-]+)\.)?(\w+)$/.exec(body);

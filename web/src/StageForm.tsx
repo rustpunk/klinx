@@ -267,7 +267,8 @@ function Source(props: FormProps) {
   const options = at(stage.config, "options");
   const header = string(options, "has_header");
   const paths = strings(at(stage.config, "paths"));
-  const several = paths.length > 1 || !!at(stage.config, "glob") || !!at(stage.config, "regex");
+  const pattern = !!at(stage.config, "regex");
+  const several = paths.length > 1 || !!at(stage.config, "glob") || pattern;
   const load = async (chosen: File[]) => {
     if (!chosen.length) return;
     if (chosen.length > MOST_FILES) return setProblem(`Choose at most ${count(MOST_FILES)} files.`);
@@ -310,7 +311,12 @@ function Source(props: FormProps) {
           </ol>
           {used.files.length > SHOWN_FILES && <span className="hint">and {count(used.files.length - SHOWN_FILES)} more.</span>}
           {used.guessed && <span className="hint">A browser does not tell which folder a file is in, so this one is a guess.</span>}
-          {used.by_start && (
+          {used.by_start && pattern && (
+            <span className="hint">
+              Clinker finds files for this kind of pattern only when the pipeline is started as <span className="code">./name.yaml</span> or from another folder. Started as <span className="code">name.yaml</span>, a real run finds no files and stops.
+            </span>
+          )}
+          {used.by_start && !pattern && (
             <span className="hint">
               This is for a run that is started in the folder of the pipeline. Started in another way, such as from the folder above, its <span className="code">exclude</span> can leave out other files. One that begins with <span className="code">**/</span> is the same for all.
             </span>

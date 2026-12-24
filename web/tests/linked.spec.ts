@@ -286,11 +286,11 @@ test("a new pipeline is saved in a file set aside for one", async ({ page }) => 
     await press("Save as first.yaml");
     await expect(page.locator(".notice")).toContainText("first.yaml exists already, so it was left as it is. The new pipeline is still here.");
     expect(readFileSync(join(local, "first.yaml"), "utf8")).toBe(pipeline);
+    await expect(page.getByRole("button", { name: "Save as second.yaml", exact: true })).toBeEnabled();
     await page.getByRole("button", { name: "YAML", exact: true }).click();
     await page.locator(".cm-content").press("Control+Home");
     await page.keyboard.type("# kept\n");
     await press("Save this pipeline");
-    await page.getByLabel("Save it in").selectOption("second.yaml");
     // What is typed while it is saved would be lost, so nothing can be.
     let go = () => {};
     const held = new Promise<void>((done) => (go = done));

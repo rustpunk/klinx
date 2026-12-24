@@ -1237,6 +1237,7 @@ fn field_edge_kind_class(kind: FieldEdgeKind) -> &'static str {
         FieldEdgeKind::Filter => "klinx-field-edge--filter",
         FieldEdgeKind::GroupBy => "klinx-field-edge--groupby",
         FieldEdgeKind::JoinKey => "klinx-field-edge--joinkey",
+        FieldEdgeKind::TimeWindow => "klinx-field-edge--groupby",
         FieldEdgeKind::Conditional => "klinx-field-edge--conditional",
         FieldEdgeKind::Boundary => "klinx-field-edge--boundary",
     }

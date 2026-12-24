@@ -138,10 +138,17 @@ export function Graph({
   const wire = new Map(drawing.wires.map((w) => [`${w.from} ${w.to}`, w]));
   const line = (stage: string, field: string) => card.get(stage)?.lines.find((l) => l.field === field);
 
-  /** From the right of a field to the left of another, or of a heading. */
-  const cable = (w: Wire, field: string, into: string | undefined, nth: number) => {
+  /** The wires from one step to another that is further on. */
+  const between = (from: string, to: string) => {
+    const ways = new Map<string, Wire[]>([[from, []]]);
+    for (const [at, way] of ways) for (const w of drawing.wires) if (w.from === at && !ways.has(w.to)) ways.set(w.to, [...way, w]);
+    return ways.get(to) ?? [];
+  };
+
+  /** From the right of a field, or of a heading, to the left of another. */
+  const cable = (w: Wire, field: string | undefined, into: string | undefined, nth: number) => {
     const [a, b] = [box(w.from), box(w.to)];
-    const start = line(w.from, field);
+    const start = field === undefined ? { top: PORT - ROW / 2 } : line(w.from, field);
     const end = into === undefined ? { top: 0 } : line(w.to, into);
     if (!start || !end) return;
     const beside = ((nth % 3) - 1) * 3;
@@ -155,9 +162,11 @@ export function Graph({
     ...path.values.map((l) => ({ ...l, into: l.into as string | undefined, dashed: false })),
     ...path.decisions.map((l) => ({ ...l, into: undefined, dashed: true })),
   ].flatMap((l, i) => {
-    const w = wire.get(`${l.from} ${l.to}`);
-    const d = w && cable(w, l.field, l.into, i);
-    return d ? [{ key: `${l.from} ${l.field} ${l.to} ${l.into ?? l.kind}`, d, dashed: l.dashed }] : [];
+    const direct = wire.get(`${l.from} ${l.to}`);
+    return (direct ? [direct] : between(l.from, l.to)).flatMap((w, nth) => {
+      const d = cable(w, nth ? undefined : l.field, l.into, i);
+      return d ? [{ key: `${l.from} ${l.field} ${l.to} ${l.into ?? l.kind} ${nth}`, d, dashed: l.dashed }] : [];
+    });
   });
 
   return (

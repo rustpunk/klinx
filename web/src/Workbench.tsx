@@ -299,7 +299,7 @@ export function Workbench({
   const known = useRef(current);
   if (current) known.current = current;
   const view = current ?? known.current;
-  const path = useMemo(() => (pin ? trace(view, pin) : undefined), [view, pin]);
+  const path = useMemo(() => (pin ? trace(view, pin, pipeline) : undefined), [view, pin, pipeline]);
   const follow = (next: Pin) => {
     setPin(pin?.stage === next.stage && pin.field === next.field ? undefined : next);
     setSelected(next.stage);

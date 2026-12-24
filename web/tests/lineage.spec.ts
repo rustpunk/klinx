@@ -158,6 +158,52 @@ nodes:
   expect(decided(path, windowed[1])).toEqual(["g decides which other records are looked at"]);
 });
 
+test("a time that only places records in a window is told, with where it is read", () => {
+  const timed = { ...view, field_edges: [...view.field_edges, edge("scans.raw", "totals.zone", "time_window"), edge("scans.raw", "totals.all", "time_window")] } as View;
+  const path = trace(timed, { stage: "totals", field: "all" })!;
+  expect(decided(path, stages[2])).toEqual(["Records are grouped by zone", "Records are put in time windows by raw"]);
+  // It is no part of a value there.
+  const other = trace(timed, { stage: "scans", field: "raw" })!;
+  expect(other.values.filter((l) => l.to === "totals").map((l) => l.field)).toEqual(["load"]);
+  expect(decided(other, stages[2])).toEqual(["Records are put in time windows by raw"]);
+});
+
+test("an output says which fields it leaves out or writes under another name", () => {
+  const pipeline = read(`pipeline: { name: t }
+nodes:
+  - type: source
+    name: a
+    config: { name: a, type: csv, path: ./a.csv, schema: [] }
+  - type: sink
+    name: all
+    input: a
+    config: { name: all, type: csv, path: ./all.csv }
+  - type: sink
+    name: some
+    input: a
+    config: { name: some, type: csv, path: ./some.csv, exclude: [g], mapping: [{ units: n }] }
+`)!;
+  const link = (from_field: string, to_node: number, to_field: string, kind: string) => ({ from_node: 0, from_field, to_node, to_field, kind });
+  const known = {
+    stages: [
+      { id: "a", kind: "source", fields: fields("g n") },
+      { id: "all", kind: "sink", fields: fields("g n") },
+      { id: "some", kind: "sink", fields: fields("units") },
+    ],
+    field_edges: [link("g", 1, "g", "passthrough"), link("n", 1, "n", "passthrough"), link("n", 2, "units", "derive")],
+  } as unknown as View;
+  const [, all, some] = pipeline.stages;
+  const left = trace(known, { stage: "a", field: "g" }, pipeline)!;
+  expect(how(left, all, "g")).toBe("");
+  expect(decided(left, all)).toEqual([]);
+  expect(decided(left, some)).toEqual(["g is not written"]);
+  const renamed = trace(known, { stage: "a", field: "n" }, pipeline)!;
+  expect(how(renamed, some, "units")).toBe("was n");
+  expect(decided(renamed, some)).toEqual([]);
+  // Followed back from one file, another file says nothing about it.
+  expect(decided(trace(known, { stage: "all", field: "g" }, pipeline)!, some)).toEqual([]);
+});
+
 test("a field that comes from nowhere and one that does not exist", () => {
   expect(Object.fromEntries(trace(view, { stage: "tidy", field: "note" })!.fields)).toEqual({ tidy: ["note"] });
   expect(trace(view, { stage: "tidy", field: "gone" })).toBeUndefined();

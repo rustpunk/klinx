@@ -19,6 +19,7 @@ pub use checked_body::{
 mod field_lineage;
 pub mod layout_model;
 mod reshape;
+mod sinks;
 
 pub use field_lineage::{
     EdgeNature, FieldEdge, FieldEdgeKind, FieldKind, FieldRow, Precision, Selection, Timed,
@@ -3084,6 +3085,31 @@ fn resolved_pipeline_field_lineage(
     }
 
     if matches!(exits, CompositionExits::Boundary) {
+        for &idx in order {
+            match &nodes[idx].value {
+                PipelineNode::Sink { config, .. } => {
+                    let emitted = sinks::set_before(plan, nodes[idx].value.name());
+                    let columns = sinks::columns(&config.sink, &emitted, &out_fields[idx]);
+                    sinks::write(idx, &columns, &mut out_fields[idx], &mut acc.edges);
+                }
+                PipelineNode::Aggregate { config, .. } if config.time_window.is_some() => {
+                    for (source, column) in
+                        event_times(idx, nodes, plan, predecessors, &input_aliases)
+                    {
+                        for row in out_fields[idx].iter().filter(|r| !r.name.starts_with('$')) {
+                            acc.push_deduped(FieldEdge::influence(
+                                source,
+                                column.to_owned(),
+                                idx,
+                                row.name.clone(),
+                                FieldEdgeKind::TimeWindow,
+                            ));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
         // Only values cross the composition wall. Retagging predicates as
         // Boundary would turn an indirect use into a direct value path.
         let composition_nodes: std::collections::HashSet<usize> = nodes
@@ -3126,6 +3152,61 @@ fn resolved_pipeline_field_lineage(
     derive_row_precision(&mut out_fields, evidence);
 
     (out_fields, acc.edges, role_edges)
+}
+
+/// The sources whose event time places the records of a step in time windows,
+/// each with the column it is read from.
+///
+/// The engine notes the time when it reads a record and carries it along, so a
+/// step in between that changes or drops the column has no part in it. A record
+/// that a look-up or a grouping makes has the time of its driving input, or none.
+fn event_times<'a>(
+    start: usize,
+    nodes: &'a [Spanned<PipelineNode>],
+    plan: &clinker_plan::plan::CompiledPlan,
+    predecessors: &[Vec<usize>],
+    input_aliases: &[std::collections::HashMap<String, usize>],
+) -> Vec<(usize, &'a str)> {
+    use clinker_plan::plan::execution::PlanNode;
+
+    let mut found = Vec::new();
+    let mut met = std::collections::HashSet::new();
+    let mut next = predecessors[start].clone();
+    while let Some(idx) = next.pop() {
+        if !met.insert(idx) {
+            continue;
+        }
+        match &nodes[idx].value {
+            PipelineNode::Source { config, .. } => {
+                if let Some(time) = &config.source.watermark {
+                    found.push((idx, time.column.as_str()));
+                }
+            }
+            PipelineNode::Aggregate { .. } => {}
+            PipelineNode::Combine { header, .. } => {
+                // Several look-ups in one step are several steps of the plan,
+                // and the first of them has the input as it was written.
+                let driving = plan.dag().graph.node_weights().find_map(|node| match node {
+                    PlanNode::Combine {
+                        name,
+                        driving_input,
+                        decomposed_from,
+                        ..
+                    } if decomposed_from.as_ref().unwrap_or(name) == &header.name => {
+                        input_aliases[idx].get(driving_input)
+                    }
+                    _ => None,
+                });
+                match driving {
+                    Some(driving) => next.push(*driving),
+                    None => next.extend(&predecessors[idx]),
+                }
+            }
+            _ => next.extend(&predecessors[idx]),
+        }
+    }
+    found.sort_unstable();
+    found
 }
 
 /// Synthesize a Composition node's output [`FieldRow`]s from its bound body's

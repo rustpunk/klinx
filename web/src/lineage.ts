@@ -2,7 +2,7 @@
 // is made from it, and which steps it only decides something at.
 import type { Compiled, FieldEdge } from "./api";
 import { statements } from "./pipeline";
-import type { Stage } from "./pipeline";
+import type { Pipeline, Stage } from "./pipeline";
 import { list } from "./words";
 import { at, string, strings } from "./yaml";
 
@@ -19,12 +19,15 @@ export type Path = {
   fields: Map<string, string[]>;
   /** Fields that only decide something for it later, by stage. */
   deciders: Map<string, string[]>;
+  /** Fields that reach an output which does not write them, by its name. */
+  unwritten: Map<string, string[]>;
   /** Some links of the pipeline are not known, so the way can be longer. */
   unsure: boolean;
 };
 
-const DECIDES = new Set(["filter", "join_key", "conditional", "group_by"]);
-export function trace(view: View | undefined, pin: Pin): Path | undefined {
+const DECIDES = new Set(["filter", "join_key", "conditional", "group_by", "time_window"]);
+
+export function trace(view: View | undefined, pin: Pin, pipeline?: Pipeline): Path | undefined {
   const start = view?.stages.findIndex((s) => s.id === pin.stage) ?? -1;
   if (!view || !view.stages[start]?.fields?.some((f) => f.name === pin.field)) return;
   const key = (stage: number, field: string) => `${stage} ${field}`;
@@ -81,11 +84,20 @@ export function trace(view: View | undefined, pin: Pin): Path | undefined {
       decisions.set(JSON.stringify(link), link);
       if (!fields.get(link.from)?.includes(link.field)) add(deciders, link.from, link.field);
     }
+  const unwritten = new Map<string, string[]>();
+  for (const [to, stage] of view.stages.entries())
+    if (stage.kind === "sink" && stage.fields?.length)
+      for (const input of pipeline?.stages.find((s) => s.name === stage.id)?.inputs ?? []) {
+        const i = view.stages.findIndex((s) => s.id === input.stage);
+        for (const { name: field } of view.stages[i]?.fields ?? [])
+          if (after.has(key(i, field)) && !from.get(key(i, field))?.some((e) => e.to_node === to)) add(unwritten, stage.id, field);
+      }
   return {
     values: [...taken].map((e) => ({ from: name(e.from_node), field: e.from_field, to: name(e.to_node), into: e.to_field, kind: e.kind, partly: e.precision === "approximate" })),
     decisions: [...decisions.values()],
     fields,
     deciders,
+    unwritten,
     unsure: view.stages.some((s) => s.fields?.some((f) => f.lineage_precision === "unknown")),
   };
 }
@@ -98,8 +110,10 @@ export const expressions = (stage: Stage) =>
 export function how(path: Path, stage: Stage, field: string): string {
   const parts = path.values.filter((l) => l.to === stage.name && l.into === field);
   if (stage.kind === "source") return "read from the file";
+  if (!parts.length) return expressions(stage).get(field) ?? "set in this step";
   if (parts.some((l) => l.kind === "group_by")) return "one group for each value";
   if (stage.kind === "reshape" && parts.some((l) => l.partly && l.field === field)) return "kept, or changed by a rule";
+  if (stage.kind === "sink") return list(parts.filter((l) => l.field !== field).map((l) => `was ${l.field}`));
   const made = parts.filter((l) => l.kind === "derive");
   if (!made.length) return "";
   const expression = expressions(stage).get(field);
@@ -118,11 +132,13 @@ export function decided(path: Path, stage: Stage): string[] {
     }
   const same = path.fields.has(stage.name) && statements(string(stage.config, "cxl") ?? "").some((s) => s.word === "distinct" && !/^by\b/.test(s.body.trim()));
   const repeats = same ? ["Of records that are the same in every field, only the first stays"] : [];
-  return [...repeats, ...[...by].map(([kind, fields]) => {
+  const unwritten = (path.unwritten.get(stage.name) ?? []).map((f) => `${f} is not written`);
+  return [...repeats, ...unwritten, ...[...by].map(([kind, fields]) => {
     const names = list(fields);
     const one = fields.length === 1;
     if (kind === "join_key") return `Records are matched by ${names}`;
     if (kind === "filter") return `${names} ${one ? "decides" : "decide"} which records stay`;
+    if (kind === "time_window") return `Records are put in time windows by ${names}`;
     if (kind === "group_by" && stage.kind === "transform") return `${names} ${one ? "decides" : "decide"} which other records are looked at`;
     if (kind === "group_by") {
       const groups = [...strings(at(stage.config, "partition_by")), ...strings(at(stage.config, "group_by"))];

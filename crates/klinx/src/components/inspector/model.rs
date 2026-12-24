@@ -2443,6 +2443,7 @@ fn edge_kind_label(kind: FieldEdgeKind) -> &'static str {
         FieldEdgeKind::Filter => "filter",
         FieldEdgeKind::GroupBy => "group by",
         FieldEdgeKind::JoinKey => "join key",
+        FieldEdgeKind::TimeWindow => "time window",
         FieldEdgeKind::Conditional => "conditional",
         // Composition boundary crossing (#154).
         FieldEdgeKind::Boundary => "boundary",
@@ -2459,6 +2460,7 @@ fn edge_kind_attr(kind: FieldEdgeKind) -> &'static str {
     match kind {
         FieldEdgeKind::GroupBy => "group-by",
         FieldEdgeKind::JoinKey => "join-key",
+        FieldEdgeKind::TimeWindow => "time-window",
         _ => edge_kind_label(kind),
     }
 }

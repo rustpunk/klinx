@@ -1098,6 +1098,19 @@ test("a source that finds its files by a pattern is tested with several", async 
   }, parcels.replace("path: ./scans.csv", "glob: ./in/may_*.csv"));
 });
 
+test("a regular expression says how a real run has to be started", async ({ page }) => {
+  await workspace(async (at) => {
+    await signIn(page, at);
+    await row(page, "scans").locator(".stage-name").click();
+    await button(page, "Form").click();
+    const form = page.locator(".form");
+    await form.locator("input[type=file]").setInputFiles({ name: "may_1.csv", mimeType: "text/csv", buffer: Buffer.from("parcel,at\nP1,2026-05-01\n") });
+    await expect(page.locator(".run")).toContainText("A real run can read other files for scans. The form of that step says why.");
+    await expect(form).toContainText("Started as name.yaml, a real run finds no files and stops.");
+    await expect(form).not.toContainText("exclude");
+  }, parcels.replace("path: ./scans.csv", "regex: 'in/may_[0-9]+\\.csv'"));
+});
+
 test("a test says when a run that starts elsewhere would read other files", async ({ page }) => {
   await workspace(async (at) => {
     await signIn(page, at);
@@ -1745,4 +1758,67 @@ test("the graph works from the keyboard", async ({ page, demo }) => {
   await page.keyboard.press("Tab");
   await page.keyboard.press("Enter");
   await expect(page.locator(".following")).toContainText("Following order_id");
+});
+
+const clicks = `pipeline: { name: clicks }
+nodes:
+  - type: source
+    name: clicks
+    config:
+      name: clicks
+      type: csv
+      path: ./clicks.csv
+      watermark: { column: seen }
+      schema:
+        - { name: page, type: string }
+        - { name: seen, type: date_time }
+  - type: transform
+    name: tidy
+    input: clicks
+    config:
+      cxl: |
+        emit site = page.trim()
+  - type: aggregate
+    name: hourly
+    input: tidy
+    config:
+      group_by: [site]
+      time_window: { tumbling: { size: 1h } }
+      cxl: |
+        emit site = site
+        emit views = count(*)
+        emit first = min(page)
+  - type: sink
+    name: out
+    input: hourly
+    config:
+      name: out
+      type: csv
+      path: ./out.csv
+      include_unmapped: true
+      exclude: [first]
+      mapping: [{ visits: views }]
+`;
+
+test("a followed field is seen in its time window and under the name that is written", async ({ page }) => {
+  await workspace(async (at) => {
+    await signIn(page, at);
+    await row(page, "out").locator(".stage-name").click();
+    await button(page, "Fields").click();
+    const fields = page.locator(".fields");
+    await expect(fields.getByRole("rowheader")).toContainText(["visits", "site"]);
+    await expect(fields).toContainText("hourly.views");
+    await fields.getByRole("button", { name: "visits", exact: true }).click();
+    const way = page.getByLabel("The way of the followed field");
+    await expect(way).toContainText("Records are put in time windows by seen");
+    await expect(way).toContainText("views count(*)");
+    await expect(way).toContainText("visits was views");
+    await button(page, "Graph").click();
+    // The time goes from its source past the step in between.
+    await expect(page.locator(".graph")).toContainText("Records are put in time windows by seen");
+    await expect(field(page, "clicks", "seen")).toBeVisible();
+    // One line to the step in between, and one on from there, besides the one
+    // for the group.
+    await expect(page.locator(".cable.dashed")).toHaveCount(3);
+  }, clicks);
 });

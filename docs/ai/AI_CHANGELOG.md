@@ -377,3 +377,8 @@ When architecture changes, append a dated entry with:
 ## 2026-12-20 — Linux file dialogs and dependency maintenance
 
 Klinx and Dioxus Desktop share rfd 0.17.2 with XDG portal support on Linux. This removes the older portal dependency chain. The exception for unmaintained chrono covers only RUSTSEC-2026-0543 and needs review at the next Clinker update.
+
+## 2026-12-24 — Field lineage through time windows and output columns
+
+- The resolved top-level view ends each output in the columns it writes. `pipeline_view/sinks.rs` applies `exclude`, `mapping` and `include_unmapped` as the engine's projection does. A renamed column has a `Derive` edge from its field, and a field that is left out has no edge into the output.
+- `FieldEdgeKind::TimeWindow` is an INDIRECT edge from the `watermark` column of each source to the rows of an `Aggregate` with a `time_window`. The engine reads the time at the source and carries it with the record, so this edge can pass over steps and has no wire of its own. A Combine passes on the time of its driving input, and an Aggregate ends it. Views of a composition body do not have these edges.
