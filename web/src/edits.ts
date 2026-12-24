@@ -55,8 +55,8 @@ export type NewStep = {
 
 function entry(step: NewStep, from: string) {
   const input = step.lookup
-    ? `input:\n    records: ${from}\n    found: ${step.lookup}`
-    : `input: ${from}`;
+    ? `input:\n    records: ${scalar(from, true)}\n    found: ${scalar(step.lookup, true)}`
+    : `input: ${scalar(from, true)}`;
   const body = step.body
     .split("\n")
     .map((l) => "    " + l)

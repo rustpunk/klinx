@@ -630,12 +630,13 @@ impl Data<'_> {
         let sources: HashMap<_, _> = self.nodes.source_configs().map(|s| (&s.name, s)).collect();
         for source in sources.values().flat_map(|s| source_files(s)) {
             // They exist where the pipeline runs, so an output can meet them.
+            Files::inside(Path::new(source))?;
             let folder = Path::new(source).parent().unwrap_or(Path::new(""));
             let _ = std::fs::create_dir_all(folder);
             let _ = File::create_new(source);
         }
         for path in errors_files(config) {
-            Files::folder(Path::new(path));
+            Files::folder(Path::new(path))?;
             if names_folder(Path::new(path)) {
                 let _ = std::fs::create_dir_all(path);
             }
@@ -672,7 +673,7 @@ impl Data<'_> {
                 paths.push(output.render_runtime_path("<merged>", "<merged>")?);
             }
             for path in paths {
-                Files::folder(Path::new(&path));
+                Files::folder(Path::new(&path))?;
                 // The engine names each part of a split output when it starts
                 // one.
                 if output.split.is_none() {
@@ -743,10 +744,20 @@ struct Files {
 }
 
 impl Files {
+    /// Refuse a path that leaves the private directory. A name can do so only
+    /// once its tokens are filled in, so check it before anything is made.
+    fn inside(path: &Path) -> Result<(), PipelineError> {
+        validate_path(path, &std::env::current_dir()?, false)
+            .map(drop)
+            .map_err(|e| PipelineError::Config(ConfigError::Validation(e.message)))
+    }
+
     /// Make the folder a file goes in, and the one that the command line keeps
     /// beside the files of a run. The engine reports what cannot be made.
-    fn folder(path: &Path) {
+    fn folder(path: &Path) -> Result<(), PipelineError> {
+        Self::inside(path)?;
         let _ = std::fs::create_dir_all(Self::beside(path));
+        Ok(())
     }
 
     fn beside(path: &Path) -> PathBuf {

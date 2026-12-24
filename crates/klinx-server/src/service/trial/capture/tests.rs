@@ -1506,6 +1506,50 @@ fn a_split_output_needs_no_folder_and_can_still_fail() {
     assert!(!failure.contains(place.to_str().unwrap()), "{failure}");
 }
 
+/// The name of a source file fills in part of an output's path, and "..csv"
+/// without its ending is "..". Nothing may be made outside for it.
+#[test]
+fn a_path_that_leaves_the_private_directory_makes_nothing() {
+    for more in ["", ", split: { max_records: 1 }"] {
+        // Above the worker's own directory, and named like no other test's.
+        let name = format!("klinx-outside-{}", uuid::Uuid::new_v4());
+        let text = pipeline(&format!(
+            "{}  - type: sink\n    name: out\n    input: a\n    config: {{ name: out, type: csv, path: './{{source_file}}/{name}/o.csv'{more} }}\n",
+            source("a", &[("id", "string")]).replace("path: ./a.csv", "paths: ['./...csv']"),
+        ));
+        let failure = attempt(&text, &[("a", "id\n1\n2\n")]).unwrap().failure;
+        let made = std::env::temp_dir().join(name);
+        assert!(!made.exists(), "{made:?}");
+        assert!(
+            failure.as_ref().is_some_and(|f| f.contains("traversal")),
+            "{failure:?}"
+        );
+    }
+}
+
+/// A part can go to a folder above only if its naming rule says so.
+#[test]
+fn a_naming_rule_that_leaves_the_private_directory_writes_nothing() {
+    let name = format!("klinx-outside-{}", uuid::Uuid::new_v4());
+    let text = pipeline(&format!(
+        "{}  - type: sink\n    name: out\n    input: a\n    config: {{ name: out, type: csv, path: ./o.csv, split: {{ max_records: 1, naming: '../{name}_{{seq:02}}.{{ext}}' }} }}\n",
+        source("a", &[("id", "string")]),
+    ));
+    let result = attempt(&text, &[("a", "id\n1\n2\n")]);
+    let left = std::fs::read_dir(std::env::temp_dir())
+        .unwrap()
+        .filter(|e| {
+            e.as_ref()
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .contains(&name)
+        })
+        .count();
+    assert_eq!(left, 0);
+    assert!(!matches!(&result, Ok(run) if run.failure.is_none()));
+}
+
 /// Which files a run writes is known only once it does. The command line
 /// refuses each of these at that point.
 #[test]

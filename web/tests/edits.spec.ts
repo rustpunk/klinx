@@ -324,6 +324,14 @@ test("text that starts with a space keeps it", () => {
   expect(at(parse(item), "l", 0)).toMatchObject({ value: "  x" });
 });
 
+test("a new step reads from a step whose name needs quotes", () => {
+  const text = 'nodes:\n  - type: source\n    name: "12"\n    config: { name: in, type: csv, path: ./in.csv }\n  - type: sink\n    name: out\n    input: "12"\n    config: { name: out, type: csv, path: ./out.csv }\n';
+  const all = read(text)!;
+  const next = insert(text, all, all.stages[0], undefined, { name: "step", kind: "transform", body: "cxl: |\n  emit a = a" })!;
+  expect(next).toContain('    name: step\n    input: "12"\n');
+  expect(next).toContain('    name: out\n    input: "step"\n');
+});
+
 test("text that looks like a number is quoted", () => {
   for (const value of [".5", ".inf", ".NaN"]) expect(scalar(value, true)).toBe(`"${value}"`);
   expect(scalar(".5")).toBe(".5");

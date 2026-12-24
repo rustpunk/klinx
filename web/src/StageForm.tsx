@@ -9,7 +9,7 @@ import { Entry, Line, Pick } from "./parts";
 import { crowded, following, matches, rename, setStatement, statements } from "./pipeline";
 import type { Pipeline, Setting, Stage, Statement } from "./pipeline";
 import type { Data } from "./host";
-import { addValue, at, dropValue, insertItem, removeItem, setKey, setLiteral, setScalar, string, strings } from "./yaml";
+import { addValue, at, dropValue, insertItem, removeItem, scalar, setKey, setLiteral, setScalar, string, strings } from "./yaml";
 import type { Scalar, Sequence, Yaml } from "./yaml";
 import { count, driver, list, namesFile } from "./words";
 
@@ -333,7 +333,7 @@ function NewField({ schema, text, onEdit }: { schema: Sequence; text: string; on
       onSubmit={(e) => {
         e.preventDefault();
         if (!name.trim() || problem) return;
-        onEdit(insertItem(text, schema, schema.items.length - 1, schema.flow ? `{ name: ${name.trim()}, type: string }` : `- { name: ${JSON.stringify(name.trim())}, type: string }`));
+        onEdit(insertItem(text, schema, schema.items.length - 1, `${schema.flow ? "" : "- "}{ name: ${scalar(name.trim(), true)}, type: string }`));
         setName("");
       }}
     >

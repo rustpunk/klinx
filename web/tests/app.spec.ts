@@ -938,6 +938,23 @@ nodes:
   }, text);
 });
 
+test("a field keeps its name however the file lists fields", async ({ page }) => {
+  for (const [list, item] of [["[{ name: depot, type: string }]", ", { name: "], ["\n        - { name: depot, type: string }", "- { name: "]]) {
+    const text = `pipeline: { name: t }\nnodes:\n  - type: source\n    name: scans\n    config:\n      name: scans\n      type: csv\n      path: ./scans.csv\n      options: { has_header: true }\n      schema: ${list}\n  - type: sink\n    name: out\n    input: scans\n    config: { name: out, type: csv, path: ./out.csv }\n`;
+    await workspace(async (at) => {
+      await signIn(page, at);
+      await button(page, "Form").click();
+      for (const name of ["Price, EUR", "x, long_unique: true", "null", "plain"]) {
+        await page.getByLabel("Name of another field in the file").fill(name);
+        await button(page, "Add a field").click();
+      }
+      await button(page, "Changes").click();
+      const lines = details(page).getByRole("region", { name: "Changed lines" });
+      for (const written of ['"Price, EUR"', '"x, long_unique: true"', '"null"', "plain"]) await expect(lines).toContainText(`${item}${written}, type: string }`);
+    }, text);
+  }
+});
+
 test("typing on the last line of a step changes the draft", async ({ page }) => {
   await workspace(async (at) => {
     await signIn(page, at);
