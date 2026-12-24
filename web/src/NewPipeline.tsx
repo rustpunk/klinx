@@ -1,14 +1,17 @@
 // Start a pipeline from a file, before there is a file for the pipeline.
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Opened } from "./host";
 import { PickCsv } from "./PickCsv";
 import { starter, stepName } from "./start";
 import type { Given } from "./start";
+import { sharedFields } from "./start";
+import { Pick } from "./parts";
+import type { Shared } from "./schemas";
 
 export type Started = { name: string; opened: Opened; inputs: { [stage: string]: Given } };
 
 /** Tests need a pipeline that the session has opened, so a new one is tested in its place. */
-export function NewPipeline({ from, dirty, onStart, onClose }: { from: Opened; dirty: boolean; onStart: (started: Started) => void; onClose: () => void }) {
+export function NewPipeline({ from, dirty, shared, onStart, onClose }: { from: Opened; dirty: boolean; shared?: Shared; onStart: (started: Started) => void; onClose: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => dialog.current?.showModal(), []);
   return (
@@ -33,6 +36,43 @@ export function NewPipeline({ from, dirty, onStart, onClose }: { from: Opened; d
           }}
         />
       </div>
+      {shared && shared.places.length > 0 && <NewList shared={shared} />}
     </dialog>
+  );
+}
+
+/** Start a list of fields that several pipelines can use. */
+function NewList({ shared }: { shared: Shared }) {
+  const [place, setPlace] = useState("");
+  const [problem, setProblem] = useState("");
+  const to = shared.places.includes(place) ? place : shared.places[0];
+  return (
+    <div className="stack tight">
+      <h3>Or a list of fields to share</h3>
+      <p>Pipelines that read the same kind of file can share one list of its fields. A change to the list then applies to all of them.</p>
+      {shared.places.length > 1 && (
+        <label className="row">
+          <span className="line-label">Save it in</span>
+          <Pick label="Save the list in" value={to} options={shared.places} onChange={setPlace} code />
+        </label>
+      )}
+      <div className="row">
+        <PickCsv
+          label="Take the fields from a CSV file"
+          onPick={(_, csv) => {
+            setProblem("");
+            shared.create(to, sharedFields(csv)).then(
+              () => shared.open(to),
+              (e: Error) => setProblem(e.message),
+            );
+          }}
+        />
+      </div>
+      {problem && (
+        <span role="alert" className="problem-text">
+          {problem}
+        </span>
+      )}
+    </div>
   );
 }

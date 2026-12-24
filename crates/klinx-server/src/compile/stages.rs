@@ -3,7 +3,7 @@ use super::{Job, launch};
 use clinker_core_types::span::FileId;
 use clinker_plan::config::composition::CompositionFile;
 use clinker_plan::config::{CompileContext, PipelineConfig, PipelineNode, SourceSchema};
-use klinx_core::snapshot::{include_schemas, needs_beside_files};
+use klinx_core::snapshot::{include_schemas, needs_beside_files, schema_file};
 use klinx_core::{stage_search, sync};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -174,6 +174,8 @@ pub(crate) struct SchemaCheck {
 
 #[derive(Default, Serialize, Deserialize)]
 pub(crate) struct SchemaEffects {
+    /// Why the draft is not a schema.
+    pub problem: Option<String>,
     pub uses: Vec<SchemaUse>,
     /// Some pipelines could not be read, or too many use the file.
     pub partial: bool,
@@ -198,7 +200,10 @@ pub(crate) fn check_schema(check: SchemaCheck) -> io::Result<SchemaEffects> {
 
 impl SchemaCheck {
     pub(super) fn run(&self, root: &Path) -> SchemaEffects {
-        let mut result = SchemaEffects::default();
+        let mut result = SchemaEffects {
+            problem: schema_file(&self.draft).err(),
+            ..Default::default()
+        };
         let target = Path::new(&self.target);
         for (file, text) in self.sources.iter().enumerate() {
             let Some(config) = reader(text) else {
@@ -240,7 +245,7 @@ impl SchemaCheck {
                 }
                 let problems = config.compile(&CompileContext::new(root)).err();
                 Ok(problems.map(|all| {
-                    let told = all.iter().map(|d| format!("{} {}", d.code, d.message));
+                    let told = all.iter().map(|d| d.message.as_str());
                     told.collect::<Vec<_>>().join("\n")
                 }))
             };
@@ -325,7 +330,7 @@ mod tests {
         };
         let root = std::env::temp_dir();
         let found = check.run(&root);
-        assert!(!found.partial);
+        assert!(!found.partial && found.problem.is_none());
         let told = |found: &SchemaEffects| -> Vec<_> {
             let uses = found.uses.iter();
             uses.map(|u| (u.file, u.was.is_some(), u.now.is_some(), u.unchecked))
@@ -344,6 +349,7 @@ mod tests {
         check.target = "s/b.schema.yaml".into();
         check.draft = "[".into();
         let found = check.run(&root);
+        assert!(found.problem.is_some());
         assert_eq!(found.uses[1].steps, ["a", "out"].map(String::from)[1..]);
         assert_eq!(found.uses[2].steps, ["a", "out"]);
         assert!(found.uses.iter().all(|u| u.unchecked || u.now.is_some()));

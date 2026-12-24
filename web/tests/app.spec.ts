@@ -5,10 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
 import { read } from "../src/pipeline";
-import type Axe from "axe-core";
-import { expect, serve, test } from "./server";
+import { expect, serve, test, accessible } from "./server";
 
-const axe = readFileSync("node_modules/axe-core/axe.min.js", "utf8");
 const examples = new URL("../../examples/pipelines/", import.meta.url).pathname;
 const button = (page: Page, name: string | RegExp) => page.getByRole("button", { name, exact: typeof name === "string" });
 const row = (page: Page, stage: string) => page.locator(".steps > li", { has: page.locator(".stage-name strong", { hasText: new RegExp(`^${stage}$`) }) });
@@ -193,7 +191,7 @@ test("a pipeline is started from a file, joined with another, and kept until it 
   await page.locator(".add-input input").setInputFiles(csv("errors.csv", "a\n1\n"));
   await expect(page.locator(".said")).toContainText("This pipeline writes a file named errors.csv itself");
   await row(page, "lines").locator(".stage-name").click();
-  await expect(page.locator(".schema-row", { hasText: "Qty" })).toContainText("or empty");
+  await expect(page.getByLabel("Qty can be empty")).toBeChecked();
   await button(page, "Add a step after this one").click();
   await button(page, "Look up").click();
   await button(page, "Add step").click();
@@ -263,14 +261,7 @@ for (const scheme of ["light", "dark"] as const)
       await open(page, demo);
       const narrow = width < 1000;
       const check = async (where: string) => {
-        await page.evaluate(axe);
-        const found = await page.evaluate(async () => {
-          const { axe } = window as unknown as { axe: typeof Axe };
-          const run = await axe.run({ runOnly: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"] });
-          return run.violations.flatMap((v) => v.nodes.map((n) => `${v.id} ${n.html.slice(0, 120)}`));
-        });
-        expect(found, where).toEqual([]);
-        expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), where).toBeLessThanOrEqual(0);
+        await accessible(page, where);
       };
       const part = async (name: string) => narrow && (await page.locator(".narrow").getByRole("button", { name }).click());
       const lens = page.getByRole("group", { name: "Details", exact: true });

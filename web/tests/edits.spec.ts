@@ -6,6 +6,7 @@ import { addValue, at, contentEnd, dropValue, insertItem, parse, removeItem, sca
 import type { Mapping, Scalar, Sequence } from "../src/yaml";
 import { lanes } from "../src/lanes";
 import { readCsv, records, source, starter, stepName } from "../src/start";
+import { fieldsIn, located, nameFile, naming, putIn, setEmpty, takeOut } from "../src/schemas";
 import { does, reason, share } from "../src/words";
 
 const folder = new URL("../../examples/pipelines/", import.meta.url);
@@ -879,4 +880,53 @@ test("why a run ended is said in plain words where the engine lists details", ()
   // Anything else stays as the engine says it.
   expect(say("Array", "x")).toContain("[E126]");
   expect(reason("no match\nmore")).toBe("no match");
+});
+
+test("the fields of a step move to a file and back without a change to them", () => {
+  const text = `nodes:
+  - type: source
+    name: a
+    config:
+      schema: # what it holds
+        - { name: id, type: int } # the key
+        # Only some have one.
+        - name: city
+          type:
+            nullable: string
+      path: a.csv
+`;
+  const config = (t: string) => read(t)!.stages[0].config!;
+  const own = takeOut(text, at(config(text), "schema") as Sequence)!;
+  expect(own).toBe("- { name: id, type: int } # the key\n# Only some have one.\n- name: city\n  type:\n    nullable: string\n");
+  expect(fieldsIn(own)).toEqual([
+    { name: "id", type: "int" },
+    { name: "city", type: "string" },
+  ]);
+  const named = nameFile(text, config(text), "s/a.schema.yaml")!;
+  expect(named).toBe("nodes:\n  - type: source\n    name: a\n    config:\n      schema: s/a.schema.yaml\n      path: a.csv\n");
+  const back = putIn(named, config(named), own)!;
+  expect(back).toBe(text.replace(" # what it holds", ""));
+  expect(putIn(named.replaceAll("\n", "\r\n"), config(named.replaceAll("\n", "\r\n")), own)).toBe(back.replaceAll("\n", "\r\n"));
+  // A list on one line, and one that is not a list of fields.
+  const flat = "nodes: [{ type: source, name: a, config: { schema: [{ name: id, type: int }], path: a.csv } }]\n";
+  expect(nameFile(flat, config(flat), "a.schema.yaml")).toBe("nodes: [{ type: source, name: a, config: { schema: a.schema.yaml, path: a.csv } }]\n");
+  expect(putIn(named, config(named), "records: {}\n")).toBeUndefined();
+});
+
+test("whether a field can be empty is changed in place", () => {
+  const item = (t: string) => (parse(t) as Sequence).items[0].value;
+  const flow = "- { name: a, type: int } # key\n";
+  const empty = "- { name: a, type: { nullable: int } } # key\n";
+  expect(setEmpty(flow, item(flow), true)).toBe(empty);
+  expect(setEmpty(empty, item(empty), false)).toBe(flow);
+  const block = "- name: a\n  type:\n    nullable: int\n  long_unique: true\n";
+  expect(parse(setEmpty(block, item(block), false)!)).toMatchObject({ items: [{ value: { pairs: [{ key: "name" }, { key: "type", value: { value: "int" } }, { key: "long_unique" }] } }] });
+});
+
+test("a shared file is found from the folder of the pipelines", () => {
+  expect(located(undefined, "./s/a.schema.yaml")).toBe("s/a.schema.yaml");
+  expect(located("jobs", "s/a.schema.yaml")).toBe("jobs/s/a.schema.yaml");
+  for (const outside of ["../a.schema.yaml", "/a.schema.yaml", "c:\\a.schema.yaml", ""]) expect(located("jobs", outside)).toBeUndefined();
+  expect(naming("jobs", "jobs/s/a.schema.yaml")).toBe("s/a.schema.yaml");
+  expect(naming("jobs", "other/a.schema.yaml")).toBeUndefined();
 });

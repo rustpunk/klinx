@@ -5,13 +5,15 @@ import type { Field } from "./Conditions";
 import { AddStep } from "./AddStep";
 import { note, option, removable, remove, setting } from "./edits";
 import type { Edit } from "./edits";
+import { SourceFields } from "./SchemaFields";
+import type { Schemas, Shared } from "./schemas";
 import { MOST_BYTES } from "./start";
 import { Entry, Line, Pick } from "./parts";
 import { apart, crowded, driver, following, matches, rename, sets, setStatement, statements } from "./pipeline";
 import type { Pipeline, Setting, Stage, Statement } from "./pipeline";
 import type { Data } from "./host";
-import { addValue, at, dropValue, insertItem, removeItem, scalar, setKey, setLiteral, setScalar, stated, string, strings } from "./yaml";
-import type { Scalar, Sequence, Yaml } from "./yaml";
+import { addValue, at, dropValue, setKey, setLiteral, setScalar, stated, string, strings } from "./yaml";
+import type { Scalar, Yaml } from "./yaml";
 import { count, list, namesFile } from "./words";
 
 export type FormProps = {
@@ -31,9 +33,12 @@ export type FormProps = {
   onEdit: (next: Edit, select?: string) => void;
   onData: (stage: string, file?: { name: string; data: Data }) => void;
   onYaml: () => void;
+  /** The shared lists of fields that the draft names, once they are read. */
+  schemas?: Schemas;
+  folder?: string;
+  shared?: Shared;
 };
 
-const TYPES = ["string", "int", "float", "decimal", "bool", "date", "date_time"];
 const TOTALS: [string, string][] = [
   ["count", "Count of records"],
   ["sum", "Total of"],
@@ -261,7 +266,6 @@ const SHOWN_FILES = 10;
 function Source(props: FormProps) {
   const { pipeline, stage, text, onEdit, onData, mine, assigned, used, counted, stale } = props;
   const [problem, setProblem] = useState("");
-  const schema = at(stage.config, "schema");
   const own = mine[stage.name];
   const csv = string(stage.config, "type") === "csv";
   const options = at(stage.config, "options");
@@ -354,60 +358,8 @@ function Source(props: FormProps) {
           />
         </Line>
       )}
-      {schema?.kind === "seq" && (
-        <div className="stack">
-          <h3>Fields</h3>
-          <div className="schema">
-            {schema.items.map((item, i) => {
-              const name = string(item.value, "name");
-              const whole = at(item.value, "type");
-              // A field that may be empty wraps its type.
-              const inner = at(whole, "nullable");
-              const type = inner ?? whole;
-              if (!name || item.value?.kind !== "map") return null;
-              return (
-                <div key={i} className="schema-row">
-                  <span className="code">{name}</span>
-                  {type?.kind === "scalar" && (
-                    <Pick label={`Type of ${name}`} value={type.value} options={TYPES} onChange={(v) => onEdit(setScalar(text, type, v))} />
-                  )}
-                  {inner && <span className="hint">or empty</span>}
-                  <button
-                    aria-label={`Remove ${name}`}
-                    disabled={schema.items.length < 2}
-                    onClick={() => onEdit(removeItem(text, schema, i))}
-                  >
-                    Remove
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-          <NewField schema={schema} text={text} onEdit={onEdit} />
-        </div>
-      )}
+      <SourceFields config={stage.config} text={text} onEdit={onEdit} schemas={props.schemas} folder={props.folder} shared={props.shared} />
     </>
-  );
-}
-
-function NewField({ schema, text, onEdit }: { schema: Sequence; text: string; onEdit: FormProps["onEdit"] }) {
-  const [name, setName] = useState("");
-  const taken = schema.items.flatMap((i) => string(i.value, "name") ?? []);
-  const problem = name && taken.includes(name.trim()) ? `${name.trim()} is already listed.` : "";
-  return (
-    <form
-      className="row"
-      onSubmit={(e) => {
-        e.preventDefault();
-        if (!name.trim() || problem) return;
-        onEdit(insertItem(text, schema, schema.items.length - 1, `${schema.flow ? "" : "- "}{ name: ${scalar(name.trim(), true)}, type: string }`));
-        setName("");
-      }}
-    >
-      <input aria-label="Name of another field in the file" placeholder="another field" className="code" value={name} onChange={(e) => setName(e.target.value)} />
-      <button disabled={!name.trim() || !!problem}>Add a field</button>
-      {problem && <span className="problem-text">{problem}</span>}
-    </form>
   );
 }
 

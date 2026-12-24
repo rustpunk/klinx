@@ -70,17 +70,24 @@ pub fn include_schemas(
             detail,
         };
         let text = files.get(&path).ok_or_else(|| problem(None))?;
-        *schema = match clinker_plan::yaml::from_str(text) {
-            Ok(SourceSchema::File(_)) => {
-                return Err(problem(Some(
-                    "A schema file cannot point at another schema file.".into(),
-                )));
-            }
-            Ok(found) => found,
-            Err(e) => return Err(problem(Some(e.to_string()))),
-        };
+        *schema = schema_file(text).map_err(|detail| problem(Some(detail)))?;
     }
     Ok(())
+}
+
+/// Read the text of a schema file.
+///
+/// # Errors
+///
+/// What is wrong with it.
+pub fn schema_file(text: &str) -> Result<SourceSchema, String> {
+    match clinker_plan::yaml::from_str(text) {
+        Ok(SourceSchema::File(_)) => {
+            Err("A schema file cannot point at another schema file.".into())
+        }
+        Ok(found) => Ok(found),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 /// What a pipeline needs beyond its own text and one named file per source.

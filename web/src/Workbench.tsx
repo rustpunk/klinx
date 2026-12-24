@@ -19,15 +19,18 @@ import { Pick, Tabs } from "./parts";
 import { PickCsv } from "./PickCsv";
 import { read, replaced, sameFile, stepless } from "./pipeline";
 import type { Stage } from "./pipeline";
+import { fieldList, fieldsIn, schemaFile, useSchemas } from "./schemas";
+import type { Shared } from "./schemas";
 import { source, stepName } from "./start";
 import { Steps } from "./Steps";
 import type { Mark } from "./Steps";
+import { useDraft } from "./useDraft";
 import { useCompiled, useRuns } from "./useRuns";
 import type { Inputs } from "./useRuns";
 import { again, count, does, fails, hasProblem, list, outcome, place, reason, rejection } from "./words";
 import { YamlPane, units } from "./YamlPane";
 import type { Problem } from "./YamlPane";
-import { at, string } from "./yaml";
+import { at } from "./yaml";
 
 type Depth = "steps" | "graph" | "form" | "yaml";
 type Lens = "records" | "fields" | "rejected" | "changes";
@@ -39,28 +42,6 @@ const FIND = [
   ["below", "is less than"],
   ["empty", "is empty"],
 ] as const;
-
-/** One history for typed and form changes. Quick typing is one step. */
-function useDraft(saved: string) {
-  const [state, setState] = useState({ past: [] as string[], now: saved, future: [] as string[] });
-  const typed = useRef(0);
-  const put = useCallback((next: string, typing = false) => {
-    const join = typing && Date.now() - typed.current < 900;
-    typed.current = typing ? Date.now() : 0;
-    setState((s) =>
-      next === s.now ? s : { past: join && s.past.length ? s.past : [...s.past.slice(-199), s.now], now: next, future: [] },
-    );
-  }, []);
-  const undo = useCallback(() => {
-    typed.current = 0;
-    setState((s) => (s.past.length ? { past: s.past.slice(0, -1), now: s.past.at(-1)!, future: [s.now, ...s.future] } : s));
-  }, []);
-  const redo = useCallback(() => {
-    typed.current = 0;
-    setState((s) => (s.future.length ? { past: [...s.past, s.now], now: s.future[0], future: s.future.slice(1) } : s));
-  }, []);
-  return { ...state, put, undo, redo };
-}
 
 const encoder = new TextEncoder();
 
@@ -112,7 +93,7 @@ function whyRefused(why: Refused["refused"]): [string, string?] {
           : needs === "path"
             ? `${who} uses a path that a test cannot. Use one that starts at the pipeline's folder, stays inside it, and has no colon or backslash.`
             : needs === "schema"
-              ? `${who} describes its fields in another file or in an old form. A test needs them in the pipeline itself.`
+              ? `${who} describes its fields in a form that a test cannot use.`
               : needs === "rules"
                 ? `${who} takes rules from another file. Test runs cannot include those yet, so records are not shown.`
                 : "This pipeline takes values from the machine it runs on, written as ${NAME}. A test does not have those, so records are not shown.",
@@ -120,6 +101,10 @@ function whyRefused(why: Refused["refused"]): [string, string?] {
   }
   if ("source_count" in why)
     return [`${why.source_count} uses $source.count. A test cannot tell what a real run gives for it, so records are not shown.`];
+  if ("schema" in why) {
+    const { stage, path, detail } = why.schema;
+    return [`${stage} takes its fields from ${path}, which ${detail ? "is not a list of fields" : "could not be opened"}.`, detail ?? undefined];
+  }
   if ("names" in why)
     return [`${why.names} has another name in its config. Give it the same name in both places. Otherwise a real run can write an empty file or mix up records, so records are not shown.`];
   if ("files" in why) return [unfit(why.files.stage, why.files.why)];
@@ -140,6 +125,7 @@ export function Workbench({
   onDirty,
   inputs = {},
   fresh = false,
+  shared,
 }: {
   host: Host;
   opened: Opened;
@@ -156,6 +142,8 @@ export function Workbench({
   inputs?: Inputs;
   /** The pipeline is in no file yet. */
   fresh?: boolean;
+  /** Lists of fields that pipelines share. */
+  shared?: Shared;
 }) {
   const saved = opened.document.text;
   const draft = useDraft(saved);
@@ -174,8 +162,10 @@ export function Workbench({
 
   const [mine, setMine] = useState<Inputs>(inputs);
   const [earlier, setEarlier] = useState<Earlier>();
-  const runs = useRuns(host, opened, text, mine, earlier?.text);
-  const compiled = useCompiled(host, opened, text);
+  const versions = useMemo(() => [saved, text, ...(earlier ? [earlier.text] : [])], [saved, text, earlier]);
+  const schemas = useSchemas(host, opened, versions);
+  const runs = useRuns(host, opened, text, mine, schemas, earlier?.text);
+  const compiled = useCompiled(host, opened, text, schemas);
   const { run, shown, stale } = runs;
 
   const [selected, setSelected] = useState("");
@@ -284,14 +274,12 @@ export function Workbench({
       if (typed?.length) return typed.filter((f) => !f.name.startsWith("$")).map((f) => ({ name: f.name, type: f.ty }));
       const source = pipeline?.stages.find((s) => s.name === name);
       const schema = at(source?.config, "schema");
-      if (schema?.kind === "seq")
-        return schema.items.flatMap((i) => {
-          const field = string(i.value, "name");
-          return field ? [{ name: field, type: string(i.value, "type") }] : [];
-        });
+      if (schema?.kind === "seq") return fieldList(schema);
+      const file = source && source.kind === "source" ? schemaFile(source) : undefined;
+      if (file && schemas?.[file]) return fieldsIn(schemas[file]);
       return shown?.result.stages.find((s) => s.name === name)?.fields.map((f) => ({ name: f.name })) ?? [];
     },
-    [compiled, pipeline, shown],
+    [compiled, pipeline, shown, schemas],
   );
 
   // A draft that does not compile keeps the lines of the last one that did.
@@ -661,6 +649,9 @@ export function Workbench({
                     used={stale ? undefined : shown?.result.inputs.find((u) => u.stage === stage.name)}
                     onEdit={(next, then) => (broken ? setSaid(elsewhere) : edit(next, then))}
                     onData={onData}
+                    schemas={schemas}
+                    folder={opened.workspace_folder}
+                    shared={shared}
                     onYaml={() => {
                       setDepth("yaml");
                       setJump((n) => n + 1);

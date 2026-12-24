@@ -42,8 +42,8 @@ button, .button { cursor: pointer; font-weight: 500; }
 button:hover:not(:disabled), .button:hover { background: var(--fill-1); }
 button:disabled { cursor: not-allowed; color: var(--text-3); background: var(--fill-1); border-color: var(--line-1); }
 select { max-width: 220px; padding-right: 4px; }
-input:not([type="radio"]) { width: 160px; }
-input[type="radio"] { width: 16px; height: 16px; min-height: 0; margin: 2px 0 0; flex: none; }
+input:not([type="radio"], [type="checkbox"]) { width: 160px; }
+input[type="radio"], .check input { width: 16px; height: 16px; min-height: 0; margin: 2px 0 0; flex: none; }
 textarea { width: 100%; resize: vertical; display: block; field-sizing: content; max-height: 260px; }
 ::placeholder { color: var(--text-3); opacity: 1; }
 :focus-visible { outline: 2px solid var(--draft-text); outline-offset: 2px; }
@@ -168,7 +168,10 @@ legend { padding: 0 0 6px; font-weight: 600; }
 .panel { padding: 14px; border: 1px solid var(--draft-text); border-radius: 6px; background: var(--surface); display: flex; flex-direction: column; gap: 12px; }
 .panel .tabs { flex-wrap: wrap; align-self: flex-start; }
 .schema-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 4px 0; border-top: 1px solid var(--line-2); }
-.schema-row > .code { flex: 1 1 140px; overflow-wrap: anywhere; }
+.schema { list-style: none; }
+.schema-row > :first-child { flex: 1 1 140px; overflow-wrap: anywhere; }
+.schema-row input.code { width: 100%; }
+.check { display: inline-flex; gap: 6px; align-items: center; min-height: 24px; color: var(--text-2); }
 label.button { display: inline-flex; align-items: center; position: relative; }
 label.button:focus-within { outline: 2px solid var(--draft-text); outline-offset: 2px; }
 

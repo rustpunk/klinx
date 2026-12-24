@@ -123,7 +123,7 @@ export type Used = { stage: string; kind: "yours" | "assigned"; name?: string; f
 export type Unfit = "several" | "none" | "folder" | "created" | "age" | { missing: string[] } | { alike: string };
 export type Trial = Totals & { trial: string; inputs: Used[] };
 export type Refused = {
-  refused: "limit" | "engine" | "unwritable" | "varies" | "too_large" | { source_count: string } | { names: string } | { invalid: string } | { missing_input: string } | { files: { stage: string; why: Unfit } } | { external: { stage: string | null; needs: "shared_steps" | "other_data" | "path" | "schema" | "rules" | "environment" } } | { together: { first: Stop; rejected: number; failure: string | null; varies: Varies } };
+  refused: "limit" | "engine" | "unwritable" | "varies" | "too_large" | { source_count: string } | { names: string } | { invalid: string } | { schema: { stage: string; path: string; detail: string | null } } | { missing_input: string } | { files: { stage: string; why: Unfit } } | { external: { stage: string | null; needs: "shared_steps" | "other_data" | "path" | "schema" | "rules" | "environment" } } | { together: { first: Stop; rejected: number; failure: string | null; varies: Varies } };
   /** Kept when the rejected records can still be listed. */
   trial?: string;
 };
@@ -155,6 +155,18 @@ export type Effect = {
   after?: number;
   differ?: number;
 };
+
+/** What a draft of a shared list of fields does to a pipeline that uses it. */
+export type SchemaUse = {
+  pipeline: string;
+  steps: string[];
+  /** What is wrong with the pipeline when it uses the saved list, or the draft. */
+  was: string | null;
+  now: string | null;
+  /** It needs other files too, so neither was found out. */
+  unchecked: boolean;
+};
+export type SchemaCheck = { problem: string | null; uses: SchemaUse[]; partial: boolean };
 
 export type Diagnostic = {
   message: string;

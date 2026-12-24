@@ -1,6 +1,7 @@
 // Where pipelines come from: the bundled demo, or a signed-in workspace.
 import { Failed, post } from "./api";
-import type { Clause, Compiled, Document, Id, Ref, Refused, Trial } from "./api";
+import type { Clause, Compiled, Document, Id, Ref, Refused, SchemaCheck, Trial } from "./api";
+import type { Schemas } from "./schemas";
 
 export type Opened = {
   document: Document;
@@ -18,6 +19,8 @@ export type Opened = {
   provider?: string;
   browse?: boolean;
   repository?: string | null;
+  /** Where the files that a pipeline names are, in a linked repository. */
+  workspace_folder?: string;
   /** Assigned test data: its id, file name and source stage. */
   debug_inputs?: [string, string, string][];
 };
@@ -29,11 +32,15 @@ export type Data = { files: { name: string; modified: number; text: string }[] }
 
 export type Host = {
   demo: boolean;
-  compile: (from: Opened, text: string, signal: AbortSignal) => Promise<Compiled>;
+  compile: (from: Opened, text: string, schemas: Schemas, signal: AbortSignal) => Promise<Compiled>;
+  /** The text of a shared list of fields, or null if there is none here. */
+  schema: (from: Opened, path: string) => Promise<string | null>;
+  check: (from: Opened, text: string, signal: AbortSignal) => Promise<SchemaCheck>;
   start: (
     id: Id,
     text: string,
     inputs: { [stage: string]: Data },
+    schemas: Schemas,
     signal: AbortSignal,
   ) => Promise<Trial | Refused>;
   versions: (id: Id) => Promise<Version[]>;
@@ -47,7 +54,7 @@ export function host(demo: boolean): Host {
   const at = demo ? "demo/" : "";
   return {
     demo,
-    compile: (from, text, signal) =>
+    compile: (from, text, schemas, signal) =>
       post(
         `${at}compile`,
         {
@@ -59,11 +66,18 @@ export function host(demo: boolean): Host {
             channel: null,
           },
           text,
+          schemas,
         },
         signal,
       ),
-    start: (document, text, inputs, signal) =>
-      post(`${at}trial/start`, { document, text, inputs }, signal),
+    schema: async (from, path) => {
+      if (demo) return null;
+      const { documents } = await post<{ documents: Document[] }>("schemas", { document: from.document.id, git_ref: from.git_ref ?? undefined, paths: [path] });
+      return documents[0]?.text ?? null;
+    },
+    check: ({ document, git_ref }, text, signal) => post("schema-check", { document: document.id, git_ref: git_ref ?? undefined, path: document.id.path, text }, signal),
+    start: (document, text, inputs, schemas, signal) =>
+      post(`${at}trial/start`, { document, text, inputs, schemas }, signal),
     versions: (document) => post<{ details: Version[] }>("git/history", { document }).then((r) => r.details),
     version: (document, revision) => post<{ text: string }>("git/version", { document, revision }).then((r) => r.text),
     ask: (document, trial, ask, only, signal) =>

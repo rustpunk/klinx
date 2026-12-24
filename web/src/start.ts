@@ -158,6 +158,15 @@ export function readCsv(file: string, text: string): Csv {
 const stem = (file: string) => file.replace(/\.[^.]*$/, "");
 export const stepName = (file: string) => plainName(stem(file), "input");
 
+const fieldLines = (csv: Csv) =>
+  csv.columns.map(
+    (c) =>
+      `- { name: ${scalar(c.name, true)}${c.source_name === undefined ? "" : `, source_name: ${double(c.source_name)}`}, type: ${c.empty ? `{ nullable: ${c.type} }` : c.type} }`,
+  );
+
+/** A list of the fields of the file, for pipelines to share. */
+export const sharedFields = (csv: Csv) => `${fieldLines(csv).join("\n")}\n`;
+
 /** A step that reads the file. Lines after the first are not indented. */
 export function source(name: string, file: string, csv: Csv) {
   return [
@@ -171,10 +180,7 @@ export function source(name: string, file: string, csv: Csv) {
     "      has_header: true",
     ...(csv.delimiter === "," ? [] : [`      delimiter: ${double(csv.delimiter)}`]),
     "    schema:",
-    ...csv.columns.map(
-      (c) =>
-        `      - { name: ${scalar(c.name, true)}${c.source_name === undefined ? "" : `, source_name: ${double(c.source_name)}`}, type: ${c.empty ? `{ nullable: ${c.type} }` : c.type} }`,
-    ),
+    ...fieldLines(csv).map((l) => `      ${l}`),
   ].join("\n");
 }
 

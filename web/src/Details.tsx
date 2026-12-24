@@ -478,6 +478,32 @@ export function FieldsLens({
   );
 }
 
+/** The lines that differ between two versions of a file. */
+export function DiffLines({ before, after }: { before: string; after: string }) {
+  const lines = useMemo(() => diff(before, after), [before, after]);
+  return (
+    <div className="stack tight">
+      <h3>Lines that change</h3>
+      <div className="diff" tabIndex={0} role="region" aria-label="Changed lines">
+        {lines.map((l, i) =>
+          l.gap ? (
+            <div key={i} className="gap" aria-hidden="true">
+              ⋯
+            </div>
+          ) : (
+            <div key={i} className={l.sign === "+" ? "came" : "gone"}>
+              <span aria-hidden="true">{l.line}</span>
+              <span>{l.sign === "+" ? "+" : "−"}</span>
+              <span>{l.text}</span>
+            </div>
+          ),
+        )}
+      </div>
+      <p className="hint">Every other line stays as it is.</p>
+    </div>
+  );
+}
+
 export function Changes({
   before,
   after,
@@ -503,7 +529,6 @@ export function Changes({
   onSelect: (stage: string) => void;
   children?: React.ReactNode;
 }) {
-  const lines = useMemo(() => diff(before, after), [before, after]);
   const outputs = useMemo(() => rewritten(before, after), [before, after]);
   if (fresh)
     return (
@@ -566,25 +591,7 @@ export function Changes({
           ))}
         </ul>
       )}
-      <div className="stack tight">
-        <h3>Lines that change</h3>
-        <div className="diff" tabIndex={0} role="region" aria-label="Changed lines">
-          {lines.map((l, i) =>
-            l.gap ? (
-              <div key={i} className="gap" aria-hidden="true">
-                ⋯
-              </div>
-            ) : (
-              <div key={i} className={l.sign === "+" ? "came" : "gone"}>
-                <span aria-hidden="true">{l.line}</span>
-                <span>{l.sign === "+" ? "+" : "−"}</span>
-                <span>{l.text}</span>
-              </div>
-            ),
-          )}
-        </div>
-        <p className="hint">Every other line stays as it is.</p>
-      </div>
+      <DiffLines before={before} after={after} />
       {children}
       {git}
     </>

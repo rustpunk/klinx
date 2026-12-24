@@ -10,7 +10,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, serve, test } from "./server";
+import { accessible, expect, serve, test } from "./server";
 
 const repository = "team/pipelines";
 const environment = { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
@@ -324,6 +324,98 @@ test("a new pipeline is saved in a file set aside for one", async ({ page }) => 
     // No free place is left, so the next one can only be downloaded.
     await start();
     await expect(page.getByRole("complementary", { name: "Details" })).toContainText("This server has no file set aside for a new pipeline.");
+    expect(host.failures).toEqual([]);
+  } finally {
+    server.stop();
+    host.stop();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("pipelines share a list of fields, and a change to it is checked on each of them", async ({ page }) => {
+  test.setTimeout(45_000);
+  page.setDefaultTimeout(5_000);
+  const root = mkdtempSync(join(tmpdir(), "klinx-shared-"));
+  const local = join(root, "local");
+  mkdirSync(local);
+  mkdirSync(join(root, "remote"));
+  writeFileSync(join(local, "daily.yaml"), pipeline);
+  const weekly = pipeline.replace(/schema:\n.*\n.*\n/, "schema: ./readings.schema.yaml\n").replace("name: readings\nnodes", "name: weekly\nnodes");
+  writeFileSync(join(local, "weekly.yaml"), weekly);
+  const host = await provider(join(root, "remote"));
+  const account = { subject: "someone", root: local, pipelines: ["weekly.yaml"], create_pipelines: ["readings.schema.yaml", "other.schema.yaml"] };
+  writeFileSync(join(root, "config.json"), JSON.stringify({ issuer: host.origin, client_id: "klinx", port: 0, path: "daily.yaml", accounts: [account] }), { mode: 0o600 });
+  const server = await serve(["--oidc", "dist", join(root, "config.json")]);
+  const press = (name: string) => page.getByRole("button", { name, exact: true }).click();
+  const run = page.locator(".run");
+  const file = page.getByLabel("Pipeline", { exact: true });
+  const levels = { name: "levels.csv", mimeType: "text/csv", buffer: Buffer.from("sensor,level\na,5\nb,20\n") };
+  const give = () => page.locator(".form input[type=file]").first().setInputFiles(levels);
+  try {
+    await page.goto(server.url);
+    await press("Continue with your account");
+    // The other pipeline names a file that is not there yet.
+    await file.selectOption("weekly.yaml");
+    await expect(run).toContainText("readings takes its fields from ./readings.schema.yaml, which could not be opened.");
+    await press("Form");
+    await expect(page.locator(".form")).toContainText("That file could not be opened.");
+
+    // Move the fields of the first one there.
+    await file.selectOption("daily.yaml");
+    await press("Choose a file");
+    await give();
+    await expect(run).toContainText("2 from readings");
+    await page.getByText("Share the fields with other pipelines").click();
+    await page.getByLabel("File for these fields").selectOption("readings.schema.yaml");
+    await press("Move these fields to that file");
+    await expect(page.locator(".form")).toContainText("Listed in readings.schema.yaml, which other pipelines can use too.");
+    expect(readFileSync(join(local, "readings.schema.yaml"), "utf8")).toBe("- { name: sensor, type: string }\n- { name: level, type: int }\n");
+    await expect(run).toContainText("Your unsaved draft. Tested on every record: 2 from readings.");
+    await press("Review 3 lines and save");
+    await expect(page.getByRole("complementary", { name: "Details" })).toContainText("Every stage passes on the same records with this test data.");
+    await press("Save to the file");
+    await expect(page.locator("header")).toContainText("Saved");
+    expect(readFileSync(join(local, "daily.yaml"), "utf8")).toBe(pipeline.replace(/schema:\n.*\n.*\n/, "schema: readings.schema.yaml\n"));
+
+    // A change to the list says what it does to both.
+    await press("Open readings.schema.yaml");
+    await expect(run).toContainText("2 pipelines use this list.");
+    await accessible(page);
+    const name = page.getByLabel("Name of level", { exact: true });
+    await name.fill("height");
+    await name.press("Enter");
+    await expect(run).toContainText("2 pipelines use this list. 2 would stop working.");
+    await accessible(page);
+    await press("Undo");
+    await expect(run).toContainText("2 pipelines use this list.");
+    await expect(run).not.toContainText("stop working");
+    await page.getByLabel("Type of level").selectOption("float");
+    await expect(run).toContainText("None of them stops working with your draft.");
+    // Neither filter says what to do with an empty level.
+    await page.getByLabel("level can be empty").check();
+    await expect(run).toContainText("2 would stop working.");
+    await press("Undo");
+    await expect(run).toContainText("None of them stops working with your draft.");
+    await press("Review and save");
+    await press("Save to the file");
+    await expect(page.locator("header")).toContainText("Saved");
+    expect(readFileSync(join(local, "readings.schema.yaml"), "utf8")).toBe("- { name: sensor, type: string }\n- { name: level, type: float }\n");
+
+    // The other pipeline works now, with the new type.
+    await press("weekly.yaml");
+    await press("Choose a file");
+    await page.locator(".form input[type=file]").first().setInputFiles({ ...levels, buffer: Buffer.from("sensor,level\na,1.5\nb,20.5\n") });
+    await expect(run).toContainText("2 from readings");
+    await press("List the fields here instead");
+    await expect(page.getByLabel("Type of level")).toHaveValue("float");
+    await expect(run).toContainText("Your unsaved draft.");
+    await press("Undo");
+
+    // A list can also start from a file.
+    await press("New pipeline");
+    await page.getByLabel("Take the fields from a CSV file").setInputFiles(levels);
+    await expect(file).toHaveValue("other.schema.yaml");
+    await expect(run).toContainText("No pipeline uses this list yet.");
     expect(host.failures).toEqual([]);
   } finally {
     server.stop();

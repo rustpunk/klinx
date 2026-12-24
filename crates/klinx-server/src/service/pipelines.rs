@@ -95,6 +95,14 @@ pub(super) fn schema_path(path: &WorkspacePath) -> bool {
     name.ends_with(".schema.yaml") || name.ends_with(".schema.yml")
 }
 
+/// Whether a text starts as a list, as a schema does and a pipeline does not.
+pub(super) fn lists_fields(text: &str) -> bool {
+    text.lines()
+        .map(str::trim_start)
+        .find(|line| !line.is_empty() && !line.starts_with('#'))
+        .is_some_and(|line| line.starts_with("- ") || line.starts_with('['))
+}
+
 pub(super) async fn schema_uses(
     State(host): State<App>,
     headers: HeaderMap,
@@ -444,7 +452,7 @@ async fn browse(
                 }
                 let partial = partial || batch.partial || found.partial;
                 (
-                    json!({"document": active.document, "uses": uses, "partial": partial}),
+                    json!({"document": active.document, "problem": found.problem, "uses": uses, "partial": partial}),
                     None,
                 )
             }
@@ -496,7 +504,7 @@ async fn browse(
                 if !schemas.is_empty() {
                     listing["schema_starter"] = json!({
                         "paths": schemas, "id": starters::schema_id(),
-                        "text": klinx_core::templates::NEW_SCHEMA_SCAFFOLD,
+                        "text": klinx_core::templates::SCHEMA_STARTER,
                     });
                 }
                 if !pipelines.is_empty() {
