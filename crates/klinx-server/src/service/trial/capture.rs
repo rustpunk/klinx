@@ -188,7 +188,6 @@ pub(super) struct Capture {
     /// The stage and event of each rejected record that has one.
     spots: HashMap<u32, (u32, u32)>,
     files: Vec<Option<String>>,
-    errors_file: bool,
     together: bool,
     failure: Option<String>,
 }
@@ -475,7 +474,6 @@ impl Capture {
             kind_of,
             spots: HashMap::new(),
             files: report.files,
-            errors_file: report.errors_file,
             together: report.together,
             failure: report.failure,
         };
@@ -507,6 +505,20 @@ impl Capture {
             .into_iter()
             .collect::<Option<_>>()
             .ok_or(Problem::Unreadable)?;
+        // The engine counts what it writes to all outputs together. If the
+        // stages add up to anything else, do not vouch for any of them.
+        let written: usize = capture
+            .levels
+            .iter()
+            .filter(|l| l.stage.kind == Kind::Sink)
+            .flat_map(|l| &l.events)
+            .filter(|e| e.outcome == 0)
+            .count();
+        if report.written.is_some_and(|n| n != written as u64) {
+            for level in &mut capture.levels {
+                level.seen &= level.stage.kind != Kind::Sink;
+            }
+        }
         for (at, level) in capture.levels.iter().enumerate() {
             for (event, stop) in &level.stops {
                 capture.spots.entry(*stop).or_insert((at as u32, *event));
@@ -605,6 +617,7 @@ impl Capture {
             level.outcomes.push(plain("written", "written"));
             let mut reasons = BTreeMap::new();
             let mut told = HashSet::new();
+            let mut unsorted = None;
             for parent in &arrived {
                 if let Some(event) = source(parent) {
                     // Writing can fail as well.
@@ -612,6 +625,20 @@ impl Capture {
                         Fate::Stopped(stop) => {
                             level.stops.insert(level.events.len() as u32, stop);
                             level.stopped(&mut reasons, &self.stops[stop as usize])
+                        }
+                        Fate::Unnamed
+                            if stage.sorts.iter().any(|field| {
+                                matches!(self.cell(&event, field), None | Some(Cell::Null))
+                            }) =>
+                        {
+                            *unsorted.get_or_insert_with(|| {
+                                level.outcomes.push(Outcome {
+                                    reason: Some("unsorted"),
+                                    ends: true,
+                                    ..plain("left_out", "left_out")
+                                });
+                                level.outcomes.len() as u32 - 1
+                            })
                         }
                         Fate::Unnamed => 0,
                         Fate::Unclear => {
@@ -1299,6 +1326,11 @@ impl Capture {
             .enumerate()
             .map(|(at, level)| {
                 let mut counts = vec![(0u64, 0u64); level.outcomes.len()];
+                let mut listed = vec![0u64; level.outcomes.len()];
+                for (event, stop) in &level.stops {
+                    let outcome = level.events[*event as usize].outcome as usize;
+                    listed[outcome] += u64::from(self.listed(&self.stops[*stop as usize]));
+                }
                 for (i, event) in level.events.iter().enumerate() {
                     let count = &mut counts[event.outcome as usize];
                     count.0 += 1;
@@ -1308,8 +1340,12 @@ impl Capture {
                     .outcomes
                     .iter()
                     .zip(&counts)
-                    .map(|(outcome, (total, shown))| {
+                    .zip(&listed)
+                    .map(|((outcome, (total, shown)), listed)| {
                         let mut value = json!(outcome);
+                        if outcome.kind == "stopped" {
+                            value["listed"] = json!(listed);
+                        }
                         value["total"] = json!(total);
                         value["shown"] = json!(shown);
                         value
@@ -1341,15 +1377,14 @@ impl Capture {
                     "name": level.stage.name, "kind": level.stage.kind,
                     "inputs": level.stage.inputs, "group_by": level.stage.group_by,
                     "received": level.received, "out": out, "outcomes": outcomes,
-                    "fields": fields, "traced": level.traced, "seen": level.seen,
+                    "fields": fields, "selects": level.stage.selects,
+                    "traced": level.traced, "seen": level.seen,
                     "followed": !lost[at],
                 })
             })
             .collect();
-        Some(
-            json!({"stages": stages, "failure": self.failure, "errors_file": self.errors_file,
-            "errors": self.stops.len()}),
-        )
+        Some(json!({"stages": stages, "failure": self.failure,
+            "errors": self.stops.len()}))
     }
 
     /// The first failure, when it withheld the records of every stage.
@@ -1433,6 +1468,11 @@ impl Capture {
         Some((at, rows))
     }
 
+    /// Whether a run writes this record to an errors file.
+    fn listed(&self, stop: &Stop) -> bool {
+        self.files.get(stop.file).is_some_and(Option::is_some)
+    }
+
     fn wire(&self, level: &Level, id: u32, fields: &[String]) -> Value {
         let event = &level.events[id as usize];
         let ends = level.outcomes[event.outcome as usize].ends;
@@ -1450,6 +1490,7 @@ impl Capture {
             let stop = &self.stops[*stop as usize];
             value["value"] = json!(stop.value);
             value["detail"] = json!(stop.detail);
+            value["listed"] = json!(self.listed(stop));
         }
         value
     }

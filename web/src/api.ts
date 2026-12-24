@@ -45,10 +45,12 @@ export type Outcome = {
     | "groups"
     | "written";
   port?: string;
-  reason?: "filter" | "repeat" | "no_match" | "unstated";
+  reason?: "filter" | "repeat" | "no_match" | "unsorted" | "unstated";
   category?: string;
   field?: string;
   ends: boolean;
+  /** Of stopped records, how many a run would write to an errors file. */
+  listed?: number;
   total: number;
   shown: number;
 };
@@ -62,6 +64,8 @@ export type Counted = {
   out: number;
   outcomes: Outcome[];
   fields: { name: string; new: boolean }[];
+  /** Its expression has rules that can leave records out. */
+  selects: boolean;
   /** Records can be followed from the stage before. */
   traced: boolean;
   /** Everything this stage does could be counted. */
@@ -73,8 +77,6 @@ export type Counted = {
 export type Totals = {
   stages: Counted[];
   failure: string | null;
-  /** The pipeline names a file for the records it rejects. */
-  errors_file: boolean;
   errors: number;
 };
 export type Stop = {
@@ -116,7 +118,7 @@ export type Test =
   | { field: { name: string; op: "is" | "same" | "contains" | "above" | "below" | "empty"; value: string } };
 export type Clause = { stage: string } & Test;
 
-export type Row = { id: number; outcome: string; cells: Cell[]; value?: string; detail?: string };
+export type Row = { id: number; outcome: string; cells: Cell[]; value?: string; detail?: string; listed?: boolean };
 export type Rows = { total: number; of: number; fields: string[]; rows: Row[] };
 export type Groups = { field: string | null; total: number; distinct: number; top: { value: Cell; count: number }[] };
 export type Record_ = {

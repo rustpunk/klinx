@@ -558,6 +558,43 @@ pub fn parse_clean(cxl: &str) -> Option<Program> {
     }
 }
 
+/// A statement by which an expression can leave out the record it runs on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Selection {
+    /// `filter`, which leaves out records that do not fit its condition.
+    Filter,
+    /// `distinct`, which leaves out repeats.
+    Distinct,
+    /// `emit each`, which leaves out records whose list is empty.
+    Each,
+}
+
+/// Every such statement of an expression, in order, or `None` when it cannot
+/// be read. Statements need no line of their own, so only the parser can tell.
+pub fn selections(cxl: &str) -> Option<Vec<Selection>> {
+    fn find(statements: &[Statement], found: &mut Vec<Selection>) {
+        for statement in statements {
+            match statement {
+                Statement::Filter { .. } => found.push(Selection::Filter),
+                Statement::Distinct { .. } => found.push(Selection::Distinct),
+                Statement::EmitEach { body, .. } => {
+                    found.push(Selection::Each);
+                    find(body, found);
+                }
+                Statement::ExplodeOuter { body, .. } => find(body, found),
+                Statement::Let { .. }
+                | Statement::Emit { .. }
+                | Statement::Trace { .. }
+                | Statement::UseStmt { .. }
+                | Statement::ExprStmt { .. } => {}
+            }
+        }
+    }
+    let mut found = vec![];
+    find(&parse_clean(cxl)?.statements, &mut found);
+    Some(found)
+}
+
 /// A short, lowercase datatype label for inline display on a field row, e.g.
 /// `float`, `string`, `datetime`, and `int?` for `Nullable(Int)`. The engine's
 /// `Display`/`display_name` are unsuitable: `display_name` drops the inner type
@@ -1325,6 +1362,27 @@ mod tests {
     /// for the `\u{2190}in:port:col` grammar). The round-trip recovers the exact
     /// `(port, col)`; a `col` carrying `:` survives intact; a non-marker string parses
     /// to `None`.
+    #[test]
+    fn selections_are_found_however_they_are_written() {
+        use Selection::*;
+        assert_eq!(selections("emit a = 1"), Some(vec![]));
+        assert_eq!(selections("filter(v > 4)"), Some(vec![Filter]));
+        assert_eq!(
+            selections("emit a = v filter v > 4\ndistinct by v"),
+            Some(vec![Filter, Distinct])
+        );
+        // Neither a comment nor a text is a statement.
+        assert_eq!(
+            selections("# filter v > 4\nemit a = \"filter\""),
+            Some(vec![])
+        );
+        assert_eq!(
+            selections("emit each t in tags { emit t = t }"),
+            Some(vec![Each])
+        );
+        assert_eq!(selections("filter ("), None);
+    }
+
     #[test]
     fn composition_in_boundary_field_round_trips() {
         for (port, col) in [("src", "amount"), ("left", "k"), ("p", "a:b:c")] {

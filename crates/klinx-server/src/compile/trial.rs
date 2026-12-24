@@ -18,7 +18,7 @@ use clinker_exec::{
 };
 use clinker_plan::{
     config::{
-        DlqConfig, DlqGranularity, IfExistsPolicy, NodeInput,
+        DlqConfig, DlqGranularity, IfExistsPolicy, NodeInput, NullOrder, SortFieldSpec,
         pipeline_node::{MatchMode, OnMiss},
     },
     error::PipelineError,
@@ -121,6 +121,9 @@ pub(crate) struct Stage {
     pub selects: bool,
     /// Records of a lookup that found a match, when unmatched ones continue.
     pub matched: Option<usize>,
+    /// The fields an output sorts by that leave out records without a value.
+    #[serde(default)]
+    pub sorts: Vec<String>,
 }
 
 /// One row of the engine's error output.
@@ -155,8 +158,9 @@ pub(crate) struct Report {
     /// The files that list rejected records. The one without a name stands
     /// for those the draft names no file for, which a real run lists nowhere.
     pub files: Vec<Option<String>>,
-    /// The draft names a file for the records it rejects.
-    pub errors_file: bool,
+    /// How many records the engine wrote to the draft's own outputs, when the
+    /// stages were attached to. A check on what the stages add up to.
+    pub written: Option<u64>,
     /// A record failed in a pipeline that then rejects every record of its
     /// group or file. The engine withholds them from all outputs, including
     /// the attached ones, so nothing true can be said about single stages.
@@ -375,7 +379,7 @@ fn run(most: u64, pass: Pass, request: &Request, root: &Path) -> Outcome {
     };
     let handling = &config.error_handling;
     let mut tables: Vec<Shared> = vec![];
-    let (failure, found) = match pass {
+    let (wrote, found) = match pass {
         Pass::Written => data.run(&compile(&config)?, &config, &[])?,
         Pass::Rejected => {
             // Listing every rejected record changes no decision about them.
@@ -437,6 +441,10 @@ fn run(most: u64, pass: Pass, request: &Request, root: &Path) -> Outcome {
             .filter_map(|s| s.stage.as_deref())
             .any(|s| sources.contains(s));
     let tables: Vec<Vec<u8>> = tables.iter().map(take).collect();
+    let lines = |t: &Vec<u8>| t.iter().filter(|b| **b == b'\n').count() as u64;
+    let attached: u64 = tables.iter().map(lines).sum();
+    let written = wrote.as_ref().ok().and_then(|n| n.checked_sub(attached));
+    let failure = wrote.err();
     Ok((
         Answer {
             judge: grouped || limited || unlisted || failure.is_some(),
@@ -447,9 +455,7 @@ fn run(most: u64, pass: Pass, request: &Request, root: &Path) -> Outcome {
                 files: errors.files,
                 stages,
                 tables: tables.iter().map(|t| t.len() as u64).collect(),
-                errors_file: handling.dlq.as_ref().is_some_and(|d| {
-                    d.path.is_some() || d.per_source.values().any(|s| s.path.is_some())
-                }),
+                written,
                 together: false,
                 failure,
             },
@@ -502,13 +508,14 @@ struct Data<'a> {
 }
 
 impl Data<'_> {
-    /// Run a plan. Returns why it failed, if it did, and its rejected records.
+    /// Run a plan. Returns why it failed or else how many records it wrote,
+    /// and its rejected records.
     fn run(
         &self,
         plan: &clinker_plan::plan::CompiledPlan,
         config: &PipelineConfig,
         tables: &[Shared],
-    ) -> Result<(Option<String>, Found), Refusal> {
+    ) -> Result<(Result<u64, String>, Found), Refusal> {
         let mut readers: clinker_exec::executor::SourceReaders = HashMap::new();
         for node in &self.nodes.nodes {
             if let PipelineNode::Source { header, config } = &node.value {
@@ -578,7 +585,10 @@ impl Data<'_> {
             return Err(Refusal::Limit);
         }
         let found = std::mem::take(&mut *rejected.lock().unwrap_or_else(|e| e.into_inner()));
-        Ok((result.err().map(|e| e.to_string()), found))
+        let wrote = result
+            .map(|report| report.counters.records_written)
+            .map_err(|e| e.to_string());
+        Ok((wrote, found))
     }
 }
 
@@ -615,6 +625,7 @@ fn stage(node: &PipelineNode) -> Stage {
         leaves: Leaves::Unstated,
         selects: false,
         matched: None,
+        sorts: vec![],
     };
     let named = |port: &String| Output {
         port: Some(port.clone()),
@@ -624,7 +635,9 @@ fn stage(node: &PipelineNode) -> Stage {
         PipelineNode::Source { .. } => result.kind = Kind::Source,
         PipelineNode::Transform { header, config } => {
             result.inputs = vec![read(&header.input.value, false)];
-            result.leaves = rule(&config.cxl.source).unwrap_or(Leaves::Unstated);
+            let rule = rule(&config.cxl.source);
+            result.selects = rule.is_some();
+            result.leaves = rule.unwrap_or(Leaves::Unstated);
         }
         PipelineNode::Aggregate { header, config } => {
             result.kind = Kind::Aggregate;
@@ -665,14 +678,29 @@ fn stage(node: &PipelineNode) -> Stage {
                 .iter()
                 .map(|(name, i)| read(&i.value, Some(name) != driver.as_ref()))
                 .collect();
-            result.leaves = match (rule(&config.cxl.source), config.on_miss) {
-                (None, _) => Leaves::NoMatch,
+            let rule = rule(&config.cxl.source);
+            result.selects = rule.is_some();
+            result.leaves = match (rule, config.on_miss) {
+                (None, OnMiss::Skip) => Leaves::NoMatch,
+                (None, _) => Leaves::Unstated,
                 (Some(_), OnMiss::Skip) => Leaves::Unstated,
                 (Some(rule), _) => rule,
             };
         }
-        PipelineNode::Sink { header, .. } => {
+        PipelineNode::Sink { header, config } => {
             result.kind = Kind::Sink;
+            result.sorts = config
+                .sink
+                .sort_order
+                .iter()
+                .flatten()
+                .filter_map(|sort| match sort {
+                    SortFieldSpec::Full(sort) if sort.null_order == Some(NullOrder::Drop) => {
+                        Some(sort.field.clone())
+                    }
+                    _ => None,
+                })
+                .collect();
             result.inputs = vec![read(&header.input.value, false)];
             result.outputs.clear();
         }
@@ -828,15 +856,15 @@ fn lift_limits(config: &mut PipelineConfig) {
 
 /// The rule by which an expression leaves records out, when it has only one.
 fn rule(cxl: &str) -> Option<Leaves> {
-    let has = |word| {
-        cxl.lines()
-            .any(|line| line.split_whitespace().next() == Some(word))
+    use klinx_core::pipeline_view::{Selection, selections};
+    let Some(found) = selections(cxl) else {
+        return Some(Leaves::Unstated);
     };
-    match (has("filter"), has("distinct")) {
-        (false, false) => None,
-        (true, false) => Some(Leaves::Filter),
-        (false, true) => Some(Leaves::Repeat),
-        (true, true) => Some(Leaves::Unstated),
+    let is = |kind| found.iter().all(|s| *s == kind);
+    match found.first()? {
+        Selection::Filter if is(Selection::Filter) => Some(Leaves::Filter),
+        Selection::Distinct if is(Selection::Distinct) => Some(Leaves::Repeat),
+        _ => Some(Leaves::Unstated),
     }
 }
 

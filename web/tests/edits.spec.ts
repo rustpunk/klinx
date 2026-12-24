@@ -1,8 +1,8 @@
 import { expect, test } from "@playwright/test";
 import { readdirSync, readFileSync } from "node:fs";
 import { insert, insertBefore, note, onError, option, removable, remove, setting } from "../src/edits";
-import { condition, expression, read, rename, setStatement, statements, typed } from "../src/pipeline";
-import { addValue, at, dropValue, parse, removeItem, removePair, scalar, setKey, setLiteral, setScalar, string } from "../src/yaml";
+import { condition, crowded, expression, read, rename, setStatement, statements, typed } from "../src/pipeline";
+import { addValue, at, dropValue, insertItem, parse, removeItem, scalar, setKey, setLiteral, setScalar, string } from "../src/yaml";
 import type { Mapping, Scalar, Sequence } from "../src/yaml";
 import { lanes } from "../src/lanes";
 
@@ -260,11 +260,22 @@ test("a value taken out of a list in brackets leaves the comments of others", ()
   expect(drop("[a,\n # about c\n c,\n]", "c")).toBe("[a,\n # about c\n \n]");
   expect(drop("[a, # one\n b # two, too\n ,]", "b")).toBe("[a, # one\n  # two, too\n ]");
   expect(drop("[a, # one\n b # two, too\n ]", "b")).toBe("[a, # one\n  # two, too\n ]");
-  const clear = (text: string) => removePair(text, parse(text) as Mapping, "a");
-  expect(clear("{a: 1 # one\n ,}")).toBe("{ # one\n }");
-  expect(clear("{a: 1,}")).toBe("{}");
   expect(drop("[a # one\n , b]", "a")).toBeUndefined();
   expect(drop("[a, b]", "a")).toBe("[b]");
+});
+
+test("blank lines that belong to a text stay in it", () => {
+  for (const [mark, blanks] of [["|+", "\n\n"], [">+", "\n\n"], ["|2+", "  \n\n"], ["|+ # all of it", "\n"], ["|", ""], ["|-", ""]]) {
+    const text = `a:\n  - b: 1\n    note: ${mark}\n      one\n${blanks}  - c: 2\n\n  - d: 3\n`;
+    const list = at(parse(text), "a") as Sequence;
+    expect(insertItem(text, list, 0, "- e: 4"), mark).toBe(text.replace("  - c: 2", "  - e: 4\n  - c: 2"));
+    expect(setKey(text, list.items[0].value as Mapping, "f", "5"), mark).toBe(text.replace("  - c: 2", "    f: 5\n  - c: 2"));
+    // Without the item, the blank line after it must not join the text.
+    if (blanks) expect(removeItem(text, list, 1), mark).toBe(text.replace("  - c: 2\n\n", ""));
+    expect(removeItem(text, list, 0), mark).toBe("a:\n  - c: 2\n\n  - d: 3\n");
+  }
+  const end = "a:\r\n  b: |+\r\n    one\r\n\r\n";
+  expect(setKey(end, at(parse(end), "a") as Mapping, "c", "2")).toBe(`${end}  c: 2\r\n`);
 });
 
 test("a block of text in a CRLF file has no extra first line", () => {
@@ -305,9 +316,6 @@ test("a value that the rest of the file repeats is not removed", () => {
   const once = "schema: [&day.x day, shop]\nother: *day.x\n";
   expect(removeItem(once, list(once), 0)).toBeUndefined();
   expect(removeItem(once, list(once), 1)).toBe("schema: [&day.x day]\nother: *day.x\n");
-  const pairs = "a: &x 1\nb: 2\nc: *x\n";
-  expect(removePair(pairs, parse(pairs) as Mapping, "a")).toBeUndefined();
-  expect(removePair(pairs, parse(pairs) as Mapping, "b")).toBe("a: &x 1\nc: *x\n");
 });
 
 test("what happens to failed records is set without touching other lines", () => {
@@ -331,6 +339,17 @@ test("a renamed field keeps the word in front of it", () => {
     expect(rename(cxl, s, "extra")).toBe(`filter a > 1\nemit extra = ${name}.to_int() * 2\nemit b = 1`);
   }
   expect(rename("emit e = 1", statements("emit e = 1")[0], "x")).toBe("emit x = 1");
+});
+
+test("statements that share a line are left to the YAML view", () => {
+  for (const cxl of ["emit a = 1 filter b > 2", "emit a = 1\n  filter b > 2", "emit each t in tags { emit t = t }", "let c = \"#\" emit a = c", "filter(b > 2) emit a = 1", "filter d > #2026-01-02# emit a = 1"]) {
+    expect(crowded(cxl), cxl).toBe(true);
+    expect(statements(cxl), cxl).toEqual([]);
+  }
+  for (const cxl of ['emit a = "x filter y"', "emit a = 1 # then filter b", "emit a = b.use + $x.emit", "emit used = reuse", "emit a = 1 #2 filter b", "filter d > #2026-01-02# # emit a", "filter(b > 2)\nemit a =\n  b"]) {
+    expect(crowded(cxl), cxl).toBe(false);
+    expect(statements(cxl).length, cxl).toBeGreaterThan(0);
+  }
 });
 
 test("a step is never added inside a text that ends the one before", () => {

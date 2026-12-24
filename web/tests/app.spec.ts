@@ -815,8 +815,11 @@ test("errors and records held back by rules are listed apart, with where they go
     await row(page, "visits").locator("input[type=file]").setInputFiles({ name: "visits.csv", mimeType: "text/csv", buffer: Buffer.from(rows.join("\n")) });
     // With no errors file, one record its source cannot read stops the run.
     await expect(page.locator(".run")).toContainText("This run would fail.");
-    await button(page, "Rejected").click();
     const view = details(page);
+    await row(page, "visits").locator(".stage-name").click();
+    await expect(view).toContainText("This run would fail, so it would finish no output and no errors file.");
+    await expect(view).not.toContainText("A real run would");
+    await button(page, "Rejected").click();
     await view.getByLabel("File that lists errors").fill("./out/errors.csv");
     await view.getByLabel("File that lists errors").press("Enter");
     await tested(page);
@@ -840,6 +843,7 @@ test("errors and records held back by rules are listed apart, with where they go
     await button(page, "Follow row 2 of visits").click();
     await expect(view.getByRole("heading")).toContainText("Record 2 at visits");
     await expect(view).toContainText("Clinker says:");
+    await expect(view).toContainText("A real run would list it in an errors file and carry on without it.");
     await expect(row(page, "attended")).toContainText("0 of 14 passed");
   }, visits);
 });
@@ -860,7 +864,11 @@ test("rules inside a grouping or a look-up are not passed over", async ({ page }
     await tested(page);
     await button(page, "Rejected").click();
     await expect(details(page)).toContainText("What heavy left out could not be counted.");
-  }, `${start}${read("scans")}  - type: aggregate\n    name: heavy\n    input: scans\n    config:\n      group_by: [depot]\n      cxl: |\n        filter weight > 1\n        emit n = count(*)\n${write("heavy")}`);
+    // The filter shares a line with a field, so the form must not take either out.
+    await row(page, "heavy").locator(".stage-name").click();
+    await button(page, "Form").click();
+    await expect(page.locator(".form")).toContainText("written in a way that the form cannot change");
+  }, `${start}${read("scans")}  - type: aggregate\n    name: heavy\n    input: scans\n    config:\n      group_by: [depot]\n      cxl: |\n        emit n = count(*) filter(weight > 1)\n${write("heavy")}`);
   await workspace(async (at) => {
     await signIn(page, at);
     await send("scans", "depot,weight\nN,1\nS,2\n");

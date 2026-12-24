@@ -420,7 +420,7 @@ fn records_that_share_no_fields_cannot_use_up_memory() {
             stops: vec![],
             columns: vec![],
             files: vec![],
-            errors_file: false,
+            written: None,
             together: false,
             failure: None,
         };
@@ -532,7 +532,7 @@ fn a_record_its_source_cannot_read_is_shown() {
     assert_eq!(read[0], ("read".into(), 2));
     assert_eq!(read[1].1, 1);
     assert_eq!(all["stages"][0]["received"], 3);
-    assert_eq!(all["errors_file"], true);
+    assert_eq!(all["stages"][0]["outcomes"][1]["listed"], 1);
     is(&all, "b", &[("written", 2)]);
     let rows = capture.rows("a", &[], None, 0, 9).unwrap();
     assert_eq!(rows["rows"][1]["cells"], json!(["y", "bad"]));
@@ -1020,6 +1020,110 @@ fn a_lookup_with_its_own_rules_says_which_one_left_a_record_out() {
     let either = test("first", "skip", "filter p.id != \"2\"");
     is(&either, "routed", &[("matched", 2), ("left_out", 2)]);
     assert_eq!(either["stages"][2]["outcomes"][1]["reason"], "unstated");
+    // Statements need no space after their name and no line of their own.
+    for rule in ["filter(p.id != \"2\")", "let a = 1 filter p.id != \"2\""] {
+        let either = test("first", "skip", rule);
+        is(&either, "routed", &[("matched", 2), ("left_out", 2)]);
+        assert_eq!(either["stages"][2]["outcomes"][1]["reason"], "unstated");
+    }
+}
+
+/// Trips written in order of a time that some of them lack.
+#[test]
+fn a_record_without_a_value_to_sort_by_is_not_counted_as_written() {
+    let draft = |order: &str| {
+        pipeline(&format!(
+            "{}{}",
+            [
+                source("trips", &[("id", "string"), ("at", "string")]),
+                step(
+                    "timed",
+                    "trips",
+                    "emit left = if at == \"\" then null else at"
+                ),
+            ]
+            .concat(),
+            sink("out", "timed").replace(
+                "type: csv,",
+                &format!("type: csv, sort_order: [{{ field: left, null_order: {order} }}],")
+            ),
+        ))
+    };
+    let data = [("trips", "id,at\n1,5\n2,\n3,4\n4,\n")];
+    let capture = run(&draft("drop"), &data);
+    let all = capture.summary(&[]).unwrap();
+    is(&all, "timed", &[("passed", 4)]);
+    is(&all, "out", &[("written", 2), ("left_out", 2)]);
+    assert_eq!(all["stages"][2]["outcomes"][1]["reason"], "unsorted");
+    assert_eq!(all["stages"][2]["seen"], true);
+    let rows = capture.rows("out", &[], None, 0, 9).unwrap();
+    assert_eq!(rows["rows"][1]["outcome"], "left_out");
+    let all = run(&draft("last"), &data).summary(&[]).unwrap();
+    is(&all, "out", &[("written", 4)]);
+}
+
+/// A count the engine does not share is not vouched for.
+#[test]
+fn a_total_that_differs_from_the_engines_is_not_presented_as_complete() {
+    let row = format!("{{\"id\":1,\"{ROW}\":1,\"{ORIGIN}\":\"a\"}}\n");
+    let report = |written: Option<u64>| -> Report {
+        let stage = |name: &str, kind: &str, inputs: Value, outputs: Value| {
+            json!({
+                "name": name, "kind": kind, "inputs": inputs, "outputs": outputs,
+                "group_by": [], "leaves": "unstated", "selects": false,
+            })
+        };
+        serde_json::from_value(json!({
+            "stages": [
+                stage("a", "source", json!([]), json!([{"port": null, "table": 0}])),
+                stage("b", "sink", json!([{"stage": "a", "port": null, "lookup": false}]), json!([])),
+            ],
+            "tables": [row.len()], "stops": [], "columns": [], "files": [],
+            "written": written, "together": false, "failure": null,
+        }))
+        .unwrap()
+    };
+    for (written, seen) in [(None, true), (Some(1), true), (Some(2), false)] {
+        let capture = Capture::within(4 << 20, report(written), row.as_bytes()).unwrap();
+        let all = capture.summary(&[]).unwrap();
+        assert_eq!(all["stages"][1]["seen"], seen, "{written:?}");
+    }
+}
+
+/// Only one of two sources names a file for its errors.
+#[test]
+fn an_error_says_whether_a_run_would_list_it() {
+    let text = pipeline(
+        &[
+            source("a", &[("id", "string"), ("n", "string")]),
+            source("b", &[("id", "string"), ("n", "string")]),
+            "  - type: merge\n    name: both\n    inputs: [a, b]\n    config: {}\n".into(),
+            step("checked", "both", "emit m = n.to_int()"),
+            sink("out", "checked"),
+        ]
+        .concat(),
+    )
+    .replace(
+        "{ strategy: continue }",
+        "{ strategy: continue, dlq: { per_source: { a: { path: ./a-errors.csv } } } }",
+    );
+    let data = [("a", "id,n\n1,x\n2,2\n"), ("b", "id,n\n3,y\n4,z\n")];
+    let capture = run(&text, &data);
+    let all = capture.summary(&[]).unwrap();
+    let checked = &all["stages"][3]["outcomes"][1];
+    assert_eq!(
+        (&checked["total"], &checked["listed"]),
+        (&json!(3), &json!(1))
+    );
+    let rows = capture.rows("checked", &[], None, 0, 9).unwrap();
+    let mut listed: Vec<_> = rows["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| Some((r["cells"][0].as_str()?, r["listed"].as_bool()?)))
+        .collect();
+    listed.sort();
+    assert_eq!(listed, [("1", true), ("3", false), ("4", false)]);
 }
 
 #[test]
@@ -1030,10 +1134,21 @@ fn a_grouping_that_filters_does_not_claim_to_know_its_members() {
         "  - type: aggregate\n    name: heavy\n    input: scans\n    config:\n      group_by: [depot]\n      cxl: |\n        filter weight > 1\n        emit n = count(*)\n",
         sink("out", "heavy"),
     ));
-    let capture = run(&text, &[("scans", "depot,weight\nN,1\nN,2\nN,3\n")]);
-    let all = capture.summary(&[]).unwrap();
-    is(&all, "heavy", &[("groups", 1)]);
-    assert_eq!(all["stages"][1]["traced"], false);
+    let rule = "filter weight > 1\n        emit n = count(*)";
+    for spelled in [
+        rule,
+        "filter(weight > 1)\n        emit n = count(*)",
+        "emit n = count(*) filter weight > 1",
+    ] {
+        let capture = run(
+            &text.replace(rule, spelled),
+            &[("scans", "depot,weight\nN,1\nN,2\nN,3\n")],
+        );
+        let all = capture.summary(&[]).unwrap();
+        is(&all, "heavy", &[("groups", 1)]);
+        assert_eq!(all["stages"][1]["traced"], false, "{spelled}");
+        assert_eq!(all["stages"][1]["selects"], true, "{spelled}");
+    }
 }
 
 fn step(name: &str, input: &str, cxl: &str) -> String {

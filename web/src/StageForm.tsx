@@ -6,7 +6,7 @@ import { AddStep } from "./AddStep";
 import { note, option, removable, remove, setting } from "./edits";
 import type { Edit } from "./edits";
 import { Entry, Line, Pick } from "./parts";
-import { following, matches, rename, setStatement, statements } from "./pipeline";
+import { crowded, following, matches, rename, setStatement, statements } from "./pipeline";
 import type { Pipeline, Setting, Stage, Statement } from "./pipeline";
 import type { Data } from "./host";
 import { addValue, at, dropValue, insertItem, removeItem, setKey, setLiteral, setScalar, string, strings } from "./yaml";
@@ -47,7 +47,7 @@ const nameCheck = (taken: string[]) => (value: string) =>
 
 function useCxl({ text, stage, onEdit }: FormProps) {
   const node = at(stage.config, "cxl");
-  const block = node?.kind === "scalar" ? node : undefined;
+  const block = node?.kind === "scalar" && !crowded(node.value) ? node : undefined;
   const all = statements(block?.value ?? "");
   const write = (value: string) => {
     if (!block) return;

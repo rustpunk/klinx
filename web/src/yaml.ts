@@ -11,13 +11,15 @@ export type Scalar = Span & {
   kind: "scalar";
   value: string;
   style: "plain" | "quoted" | "literal";
+  /** The blank lines after it are part of it. */
+  keeps?: boolean;
 };
 export type Pair = Span & { key: string; value: Yaml | null };
 export type Mapping = Span & { kind: "map"; flow: boolean; pairs: Pair[] };
 export type Sequence = Span & { kind: "seq"; flow: boolean; items: Item[] };
 type Item = Span & { value: Yaml | null };
 /** Valid YAML this module does not interpret, such as an alias or a tag. */
-type Other = Span & { kind: "other"; end: number };
+type Other = Span & { kind: "other"; end: number; keeps: boolean };
 export type Yaml = Scalar | Mapping | Sequence | Other;
 
 export type Path = readonly (string | number)[];
@@ -48,7 +50,11 @@ export function parse(text: string): Yaml | undefined {
   const read = (node: Syntax) => text.slice(node.from, node.to);
   const span = ({ from, to }: Syntax): Span => ({ from, to });
 
-  const other = (node: Syntax): Other => ({ ...span(node), kind: "other", end: ending(node) });
+  const open = (block: Syntax) => read(block.getChild("BlockLiteralHeader") ?? block).split("#")[0].includes("+");
+  const other = (node: Syntax): Other => {
+    const last = ending(node);
+    return { ...span(node), kind: "other", end: last.to, keeps: last.name === "BlockLiteral" && open(last) };
+  };
   function convert(node: Syntax): Yaml {
     const at = span(node);
     // The parser names plain values by their type, such as IntLiteral.
@@ -88,7 +94,7 @@ export function parse(text: string): Yaml | undefined {
           .map((l) => l.slice(depth).replace(/\r$/, ""))
           .join("\n")
           .replace(/\n+$/, "");
-        return { from, to: content.to, kind: "scalar", value, style: "literal" };
+        return { from, to: content.to, kind: "scalar", value, style: "literal", keeps: open(node) };
       }
       case "BlockMapping":
       case "FlowMapping": {
@@ -274,14 +280,6 @@ function repeated(text: string, { from, to }: Span) {
   return [...text.slice(from, to).matchAll(/&([^\s,[\]{}]+)/g)].some(([, name]) => rest.includes(`*${name}`));
 }
 
-export function removePair(text: string, map: Mapping, key: string) {
-  const index = map.pairs.findIndex((p) => p.key === key);
-  if (index < 0 || repeated(text, map.pairs[index])) return;
-  return map.flow
-    ? removeFlow(text, map.pairs, index)
-    : removeLines(text, map.pairs[index]);
-}
-
 /** Add a value to the end of a list, or take it out. Other items stay as
  * they are written, with their comments. */
 export function addValue(text: string, list: Sequence, value: string) {
@@ -320,7 +318,7 @@ export function removeItem(text: string, list: Sequence, index: number) {
   if (list.items.length < 2 || repeated(text, list.items[index])) return;
   return list.flow
     ? removeFlow(text, list.items, index)
-    : removeLines(text, list.items[index]);
+    : removeLines(text, list.items[index], lastValue(list.items[index - 1]));
 }
 
 function removeFlow(text: string, all: Span[], index: number) {
@@ -345,38 +343,42 @@ function removeFlow(text: string, all: Span[], index: number) {
   return replace(text, { from, to: to + rest[0].length }, rest[1].includes("#") ? rest[1] : "");
 }
 
-function removeLines(text: string, node: Pair | Item) {
+function removeLines(text: string, node: Item, before?: Yaml) {
   let end = lineEnd(text, contentEnd(text, node));
   const start = lineStart(text, node.from);
   // Take one separating blank line along, but never a comment.
   const blank = text.slice(end).match(/^[ \t]*\r?\n/);
-  if (blank && /(^|\n)[ \t]*\r?\n$/.test(text.slice(0, start))) end += blank[0].length;
+  // A text before it that keeps the blank lines after it would gain these.
+  if (keeps(before)) end += text.slice(end).match(/^([ \t]*\r?\n)*/)![0].length;
+  else if (blank && /(^|\n)[ \t]*\r?\n$/.test(text.slice(0, start))) end += blank[0].length;
   return text.slice(0, start) + text.slice(end);
 }
 
-/** Where the last value in a node stops. The parser counts comments that
- * follow as part of a node, but not as part of a single value. */
-function ending(node: Syntax): number {
-  if (/^(Flow|.*Literal$)/.test(node.name)) return node.to;
+/** The last value in a node. The parser counts comments that follow as part
+ * of a node, but not as part of a single value. */
+function ending(node: Syntax): Syntax {
+  if (/^(Flow|.*Literal$)/.test(node.name)) return node;
   let last = node.lastChild;
   while (last?.name === "Comment") last = last.prevSibling;
-  return last ? ending(last) : node.to;
+  return last ? ending(last) : node;
 }
 
 /** As `ending`, for a converted node. A line of a text can look like a
  * comment, and must not be taken for one. */
-function valueEnd(node?: Yaml | Pair | Item | null): number {
-  if (!node) return 0;
-  if (!("kind" in node)) return valueEnd(node.value);
-  if (node.kind === "other") return node.end;
-  if (node.kind === "scalar" || node.flow) return node.to;
-  return valueEnd(node.kind === "map" ? node.pairs.at(-1) : node.items.at(-1));
+function lastValue(node?: Yaml | Pair | Item | null): Yaml | undefined {
+  if (!node) return;
+  if (!("kind" in node)) return lastValue(node.value);
+  if (node.kind === "other" || node.kind === "scalar" || node.flow) return node;
+  return lastValue(node.kind === "map" ? node.pairs.at(-1) : node.items.at(-1));
 }
+
+const keeps = (value?: Yaml) => !!value && "keeps" in value && !!value.keeps;
 
 /** Where a node's own text ends, without the blank lines and comments that
  * the parser counts as part of it. A comment on its last line is its own. */
 export function contentEnd(text: string, node: Yaml | Pair | Item) {
-  const last = valueEnd(node);
+  const value = lastValue(node);
+  const last = !value ? 0 : value.kind === "other" ? value.end : value.to;
   const lines = text.slice(node.from, node.to).split("\n");
   while (
     lines.length > 1 &&
@@ -386,7 +388,10 @@ export function contentEnd(text: string, node: Yaml | Pair | Item) {
     lines.pop();
   const end = node.from + lines.join("\n").trimEnd().length;
   const note = /^[ \t]+#[^\r\n]*/.exec(text.slice(end));
-  return end + (note?.[0].trimEnd().length ?? 0);
+  const stop = end + (note?.[0].trimEnd().length ?? 0);
+  // All but the last of the line breaks that follow, which ends the text.
+  const blank = keeps(value) && /^[ \t]*(\r?\n[ \t]*(?=\r?\n))*/.exec(text.slice(stop));
+  return stop + (blank ? blank[0].length : 0);
 }
 
 export function lineOf(text: string, at: number) {

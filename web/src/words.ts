@@ -1,7 +1,7 @@
 // Every sentence about stages and records. Only the built-in words appear
 // here. Any other noun comes from the pipeline itself.
 import type { Cell, Counted, Outcome } from "./api";
-import { condition, matches, statements } from "./pipeline";
+import { condition, matches, statements, unread } from "./pipeline";
 import type { Condition, Stage } from "./pipeline";
 import { at, string, strings } from "./yaml";
 
@@ -90,7 +90,7 @@ export function does(stage: Stage): string {
     return rule ? `Keeps records where ${sayCondition(rule)}` : "Keeps some of the records";
   }
   if (cxl.some((s) => s.word === "distinct")) return "Leaves out repeats";
-  if (!cxl.length && at(stage.config, "cxl") && string(stage.config, "cxl") === undefined) return "Runs an expression";
+  if (unread(stage)) return "Runs an expression";
   const made = cxl.filter((s) => s.word === "emit" && s.name && s.name !== s.body);
   if (!made.length) return cxl.length ? `Passes on ${cxl.length} fields` : "Passes records on";
   return `Sets ${made.length > 2 ? `${made.length} fields` : list(made.map((s) => s.name!))}`;
@@ -148,7 +148,9 @@ export function outcome(o: Outcome, kind: string): string {
           ? "left out as repeats"
           : o.reason === "no_match"
             ? "left out, no match"
-            : "left out";
+            : o.reason === "unsorted"
+              ? "left out, no value to sort by"
+              : "left out";
     case "stopped":
       return `stopped: ${rejection(o.category, o.field)}`;
   }

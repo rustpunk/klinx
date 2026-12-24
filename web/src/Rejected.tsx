@@ -8,7 +8,6 @@ import { onError } from "./edits";
 import type { Host, Opened } from "./host";
 import { Entry, Line, Pager, Pick } from "./parts";
 import type { Pipeline, Stage } from "./pipeline";
-import { statements } from "./pipeline";
 import { useAnswer } from "./useRuns";
 import { count, does, isDigits, isQuiet, list, rejection, sayRoute, show } from "./words";
 import { at, string } from "./yaml";
@@ -232,9 +231,7 @@ function Rules({ pipeline, totals, onFilter, onStage, dim }: Props & { totals: T
     if (stage.kind === "route") splits.push({ stage, counted: c });
     for (const outcome of c.outcomes)
       if (outcome.total && (outcome.kind === "left_out" || (stage.kind === "cull" && outcome.kind === "to"))) held.push({ stage, outcome });
-    const cxl = statements(string(stage.config, "cxl") ?? "");
-    const rule =
-      cxl.some((s) => s.word === "filter" || s.word === "distinct") || (stage.kind === "combine" && string(stage.config, "on_miss") === "skip");
+    const rule = c.selects || (stage.kind === "combine" && string(stage.config, "on_miss") === "skip");
     // The engine groups what a filter keeps, without saying what it left out.
     const inside = stage.kind === "aggregate" && rule;
     if (inside || (rule && (!c.traced || !c.seen || totals.failure))) unknown.push(stage.name);
@@ -309,7 +306,10 @@ function Rules({ pipeline, totals, onFilter, onStage, dim }: Props & { totals: T
 function why(stage: Stage, o: Outcome) {
   if (o.reason === "repeat") return "leaves out repeats.";
   if (o.reason === "no_match") return "leaves out records without a match.";
-  if (stage.kind === "combine") return o.reason === "filter" ? "leaves out records that do not fit its filter." : "leaves out records without a match, or that do not fit its filter.";
+  if (o.reason === "unsorted") return "leaves out records without a value to sort by.";
+  if (stage.kind === "combine") return o.reason === "filter" ? "leaves out records that do not fit its filter." : "leaves out records without a match, or that do not fit its own rules.";
+  if (o.reason === "unstated") return "leaves out records by its own rules.";
   const says = does(stage);
+  if (o.reason === "filter" && !says.startsWith("Keeps")) return "leaves out records that do not fit its filter.";
   return `${says[0].toLowerCase()}${says.slice(1)}.`;
 }

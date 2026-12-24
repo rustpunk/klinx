@@ -165,7 +165,16 @@ export type Statement = {
 
 const WORDS = /^(emit|filter|distinct|let|trace|use|log|explode)\b/;
 
+/** Whether a line holds more than one statement, or one inside another. The
+ * engine allows it. Changing one of them by its lines would change the other. */
+export function crowded(cxl: string) {
+  const plain = cxl.replace(new RegExp(String.raw`${TEXT}|#\d[^#\n]*#|#[^\n]*`, "g"), (all) => (/^#(?!\d.*#$)/.test(all) ? "" : '""'));
+  return plain.split("\n").some((line) => /\S.*(?<![\w.$])(emit|filter|distinct|let|trace|use)\b|^\s+(emit|filter|distinct|let|trace|use)\b/.test(line));
+}
+
+/** None when they cannot be told apart by their lines. */
 export function statements(cxl: string): Statement[] {
+  if (crowded(cxl)) return [];
   const found: Statement[] = [];
   const lines = cxl.split("\n");
   for (const [line, raw] of lines.entries()) {
@@ -186,6 +195,12 @@ export function statements(cxl: string): Statement[] {
     }
   }
   return found;
+}
+
+/** Whether a stage has an expression that `statements` cannot take apart. */
+export function unread(stage: Stage) {
+  const cxl = string(stage.config, "cxl");
+  return !!at(stage.config, "cxl") && (cxl === undefined || crowded(cxl));
 }
 
 export function setStatement(cxl: string, s: Statement, next: string | null) {
