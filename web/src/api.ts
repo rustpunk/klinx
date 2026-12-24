@@ -70,7 +70,6 @@ export type Counted = {
   traced: boolean;
   /** Everything this stage does could be counted. */
   seen: boolean;
-  /** Another run over the same data could give other counts here. */
   /** Why another run over the same data can give other records here. */
   varies: "total" | "order" | null;
   /** False when the conditions asked for cannot be answered at this stage. */
