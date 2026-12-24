@@ -348,3 +348,14 @@ dialog::backdrop { background: oklch(0 0 0 / 0.45); }
 .card .link { padding: 0 12px; }
 .card :focus-visible { outline-offset: -2px; }
 @media (max-width: 620px) { .following, .graph-tools { padding-inline: 14px; } }
+
+.for-channel { display: flex; flex-direction: column; gap: 6px; padding: 8px 20px; border-bottom: 1px solid var(--line-1); background: var(--fill-1); }
+.for-channel .row > .grow { flex: 1 1 260px; }
+dialog .row > input.grow { flex: 1 1 180px; min-width: 0; }
+.for-channel details .files { padding: 4px 0 4px 16px; }
+dialog.tall { height: min(720px, calc(100dvh - 28px)); }
+.channels { flex: 1; min-height: 0; overflow: auto; margin: 0; padding: 0; list-style: none; border-block: 1px solid var(--line-1); }
+.channels > li { display: flex; flex-wrap: wrap; gap: 2px 12px; align-items: baseline; padding: 8px 0; border-bottom: 1px solid var(--line-2); overflow-wrap: anywhere; }
+.channels > li > :is(.files, .stage-problem) { flex-basis: 100%; margin: 0; }
+.channels [aria-current] { font-weight: 600; }
+@media (max-width: 620px) { .for-channel { padding-inline: 14px; } }

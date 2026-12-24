@@ -141,7 +141,14 @@ pub(super) fn tracked_yaml_paths(ops: &GitCliOps, folder: Option<&str>) -> Resul
     // Stage metadata distinguishes symlinks and gitlinks without traversing
     // the working tree. Unrelated filenames may be arbitrary bytes on Linux.
     let index = output_bytes(command(ops, &["ls-files", "--stage", "-z", "--"])?)?;
-    parse_index_in(&index, folder)
+    parse_index_in(&index, folder, |path| !for_channels(path))
+}
+
+/// A workspace can have thousands of channels with files of their own. None of
+/// those is a pipeline.
+fn for_channels(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    name == "channel.cfg.yaml" || name.ends_with(".channel.yaml") || name.ends_with(".group.yaml")
 }
 
 pub(super) fn unmerged_yaml(
@@ -306,10 +313,14 @@ pub(super) fn yaml_at_index(ops: &GitCliOps, path: &Path, entry: &str) -> Result
 }
 
 fn parse_index(index: &[u8]) -> Result<Vec<String>> {
-    parse_index_in(index, None)
+    parse_index_in(index, None, |_| true)
 }
 
-fn parse_index_in(mut index: &[u8], folder: Option<&str>) -> Result<Vec<String>> {
+fn parse_index_in(
+    mut index: &[u8],
+    folder: Option<&str>,
+    wanted: impl Fn(&str) -> bool,
+) -> Result<Vec<String>> {
     let mut paths = Vec::new();
     while !index.is_empty() {
         let end = index.iter().position(|&b| b == 0).ok_or_else(denied)?;
@@ -333,7 +344,10 @@ fn parse_index_in(mut index: &[u8], folder: Option<&str>) -> Result<Vec<String>>
         {
             continue;
         }
-        if path.chars().any(char::is_control) || yaml_path(Path::new(path)).is_err() {
+        if path.chars().any(char::is_control)
+            || yaml_path(Path::new(path)).is_err()
+            || !wanted(path)
+        {
             continue;
         }
         if path.len() > 1024 || paths.len() >= 1024 {
@@ -721,11 +735,16 @@ mod tests {
         assert!(parse_index(one.repeat(1025).as_bytes()).is_err());
         let index = one.repeat(1025) + &entry("nested-other/a.yml") + &entry("nested/a.yml");
         assert_eq!(
-            parse_index_in(index.as_bytes(), Some("nested")).unwrap(),
+            parse_index_in(index.as_bytes(), Some("nested"), |_| true).unwrap(),
             ["nested/a.yml"]
         );
         assert!(
-            parse_index_in(index.replacen(" 0\t", " 2\t", 1).as_bytes(), Some("nested")).is_err()
+            parse_index_in(
+                index.replacen(" 0\t", " 2\t", 1).as_bytes(),
+                Some("nested"),
+                |_| true
+            )
+            .is_err()
         );
         assert!(parse_index(entry(&format!("{}.yml", "é".repeat(511))).as_bytes()).is_err());
         assert_eq!(
@@ -736,6 +755,31 @@ mod tests {
             parse_index(b"160000 abc 0\tsub.yaml\x00100644 abc 0\t\xff.yaml\0").unwrap(),
             Vec::<String>::new()
         );
+    }
+
+    #[test]
+    fn thousands_of_channels_do_not_crowd_out_the_pipelines() {
+        let (repo, ops) = setup();
+        for i in 0..1_100 {
+            let folder = repo.0.join(format!("channel/c{i}"));
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join("channel.cfg.yaml"), "").unwrap();
+        }
+        for file in [
+            "channel/c1/a.channel.yaml",
+            "g.group.yaml",
+            "my-channel.yaml",
+        ] {
+            fs::write(repo.0.join(file), "").unwrap();
+        }
+        let before = ops.tracked_yaml_paths().unwrap();
+        run(&ops, &["add", "channel", "g.group.yaml", "my-channel.yaml"]).unwrap();
+        let mut after = ops.tracked_yaml_paths().unwrap();
+        after.retain(|path| !before.contains(path));
+        assert_eq!(after, ["my-channel.yaml"]);
+        // One of them can still be asked about by name.
+        let one = Path::new("channel/c1/channel.cfg.yaml");
+        assert!(ops.is_tracked_yaml(one).unwrap());
     }
 
     #[test]

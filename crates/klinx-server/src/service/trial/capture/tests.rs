@@ -29,6 +29,7 @@ fn given(
         text: text.into(),
         inputs,
         schemas: Default::default(),
+        channel: None,
     };
     let (report, records) = conduct(|pass| apart(most, pass, &request)).unwrap()?;
     Ok(Capture::new(report, &records).unwrap())
@@ -1053,6 +1054,7 @@ fn a_run_that_did_not_finish_is_never_read_as_an_empty_one() {
         )]
         .into(),
         schemas: Default::default(),
+        channel: None,
     };
     let real = |text: &str, pass| apart(MAX_RECORDS, pass, &request(text));
     let passes = [Pass::Stages, Pass::Written, Pass::Rejected];
@@ -1829,6 +1831,7 @@ fn doubts(text: &str, files: &[Upload]) -> [bool; 3] {
         text: text.into(),
         inputs: [("visits".to_owned(), files.to_vec())].into(),
         schemas: Default::default(),
+        channel: None,
     };
     let (report, _) = conduct(|pass| apart(MAX_RECORDS, pass, &request))
         .unwrap()
@@ -3077,6 +3080,7 @@ fn a_schema_file_gives_the_same_test_as_its_fields_in_the_pipeline() {
                 .iter()
                 .map(|(path, text)| ((*path).to_owned(), (*text).to_owned()))
                 .collect(),
+            channel: None,
         };
         conduct(|pass| apart(MAX_RECORDS, pass, &request)).unwrap()
     };
@@ -3202,6 +3206,110 @@ fn each_format_can_be_tested() {
             is(&all, "given", &[("read", read)]);
             is(&all, "some", &[("passed", 1), ("left_out", read - 1)]);
             is(&all, "out", &[("written", 1)]);
+        }
+    }
+}
+
+/// A workspace with one channel, `north`, which belongs to a group.
+fn north(overlay: &str) -> crate::compile::channels::Selection {
+    let files = [
+        (
+            "clinker.toml",
+            "[catalog.pipelines]\nt = \"t.yaml\"\n[catalog.channels]\nnorth = \"channel/north\"\n",
+        ),
+        (
+            "channel/north/channel.cfg.yaml",
+            "channel: { name: north, targets: [t] }\nlabels: { tier: gold }\n",
+        ),
+        (
+            "group/gold.group.yaml",
+            "group: { name: gold, targets: { pipelines: [t] }, match: 'tier == \"gold\"', priority: 1 }\nvars: { static: { least: { type: int, default: 3 } } }\n",
+        ),
+        ("channel/north/t.channel.yaml", overlay),
+    ];
+    crate::compile::channels::Selection {
+        id: "north".into(),
+        pipeline: "t".into(),
+        path: "t.yaml".into(),
+        files: files.map(|(path, text)| (path.into(), text.into())).into(),
+    }
+}
+
+/// Counts parcels of a weight or more, after a step that doubles them.
+fn weighed(channel: Option<&str>, data: &str) -> Result<Capture, Refusal> {
+    let text = format!(
+        "pipeline:\n  name: t\n  vars:\n    least: {{ type: int, default: 1 }}\nnodes:\n{}{}{}{}",
+        source("scans", &[("parcel", "string"), ("weight", "int")]),
+        "  - type: transform\n    name: doubled\n    input: scans\n    config:\n      cxl: |\n        emit weight = weight * 2\n",
+        "  - type: transform\n    name: heavy\n    input: doubled\n    config:\n      cxl: |\n        filter weight >= $vars.least\n",
+        sink("out", "heavy"),
+    );
+    let request = Request {
+        text,
+        inputs: [("scans".to_owned(), vec![upload("scans.csv", data)])].into(),
+        schemas: Default::default(),
+        channel: channel.map(north),
+    };
+    let (report, records) = conduct(|pass| apart(MAX_RECORDS, pass, &request)).unwrap()?;
+    Ok(Capture::new(report, &records).unwrap())
+}
+
+#[test]
+fn a_run_for_a_channel_uses_what_it_changes() {
+    let data = "parcel,weight\na,1\nb,2\nc,3\n";
+    let kept = |channel: Option<&str>, data: &str| {
+        let capture = weighed(channel, data).unwrap();
+        assert_eq!(capture.failure, None);
+        let all = capture.summary(&[]).unwrap();
+        let steps: Vec<_> = (all["stages"].as_array().unwrap().iter())
+            .map(|stage| stage["name"].as_str().unwrap().to_owned())
+            .collect();
+        (counts(&all, "out")[0].1, steps.join(" "))
+    };
+    let steps = "scans doubled heavy out".to_owned();
+    assert_eq!(kept(None, data), (3, steps.clone()));
+    // Its group asks for more than the pipeline, and its own file for more yet.
+    let plain = "channel: { target: t }\n";
+    assert_eq!(kept(Some(plain), data), (2, steps.clone()));
+    let vars = "vars: { static: { least: { type: int, default: 5 } } }\n";
+    assert_eq!(
+        kept(Some(&format!("{plain}{vars}")), data),
+        (1, steps.clone())
+    );
+    // It reads files with another separator, and leaves out a step.
+    let options = "sources: { scans: { options: { delimiter: ';' } } }\n";
+    assert_eq!(
+        kept(Some(&format!("{plain}{options}")), &data.replace(',', ";")),
+        (2, steps)
+    );
+    let bypass = "overrides: [{ op: bypass, target: doubled }]\n";
+    assert_eq!(
+        kept(Some(&format!("{plain}{bypass}")), data),
+        (1, "scans heavy out".to_owned())
+    );
+}
+
+#[test]
+fn a_channel_that_does_not_fit_the_draft_says_why() {
+    for (overlay, reason) in [
+        (
+            "channel: { target: t }\nvars: { static: { least: { type: string, default: x } } }\n",
+            "least",
+        ),
+        (
+            "channel: { target: t }\noverrides: [{ op: bypass, target: gone }]\n",
+            "gone",
+        ),
+        ("channel: { target: other }\n", "other"),
+        ("channel: [", "t.channel.yaml"),
+    ] {
+        match weighed(Some(overlay), "parcel,weight\na,1\n") {
+            Err(Refusal::Channel(message)) => {
+                assert!(message.contains(reason), "{message}");
+                assert!(!message.contains("/klinx-"), "{message}");
+            }
+            Err(other) => panic!("{overlay}: {other:?}"),
+            Ok(_) => panic!("{overlay}: ran"),
         }
     }
 }

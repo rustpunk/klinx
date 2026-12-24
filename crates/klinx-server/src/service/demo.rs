@@ -150,7 +150,7 @@ async fn project(
         Some("projection=raw") => compile::Projection::Raw,
         _ => return Err(Error::InvalidRequest.into()),
     };
-    run_projection(host, request, schemas, projection).await
+    run_projection(host, request, schemas, projection, None).await
 }
 
 // Only bind draft bytes provided by this tab. No persistent version exists

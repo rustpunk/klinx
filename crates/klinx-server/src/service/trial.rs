@@ -2,6 +2,7 @@
 //! for a short time and are answered a page at a time. Nothing is written to
 //! the checkout, and no authored output is produced.
 use super::*;
+use crate::compile::channels::{Selection, read};
 use crate::compile::trial::{MAX_INPUT, Refusal, Request as Run, Upload};
 use axum::extract::{FromRequest, Request};
 use futures_core::Stream;
@@ -125,6 +126,9 @@ struct Start {
     /// The schema files that the draft names, as in a compile request.
     #[serde(default)]
     schemas: compile::Schemas,
+    /// The channel to run it for.
+    #[serde(default)]
+    channel: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -251,10 +255,10 @@ async fn start(
         document: input.document.clone(),
     };
     let app = host.clone();
-    execute(host, owner, input, place, move |stage, chosen| {
-        assigned(&app, &checkout, stage, chosen)
-    })
-    .await
+    let active = checkout.clone();
+    let data = move |stage: &str, chosen: Option<&str>| assigned(&app, &checkout, stage, chosen);
+    let channel = move |id: &str| channels::select(&active, id, &read);
+    execute(host, owner, input, place, data, channel).await
 }
 
 /// Data the operator assigned to a source, or its default when none is chosen.
@@ -311,10 +315,10 @@ async fn demo_start(State(host): State<App>, request: Request) -> Result<Json<se
     let (input, place) = receive(&host, request).await?;
     let owner = demo_owner(&input.document)?;
     let path = input.document.path.as_str().to_owned();
-    execute(host, owner, input, place, move |stage, _| {
+    let data = move |stage: &str, _: Option<&str>| {
         Ok(demo::data(&path, stage).map(|(name, text)| (name.to_owned(), text.to_owned())))
-    })
-    .await
+    };
+    execute(host, owner, input, place, data, |_| Err(Error::Forbidden)).await
 }
 
 async fn demo_ask(
@@ -343,6 +347,7 @@ async fn execute(
     data: impl Fn(&str, Option<&str>) -> std::result::Result<Option<(String, String)>, Error>
     + Send
     + 'static,
+    channel: impl Fn(&str) -> std::result::Result<Selection, Error> + Send + 'static,
 ) -> Result<Json<serde_json::Value>> {
     let sent = input.inputs.values().map(|data| match data {
         Data::Files(files) => files.len(),
@@ -371,6 +376,7 @@ async fn execute(
             text: input.text,
             inputs: BTreeMap::new(),
             schemas: input.schemas,
+            channel: input.channel.as_deref().map(&channel).transpose()?,
         };
         for (stage, chosen) in input.inputs {
             match chosen {

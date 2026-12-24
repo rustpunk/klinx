@@ -533,6 +533,7 @@ async fn select_remote(
             templates: Arc::default(),
             creatable: Arc::default(),
             pipelines: Arc::default(),
+            channels: Some(Arc::default()),
             owner: Some(owner),
             document,
             remote: Some(remote.clone()),

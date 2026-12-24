@@ -12,7 +12,8 @@ use klinx_api::{
     WriteRequest,
 };
 use rustix::fs::{
-    AtFlags, CWD, Mode, OFlags, RenameFlags, ResolveFlags, fchmod, openat2, renameat_with, unlinkat,
+    AtFlags, CWD, FileType, Mode, OFlags, RenameFlags, ResolveFlags, fchmod, openat2,
+    renameat_with, statat, unlinkat,
 };
 use rustix::io::Errno;
 use uuid::Uuid;
@@ -32,6 +33,14 @@ fn directory_lock(parent: &File) -> Result<&'static RwLock<()>, WorkspaceError> 
     static LOCKS: [RwLock<()>; 64] = [const { RwLock::new(()) }; 64];
     let dir = parent.metadata().map_err(|_| WorkspaceError::Unavailable)?;
     Ok(&LOCKS[(dir.dev() ^ dir.ino()) as usize % LOCKS.len()])
+}
+
+/// What tells whether a file changed since it was read.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Stamp {
+    file: u64,
+    size: i64,
+    changed: (i64, i64),
 }
 
 pub(crate) struct Storage {
@@ -118,6 +127,86 @@ impl Storage {
             hash: hash(&text),
             text,
         })
+    }
+
+    /// The files directly in a folder whose name ends in one of these, with
+    /// what tells whether they changed. A link or a device is left out.
+    pub(crate) fn files(
+        &self,
+        folder: &str,
+        endings: &[&str],
+    ) -> Result<Vec<(String, Stamp)>, WorkspaceError> {
+        let dir = openat2(&self.root, folder, DIRECTORY, Mode::empty(), CONFINED).map_err(error)?;
+        let mut found = Vec::new();
+        for entry in rustix::fs::Dir::read_from(&dir).map_err(error)? {
+            let entry = entry.map_err(error)?;
+            let Ok(name) = entry.file_name().to_str() else {
+                continue;
+            };
+            if !endings.iter().any(|ending| name.ends_with(ending)) {
+                continue;
+            }
+            let meta = statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW).map_err(error)?;
+            if FileType::from_raw_mode(meta.st_mode) == FileType::RegularFile {
+                let stamp = Stamp {
+                    file: meta.st_ino,
+                    size: meta.st_size,
+                    changed: (meta.st_ctime, meta.st_ctime_nsec as i64),
+                };
+                found.push((name.to_owned(), stamp));
+            }
+        }
+        found.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(found)
+    }
+
+    /// The files with an ending in a folder and those within it, by their path
+    /// from the root, in the depth the engine looks at.
+    pub(crate) fn tree(
+        &self,
+        folder: &str,
+        ending: &str,
+        most: usize,
+    ) -> Result<Vec<String>, WorkspaceError> {
+        let mut found = Vec::new();
+        let mut folders = vec![(folder.to_owned(), 1)];
+        let mut seen = 0;
+        while let Some((folder, depth)) = folders.pop() {
+            seen += 1;
+            if seen > most {
+                return Err(WorkspaceError::Unavailable);
+            }
+            let dir =
+                openat2(&self.root, &folder, DIRECTORY, Mode::empty(), CONFINED).map_err(error)?;
+            for entry in rustix::fs::Dir::read_from(&dir).map_err(error)? {
+                let entry = entry.map_err(error)?;
+                let Ok(name) = entry.file_name().to_str() else {
+                    continue;
+                };
+                if matches!(name, "." | "..") {
+                    continue;
+                }
+                let meta = statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW).map_err(error)?;
+                let path = format!("{folder}/{name}");
+                match FileType::from_raw_mode(meta.st_mode) {
+                    FileType::Directory if depth < 16 => folders.push((path, depth + 1)),
+                    FileType::RegularFile if name.ends_with(ending) => found.push(path),
+                    _ => {}
+                }
+                if found.len() > most {
+                    return Err(WorkspaceError::Unavailable);
+                }
+            }
+        }
+        found.sort();
+        Ok(found)
+    }
+
+    /// The text of a workspace file that is not opened as a document.
+    pub(crate) fn text(&self, path: &str, most: usize) -> Result<String, WorkspaceError> {
+        let (dir, name) = path.rsplit_once('/').unwrap_or((".", path));
+        let dir = openat2(&self.root, dir, DIRECTORY, Mode::empty(), CONFINED).map_err(error)?;
+        Ok(load_within(&dir.into(), name, most)?.0)
     }
 
     pub(crate) fn save(&self, request: &WriteRequest) -> Result<SavedDocument, WorkspaceError> {
@@ -273,12 +362,16 @@ impl DataRoot {
 }
 
 fn load(parent: &File, name: &str) -> Result<(String, Mode), WorkspaceError> {
+    load_within(parent, name, LIMIT)
+}
+
+fn load_within(parent: &File, name: &str, most: usize) -> Result<(String, Mode), WorkspaceError> {
     let (file, mode) = regular_file(parent, name)?;
     let mut bytes = Vec::new();
-    file.take(LIMIT as u64 + 1)
+    file.take(most as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| WorkspaceError::Unavailable)?;
-    if bytes.len() > LIMIT {
+    if bytes.len() > most {
         return Err(WorkspaceError::InvalidRequest);
     }
     let text = String::from_utf8(bytes).map_err(|_| WorkspaceError::InvalidRequest)?;

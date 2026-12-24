@@ -14,7 +14,7 @@ Build with `cargo build --locked -p klinx-server`. `STATIC` is a built browser c
 | Mode | Command | Use |
 |---|---|---|
 | Demo | `klinx-server --demo STATIC` | Compile bundled examples. No sign-in, no files. |
-| Local | `klinx-server --local STATIC FILE CHECKOUT...` | The named document in each checkout, with a private token file for each. The first checkout also exposes `catalog.yaml` and a built-in channel, for testing. |
+| Local | `klinx-server --local STATIC FILE CHECKOUT...` | The named document in each checkout, with a private token file for each. The first checkout also exposes `catalog.yaml`, for testing. |
 | Sign-in | `klinx-server --oidc STATIC CONFIG.json` | OpenID Connect accounts, each bound to its own checkout. |
 
 All three listen on loopback. Keep demo and local modes on a trusted machine. Checkouts must be private to one server process, and the static directory must sit outside them.
@@ -31,6 +31,17 @@ A file named `*.schema.yaml` or `*.schema.yml` in the catalog is a list of field
 - `schema-save` saves a list with the pipelines that change with it, for editors only. It checks that no file changed since it was read before it writes any, writes the list last, and puts back what it wrote if a later file cannot be written. A server that stops halfway can leave some of the pipelines changed.
 - A schema file is created only at a path that the operator set aside in `create_pipelines`. The fields of an open pipeline can be saved to one, but not the text of a whole pipeline.
 - In a linked repository the paths in a pipeline start at the workspace folder.
+
+## Channels
+
+A channel is one customer, site or account that runs the pipelines of a workspace with settings of its own. Its files and those of its groups are the ones the Clinker command line uses, listed in the nearest `clinker.toml` above the open pipeline. A workspace can have thousands, so the client never asks for all of them.
+
+- `channels` returns up to 50 channels that run the open pipeline. A query can hold words to find in names and labels, a setting that the channel changes, and the last name of the page before. The reply counts all matches and says what they change.
+- The first request reads the files of every channel, which takes about 3 seconds for 5,000 in a debug build. The server keeps a summary of up to 64 MiB for each checkout, and later requests read only files that changed. It looks for changes at most every two seconds.
+- `channel` returns what one channel changes and the revision of everything its run reads. A compile for that channel names both (`channel` and `inputs_revision`) and is refused as stale when one of those files changed since. A test names only the channel, and uses its files as they are.
+- Changes apply in the order of the command line: groups by priority, then the channel, then its file for the pipeline. A channel that does not fit the draft is refused with the message of the engine. A variable that the channel's file for the pipeline sets, and that the pipeline does not have, is listed as `unknown`, because the engine passes over it.
+- A pipeline that runs shared steps for a channel is refused for now.
+- Local mode and linked repositories always allow this. In sign-in mode an account's own checkout does with `"channels": true`, because the reply shows settings of every channel. The files of channels and groups are not among the pipelines of a linked repository.
 
 ## Sign-in configuration
 
@@ -56,7 +67,7 @@ Register a public client using the authorization code flow, S256 PKCE and RS256 
 
 Sign-in mode reads trusted certificate authorities from `/etc/ssl/certs/ca-certificates.crt`, even for an `http` issuer, and does not start without that file. Debian, Ubuntu and Alpine provide it in the `ca-certificates` package; other distributions may need a link to their own bundle.
 
-Unknown keys are rejected. Access depends on the issuer and exact subject. Names and email addresses grant nothing. `history` permits reading committed versions, `pipelines` adds existing files, and `create_pipelines` names files an editor may create. Optional `group_roles`, `github`, `tangled` and `public_origin` settings cover roles, repository accounts and an HTTPS origin. Their exact fields are the `Config` types under `crates/klinx-server/src/service/`.
+Unknown keys are rejected. Access depends on the issuer and exact subject. Names and email addresses grant nothing. `history` permits reading committed versions, `pipelines` adds existing files, `create_pipelines` names files an editor may create, and `channels` permits reading every channel of the workspace. Optional `group_roles`, `github`, `tangled` and `public_origin` settings cover roles, repository accounts and an HTTPS origin. Their exact fields are the `Config` types under `crates/klinx-server/src/service/`.
 
 ## Safety boundaries
 

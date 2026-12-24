@@ -30,6 +30,8 @@ enum Operation {
     ),
     Search(TextSearch, String, bool),
     Stages(String, String),
+    Channels(channels::Query),
+    Channel(String),
     Select(WorkspacePath, Option<Uuid>),
     Recover,
 }
@@ -313,6 +315,60 @@ fn created(checkout: &Checkout, path: &WorkspacePath) -> bool {
             .is_ok_and(|vacant| !vacant)
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ChannelSearch {
+    document: DocumentId,
+    git_ref: Option<Reference>,
+    query: channels::Query,
+}
+
+pub(super) async fn channels(
+    State(host): State<App>,
+    headers: HeaderMap,
+    Json(request): Json<ChannelSearch>,
+) -> Result<Json<Value>> {
+    if host.checkout(&headers)?.document != request.document {
+        return Err(Error::Forbidden.into());
+    }
+    if !request.query.valid() {
+        return Err(Error::InvalidRequest.into());
+    }
+    let catalog = Catalog {
+        workspace: request.document.workspace,
+        git_ref: request.git_ref,
+    };
+    browse(host, headers, catalog, Operation::Channels(request.query)).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ChannelChoice {
+    document: DocumentId,
+    git_ref: Option<Reference>,
+    id: String,
+}
+
+/// Choose a channel. The reply names the state of its files, which a compile
+/// request repeats, so a result always is for the files the user knows of.
+pub(super) async fn channel(
+    State(host): State<App>,
+    headers: HeaderMap,
+    Json(request): Json<ChannelChoice>,
+) -> Result<Json<Value>> {
+    if host.checkout(&headers)?.document != request.document {
+        return Err(Error::Forbidden.into());
+    }
+    if request.id.len() > 512 {
+        return Err(Error::InvalidRequest.into());
+    }
+    let catalog = Catalog {
+        workspace: request.document.workspace,
+        git_ref: request.git_ref,
+    };
+    browse(host, headers, catalog, Operation::Channel(request.id)).await
+}
+
 pub(super) async fn schemas(
     State(host): State<App>,
     headers: HeaderMap,
@@ -491,7 +547,8 @@ fn authorized_catalog(
     if &checkout.document.workspace != workspace
         || (checkout.remote.is_none()
             && checkout.pipelines.len() < 2
-            && checkout.creatable.is_empty())
+            && checkout.creatable.is_empty()
+            && checkout.channels.is_none())
     {
         return Err(Error::Forbidden.into());
     }
@@ -714,6 +771,24 @@ async fn browse(
                     .map_err(|_| Error::Unavailable)?;
                 (stages_in(&active, &paths, query)?, None)
             }
+            Operation::Channels(query) => {
+                let _slot = (app.compilers.clone())
+                    .try_acquire_owned()
+                    .map_err(|_| Error::Unavailable)?;
+                let mut page = channels::list(&active, &query, &compile::channels::read)?;
+                page["document"] = json!(active.document);
+                (page, None)
+            }
+            Operation::Channel(id) => {
+                let _slot = (app.compilers.clone())
+                    .try_acquire_owned()
+                    .map_err(|_| Error::Unavailable)?;
+                let chosen = channels::select(&active, &id, &compile::channels::read)?;
+                let mut about = channels::about(&active, &id, &compile::channels::read)?;
+                about["inputs_revision"] = json!(chosen.revision());
+                about["document"] = json!(active.document);
+                (about, None)
+            }
             Operation::Recover => (opened_locked(&app, &active, role)?, None),
             Operation::Select(path, request_id) => {
                 if !paths.contains(&path) {
@@ -728,6 +803,7 @@ async fn browse(
                     templates: active.templates.clone(),
                     creatable: active.creatable.clone(),
                     pipelines: active.pipelines.clone(),
+                    channels: active.channels.clone(),
                     document: DocumentId { workspace, path },
                 });
                 let receipt = request_id.map(|request_id| Receipt {
@@ -1012,6 +1088,7 @@ mod tests {
             templates: Arc::default(),
             creatable: Arc::default(),
             pipelines: Arc::default(),
+            channels: None,
             document: DocumentId {
                 workspace,
                 path: path.clone(),

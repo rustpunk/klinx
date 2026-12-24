@@ -2,6 +2,7 @@
 //! narrow that authority, but cannot supply a checkout root or an acting user.
 mod audit;
 mod bindings;
+pub(crate) mod channels;
 mod data;
 pub(crate) mod demo;
 mod events;
@@ -47,6 +48,8 @@ pub(crate) struct Checkout {
     pub(crate) templates: Arc<[klinx_api::WorkspacePath]>,
     pub(crate) creatable: Arc<[klinx_api::WorkspacePath]>,
     pub(crate) pipelines: Arc<[klinx_api::WorkspacePath]>,
+    /// None when the user may not read the channels of the workspace.
+    pub(crate) channels: Option<Arc<channels::Shelf>>,
     pub(crate) store: Storage,
     pub(crate) document: DocumentId,
 }
@@ -68,7 +71,6 @@ struct Session {
 }
 
 pub(crate) struct Host {
-    pub(crate) channel_grant: Option<(Arc<[klinx_api::WorkspacePath]>, klinx_api::WorkspacePath)>,
     provider: Option<oidc::Provider>,
     pub(crate) github: Option<github::Provider>,
     pub(crate) tangled: Option<tangled::Provider>,
@@ -111,17 +113,9 @@ impl IntoResponse for Failure {
 }
 
 impl Host {
-    // Selection rotates the document handle but keeps the assigned catalog.
-    fn has_channels(&self, checkout: &Checkout) -> bool {
-        self.channel_grant.as_ref().is_some_and(|(catalog, path)| {
-            Arc::ptr_eq(catalog, &checkout.pipelines) && path == &checkout.document.path
-        })
-    }
-
     pub(crate) fn new(origin: String) -> Self {
         Self {
             provider: None,
-            channel_grant: None,
             github: None,
             tangled: None,
             origin,
@@ -224,6 +218,14 @@ impl Host {
             .route(
                 "/pipelines",
                 post(pipelines::list).layer(DefaultBodyLimit::max(4096)),
+            )
+            .route(
+                "/channels",
+                post(pipelines::channels).layer(DefaultBodyLimit::max(8192)),
+            )
+            .route(
+                "/channel",
+                post(pipelines::channel).layer(DefaultBodyLimit::max(8192)),
             )
             .route(
                 "/schema-uses",
@@ -496,7 +498,7 @@ fn opened_locked(
         "git_ref":git_ref,
         "target": "$document",
         "inputs_revision": compile::INPUTS,
-        "channels":if host.has_channels(checkout){compile::channel_fixture::choices()}else{vec![]},
+        "channels": checkout.channels.is_some(),
         "engine_revision": compile::engine_revision()?,
         "history": checkout.git.is_some(),
         "events": true,
@@ -636,7 +638,7 @@ async fn build(
     let (request, schemas) = request.split();
     let checkout = host.checkout(&headers)?;
     if checkout.document != request.identity.document
-        || (request.identity.channel.is_some() && !host.has_channels(&checkout))
+        || (request.identity.channel.is_some() && checkout.channels.is_none())
     {
         return Err(Error::Forbidden.into());
     }
@@ -648,9 +650,9 @@ async fn build(
     jobs::respond(
         host.clone(),
         headers,
-        checkout,
+        checkout.clone(),
         "compile",
-        run_projection(host, request, schemas, projection),
+        run_projection(host, request, schemas, projection, Some(checkout.clone())),
     )
     .await
 }
@@ -660,6 +662,7 @@ async fn run_projection(
     request: CompileRequest,
     schemas: compile::Schemas,
     projection: compile::Projection,
+    checkout: Option<Arc<Checkout>>,
 ) -> Result<Json<impl serde::Serialize>> {
     let permit = host
         .compilers
@@ -668,7 +671,13 @@ async fn run_projection(
         .map_err(|_| Error::Unavailable)?;
     blocking(move || {
         let _permit = permit;
-        compile::project(request, schemas, projection)
+        let channel = (request.identity.channel.as_ref())
+            .map(|id| {
+                let checkout = checkout.as_ref().ok_or(Error::Forbidden)?;
+                channels::select(checkout, id, &compile::channels::read)
+            })
+            .transpose()?;
+        compile::project(request, schemas, projection, channel)
     })
     .await
 }

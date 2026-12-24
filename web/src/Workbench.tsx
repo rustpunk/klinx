@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { Failed } from "./api";
 import type { Along, Clause, Refused, Unfit } from "./api";
+import { ChooseChannel, ForChannel, useChannel } from "./Channels";
 import { Changes, FieldsLens, Records } from "./Details";
 import { Versions } from "./Versions";
 import type { Earlier } from "./Versions";
@@ -101,6 +102,7 @@ function whyRefused(why: Refused["refused"]): [string, string?] {
   }
   if ("source_count" in why)
     return [`${why.source_count} uses $source.count. A test cannot tell what a real run gives for it, so records are not shown.`];
+  if ("channel" in why) return ["This pipeline cannot run for this channel, so records are not shown.", why.channel];
   if ("schema" in why) {
     const { stage, path, detail } = why.schema;
     return [`${stage} takes its fields from ${path}, which ${detail ? "is not a list of fields" : "could not be opened"}.`, detail ?? undefined];
@@ -167,8 +169,10 @@ export function Workbench({
   const [earlier, setEarlier] = useState<Earlier>();
   const versions = useMemo(() => [saved, text, ...(earlier ? [earlier.text] : [])], [saved, text, earlier]);
   const schemas = useSchemas(host, opened, versions);
-  const runs = useRuns(host, opened, text, mine, schemas, earlier?.text);
-  const compiled = useCompiled(host, opened, text, schemas);
+  const channel = useChannel(host, opened);
+  const [finding, setFinding] = useState(false);
+  const runs = useRuns(host, channel.run, text, mine, schemas, earlier?.text);
+  const compiled = useCompiled(host, channel.run, text, schemas, channel.again);
   const { run, shown, stale } = runs;
 
   const [selected, setSelected] = useState(step);
@@ -243,7 +247,7 @@ export function Workbench({
   const here = stage && counted.get(stage.name);
 
   const problems = useMemo((): (Problem & { stage?: Stage })[] => {
-    if (compiled?.text !== text) return [];
+    if (compiled?.text !== text || compiled.channel !== channel.run.channel) return [];
     return compiled.result.diagnostics
       .filter((d) => d.severity === "error")
       .map((d) => {
@@ -256,7 +260,16 @@ export function Workbench({
           stage: d.range ? pipeline?.stages.find((s) => from >= s.from && from <= s.to) : undefined,
         };
       });
-  }, [compiled, text, pipeline]);
+  }, [compiled, text, pipeline, channel.run.channel]);
+
+  // Its files can add and leave out steps, which only a test of it tells.
+  const forIt = channel.chosen && !stale ? shown : undefined;
+  const [left, extra] = useMemo(() => {
+    if (!forIt || !pipeline) return [[], []];
+    const [here, run] = [pipeline.stages.map((s) => s.name), forIt.result.stages.map((s) => s.name)];
+    return [here.filter((n) => !run.includes(n)), run.filter((n) => !here.includes(n))];
+  }, [forIt, pipeline]);
+  const provenance = compiled?.channel === channel.run.channel ? compiled?.result.outcome.view?.channel_provenance : undefined;
 
   const marks = useMemo(() => {
     const all = new Map<string, Mark>();
@@ -266,10 +279,11 @@ export function Workbench({
       const old = base?.stages.find((b) => b.name === s.name);
       const changed = fresh ? undefined : !old ? "new" : saved.slice(old.from, old.to) !== now.slice(s.from, s.to) ? "changed" : undefined;
       const problem = problems.find((p) => p.stage?.name === s.name)?.message.split("\n")[0];
-      if (changed || problem) all.set(s.name, { changed, problem });
+      const idle = left.includes(s.name) ? `Does not run for ${channel.chosen!.id}` : undefined;
+      if (changed || problem || idle) all.set(s.name, { changed, problem, idle });
     }
     return all;
-  }, [pipeline, base, saved, problems, fresh]);
+  }, [pipeline, base, saved, problems, fresh, left]);
 
   const fieldsOf = useCallback(
     (name: string) => {
@@ -370,7 +384,7 @@ export function Workbench({
   const other = shown?.result.inputs.filter((u) => u.by_start || u.tied).map((u) => u.stage) ?? [];
   const unlike = other.length > 0 && `A real run can read other files for ${list(other)}. The form of that step says why.`;
   const guess = guessed.length > 0 && `The folder of the files of ${list(guessed)} is a guess. A real run can read other ones of them or in another order, and rules that read their path can give another result.`;
-  const which = fresh ? "Your new pipeline." : dirty ? "Your unsaved draft." : "The saved version.";
+  const which = `${fresh ? "Your new pipeline" : dirty ? "Your unsaved draft" : "The saved version"}${channel.chosen ? ` for ${channel.chosen.id}` : ""}.`;
   const refused = run.state === "refused" ? whyRefused(run.why) : undefined;
   const missing = run.state === "refused" && typeof run.why === "object" && "missing_input" in run.why ? run.why.missing_input : undefined;
   // The errors of a run can be listed even when its stages cannot be counted.
@@ -393,6 +407,7 @@ export function Workbench({
         {file}
         <span className={unsaved ? "status draft" : "status"}>{fresh ? "Not saved yet" : dirty ? "Unsaved draft" : "Saved"}</span>
         <span className="grow" />
+        {opened.channels && !fresh && !channel.chosen && <button onClick={() => setFinding(true)}>Choose a channel</button>}
         {draft.past.length > 0 && <button onClick={undo}>Undo</button>}
         {draft.future.length > 0 && <button onClick={redo}>Redo</button>}
         <button className={unsaved ? "primary" : ""} onClick={review}>
@@ -401,6 +416,40 @@ export function Workbench({
         {account}
       </header>
 
+      {finding && (
+        <ChooseChannel
+          host={host}
+          opened={opened}
+          chosen={channel.chosen?.id}
+          onChoose={(id) => {
+            setFilters([]);
+            channel.choose(id);
+          }}
+          onClose={() => setFinding(false)}
+        />
+      )}
+      {channel.chosen && (
+        <ForChannel
+          channel={channel.chosen}
+          groups={provenance?.groups ?? []}
+          byGroup={provenance?.overrides.filter((o) => o.layer === "group") ?? []}
+          unknown={provenance?.unknown ?? []}
+          added={extra}
+          gone={left}
+          problem={channel.chosen.problem ?? (run.state === "off" ? problems.find((p) => !p.stage)?.message : undefined)}
+          editable={editable}
+          onAnother={() => setFinding(true)}
+          onLeave={() => {
+            setFilters([]);
+            channel.choose();
+          }}
+        />
+      )}
+      {channel.problem && (
+        <p role="alert" className="said">
+          {channel.problem}
+        </p>
+      )}
       <div className="run" role="status">
         {broken && pipeline && (
           <span>
@@ -415,7 +464,7 @@ export function Workbench({
         ) : refused ? (
           <span>
             <strong>{refused[0]}</strong>{" "}
-            {refused[1] && !problems.length && <span className="wrap">{refused[1].split("\n")[0]}</span>}
+            {refused[1] && (!problems.length || channel.chosen) && <span className="wrap">{refused[1].split("\n")[0]}</span>}
           </span>
         ) : run.state === "off" ? (
           <span>

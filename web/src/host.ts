@@ -1,6 +1,6 @@
 // Where pipelines come from: the bundled demo, or a signed-in workspace.
 import { Failed, post } from "./api";
-import type { Clause, Compiled, Document, Id, Ref, Refused, SchemaCheck, Trial } from "./api";
+import type { Channel, ChannelPage, Clause, Compiled, Document, Id, Ref, Refused, SchemaCheck, Trial } from "./api";
 import type { Schemas } from "./schemas";
 
 export type Opened = {
@@ -16,6 +16,10 @@ export type Opened = {
   tangled_clone?: boolean;
   /** Test runs are allowed for this pipeline. */
   tests?: boolean;
+  /** Its workspace may have channels. */
+  channels?: boolean;
+  /** Show and test it as it runs for this one. */
+  channel?: string;
   provider?: string;
   browse?: boolean;
   repository?: string | null;
@@ -38,8 +42,10 @@ export type Host = {
   /** What a draft of a list does to each pipeline that uses it, with drafts of
    * some of those, and the new names of fields. */
   check: (from: Opened, draft: { text: string; pipelines: { path: string; text: string }[]; renames: [string, string][] }, signal: AbortSignal) => Promise<SchemaCheck>;
+  channels: (from: Opened, query: { words: string; place?: string; after?: string }, signal?: AbortSignal) => Promise<ChannelPage>;
+  channel: (from: Opened, id: string) => Promise<Channel>;
   start: (
-    id: Id,
+    from: Opened,
     text: string,
     inputs: { [stage: string]: Data },
     schemas: Schemas,
@@ -65,7 +71,7 @@ export function host(demo: boolean): Host {
             draft_revision: String(++revision),
             inputs_revision: from.inputs_revision,
             target: from.target,
-            channel: null,
+            channel: from.channel ?? null,
           },
           text,
           schemas,
@@ -78,8 +84,10 @@ export function host(demo: boolean): Host {
       return documents[0]?.text ?? null;
     },
     check: ({ document, git_ref }, draft, signal) => post("schema-check", { document: document.id, git_ref: git_ref ?? undefined, path: document.id.path, ...draft }, signal),
-    start: (document, text, inputs, schemas, signal) =>
-      post(`${at}trial/start`, { document, text, inputs, schemas }, signal),
+    channels: ({ document, git_ref }, query, signal) => post("channels", { document: document.id, git_ref: git_ref ?? undefined, query }, signal),
+    channel: ({ document, git_ref }, id) => post("channel", { document: document.id, git_ref: git_ref ?? undefined, id }),
+    start: ({ document, channel }, text, inputs, schemas, signal) =>
+      post(`${at}trial/start`, { document: document.id, text, inputs, schemas, channel }, signal),
     versions: (document) => post<{ details: Version[] }>("git/history", { document }).then((r) => r.details),
     version: (document, revision) => post<{ text: string }>("git/version", { document, revision }).then((r) => r.text),
     ask: (document, trial, ask, only, signal) =>

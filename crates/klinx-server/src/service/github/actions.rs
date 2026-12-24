@@ -820,6 +820,7 @@ mod tests {
             git: None,
             templates: Arc::default(),
             creatable: Arc::default(),
+            channels: None,
             pipelines: names
                 .iter()
                 .map(|s| WorkspacePath::try_from(s.as_str()).unwrap())

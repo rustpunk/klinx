@@ -123,7 +123,7 @@ export type Used = { stage: string; kind: "yours" | "assigned"; name?: string; f
 export type Unfit = "several" | "none" | "folder" | "created" | "age" | { missing: string[] } | { alike: string };
 export type Trial = Totals & { trial: string; inputs: Used[] };
 export type Refused = {
-  refused: "limit" | "engine" | "unwritable" | "varies" | "too_large" | { source_count: string } | { names: string } | { invalid: string } | { schema: { stage: string; path: string; detail: string | null } } | { missing_input: string } | { files: { stage: string; why: Unfit } } | { external: { stage: string | null; needs: "shared_steps" | "other_data" | "path" | "schema" | "rules" | "environment" } } | { together: { first: Stop; rejected: number; failure: string | null; varies: Varies } };
+  refused: "limit" | "engine" | "unwritable" | "varies" | "too_large" | { source_count: string } | { names: string } | { invalid: string } | { channel: string } | { schema: { stage: string; path: string; detail: string | null } } | { missing_input: string } | { files: { stage: string; why: Unfit } } | { external: { stage: string | null; needs: "shared_steps" | "other_data" | "path" | "schema" | "rules" | "environment" } } | { together: { first: Stop; rejected: number; failure: string | null; varies: Varies } };
   /** Kept when the rejected records can still be listed. */
   trial?: string;
 };
@@ -175,6 +175,28 @@ export type SchemaUse = {
 export type Along = { path: string; expected: string; text: string };
 export type SchemaCheck = { problem: string | null; uses: SchemaUse[]; partial: boolean };
 
+export type Change = {
+  place: string;
+  value: string;
+  /** Nothing that applies later can change it. */
+  fixed?: boolean;
+  /** It is set for all pipelines of the channel. */
+  shared?: boolean;
+};
+/** One customer, site or account that runs pipelines with its own settings. */
+export type Channel = { id: string; labels: [string, string][]; changes: Change[]; more: number; problem: string | null; inputs_revision: string };
+export type ChannelPage = {
+  /** Null if the workspace file does not list the pipeline. */
+  pipeline: string | null;
+  total?: number;
+  matched?: number;
+  problems?: number;
+  more?: boolean;
+  channels?: { id: string; labels: [string, string][]; changes: Change[]; total: number; problem?: string }[];
+  /** What the matching channels change, with their number. */
+  places?: [string, number][];
+};
+
 export type Diagnostic = {
   message: string;
   severity: string;
@@ -193,7 +215,9 @@ export type Compiled = {
     state: string;
     view?: {
       stages: { id: string; label: string; kind: string; fields?: { name: string; ty: string; lineage_precision?: FieldEdge["precision"] }[] }[];
-      field_edges: FieldEdge[] };
+      field_edges: FieldEdge[];
+      channel_provenance?: { channel: string; groups?: string[]; overrides: { key: string; layer: "group" | "channel" | "target"; source: string }[]; unknown?: string[] };
+    };
   };
   diagnostics: Diagnostic[];
 };

@@ -4,6 +4,15 @@
 
 This file is lightweight architecture/change memory for future agents. It should record durable facts, major changes, and resolved uncertainty. Do not invent past decisions.
 
+## 2026-12-24: A Pipeline as It Runs for One Channel
+
+- **Channels are searched, never listed whole.** `service/channels.rs` keeps an index per checkout of what each channel changes, and re-reads only files whose stamp changed. `ChooseChannel` in `web/src/Channels.tsx` gets 50 at a time. Tests on both sides use 5,000 channels.
+- **The engine applies a channel, on a copy of the files its run reads.** `Selection` holds their text, and a worker writes them to a private folder for `resolve_target_channel`. `Selection::apply` changes the parsed draft before schema files are read, and `settle` gives its variables after the compile, which is the order of the command line.
+- **`Opened.channel` in `web/src/host.ts` decides for whom a compile and a test run.** `useRuns` compares two runs only if both are for the same channel with the same files. The steps on screen are still those of the pipeline's own text, so the client names the ones that a channel leaves out or adds.
+- **The engine says nothing about a variable that the pipeline does not have.** `Selection::unknown` lists those that the channel's file for the pipeline sets. Those of a manifest or a group are not listed, because they can be for other pipelines.
+- **The built-in sample channels of the server are gone.** The channel tests use workspaces of their own.
+- **`tracked_yaml_paths_in` leaves out the files of channels and groups.** Its limit of 1,024 would otherwise refuse a linked repository with that many channels.
+
 ## 2026-12-24: Shared Schema Files in the Browser
 
 - **The client sends schema texts. Workers still read no files.** `useSchemas` in `web/src/schemas.ts` reads the files that the saved, drafted and compared versions name, and sends all of them with each compile and test. `include_schemas` in `klinx-core` puts them into the parsed pipeline before anything else looks at it, as the engine's loader does. A comparison only counts runs made with the same texts.

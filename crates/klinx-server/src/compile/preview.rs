@@ -94,7 +94,7 @@ fn launch_inner(
     csv: Option<Fixture>,
 ) -> Result<serde_json::Value, klinx_api::WorkspaceError> {
     use klinx_api::WorkspaceError;
-    super::validate(&request.draft)?;
+    super::validate(&request.draft, None)?;
     let id = &request.draft.identity;
     let multi = csv.as_ref().is_some_and(|f| !f.additional.is_empty());
     if (multi && request.input_source.is_some() != request.input.is_some())

@@ -164,24 +164,18 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
                 .unwrap_or_default(),
             creatable: creatable.into(),
             pipelines: pipelines.into(),
+            channels: oidc
+                .as_ref()
+                .map_or(args[0] == "--local", |config| {
+                    config.accounts[index].channels
+                })
+                .then(Default::default),
             owner: oidc.as_ref().map(|c| c.accounts[index].owner(&c.issuer)),
             remote: None,
             store,
             document,
             git: git.map(std::sync::Arc::new),
         };
-        if index == 0 && args[0] == "--local" {
-            host.channel_grant = Some((checkout.pipelines.clone(), checkout.document.path.clone()));
-        }
-        if let Some(path) = oidc
-            .as_ref()
-            .and_then(|config| config.accounts[index].test_channel_pipeline.as_ref())
-        {
-            if host.channel_grant.is_some() || !checkout.pipelines.contains(path) {
-                return Err("invalid fixture channel grant".into());
-            }
-            host.channel_grant = Some((checkout.pipelines.clone(), path.clone()));
-        }
         if let Some(config) = &oidc {
             // This host accepts exactly one issuer. Its subject namespace
             // is never shared with development login tokens.

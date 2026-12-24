@@ -79,6 +79,7 @@ impl TestHost {
                     document,
                     git,
                     templates: Arc::default(),
+                    channels: None,
                     creatable: if name == "first" {
                         destinations
                             .iter()

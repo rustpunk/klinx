@@ -11,8 +11,8 @@ pub(crate) mod stages;
 pub(crate) mod trial;
 mod variable_projection;
 
-pub(crate) mod channel_fixture;
 mod channel_projection;
+pub(crate) mod channels;
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::{self, Read, Seek};
@@ -89,7 +89,10 @@ pub(crate) fn engine_revision() -> Result<String, WorkspaceError> {
         .ok_or(WorkspaceError::Unavailable)
 }
 
-fn validate(request: &CompileRequest) -> Result<(), WorkspaceError> {
+fn validate(
+    request: &CompileRequest,
+    channel: Option<&channels::Selection>,
+) -> Result<(), WorkspaceError> {
     let id = &request.identity;
     if id.draft_revision.trim().is_empty()
         || id.target.trim().is_empty()
@@ -97,10 +100,10 @@ fn validate(request: &CompileRequest) -> Result<(), WorkspaceError> {
     {
         return Err(WorkspaceError::InvalidRequest);
     }
-    let expected = match &id.channel {
-        Some(id) => channel_fixture::revision(id).ok_or(WorkspaceError::InvalidRequest)?,
-        None => INPUTS.into(),
-    };
+    if id.channel.as_deref() != channel.map(|channel| channel.id.as_str()) {
+        return Err(WorkspaceError::InvalidRequest);
+    }
+    let expected = channel.map_or(INPUTS.into(), channels::Selection::revision);
     if id.inputs_revision != expected {
         return Err(WorkspaceError::StaleInputs);
     }
@@ -117,7 +120,7 @@ impl Drop for Scratch {
 
 /// Compile a request after the caller authorizes its document. Blocking.
 pub(crate) fn compile(request: CompileRequest) -> Response {
-    project(request, Schemas::new(), Projection::Default)
+    project(request, Schemas::new(), Projection::Default, None)
 }
 
 #[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -127,11 +130,15 @@ pub(crate) enum Projection {
 }
 
 impl Projection {
-    fn check(self, request: &CompileRequest) -> Result<(), WorkspaceError> {
+    fn check(
+        self,
+        request: &CompileRequest,
+        channel: Option<&channels::Selection>,
+    ) -> Result<(), WorkspaceError> {
         if self == Self::Raw && request.identity.channel.is_some() {
             return Err(WorkspaceError::InvalidRequest);
         }
-        validate(request)
+        validate(request, channel)
     }
 }
 
@@ -149,12 +156,13 @@ pub(crate) fn project(
     request: CompileRequest,
     schemas: Schemas,
     projection: Projection,
+    channel: Option<channels::Selection>,
 ) -> Response {
     if !schemas_fit(&schemas) {
         return Err(WorkspaceError::InvalidRequest);
     }
     let key = rule_expressions::document_key(&request.identity.document)?;
-    project_with_key(request, schemas, projection, key)
+    project_with_key(request, schemas, projection, key, channel)
 }
 
 /// A single CLI export compares one path across independently identified revisions.
@@ -167,6 +175,7 @@ pub(crate) fn export(request: CompileRequest, scope: &klinx_api::DocumentId) -> 
         Schemas::new(),
         Projection::Default,
         rule_expressions::document_key(scope)?,
+        None,
     )
 }
 
@@ -175,9 +184,10 @@ fn project_with_key(
     schemas: Schemas,
     projection: Projection,
     key: [u8; 32],
+    channel: Option<channels::Selection>,
 ) -> Response {
-    projection.check(&request)?;
-    let job = Job::Compile(Box::new(request), projection, Some(key), schemas);
+    projection.check(&request, channel.as_ref())?;
+    let job = Job::Compile(Box::new(request), projection, Some(key), schemas, channel);
     let bytes = launch(&job).map_err(|_| WorkspaceError::Unavailable)?;
     decode_worker(&bytes).map_err(|_| WorkspaceError::Unavailable)?
 }
@@ -211,6 +221,7 @@ enum Job {
         Projection,
         #[serde(default)] Option<[u8; 32]>,
         #[serde(default)] Schemas,
+        #[serde(default)] Option<channels::Selection>,
     ),
     Templates(Vec<String>),
     SchemaUses {
@@ -218,6 +229,7 @@ enum Job {
         sources: Vec<String>,
     },
     SchemaCheck(Box<stages::SchemaCheck>),
+    Channels(Vec<(bool, String)>),
     Stages {
         query: String,
         sources: Vec<String>,
@@ -424,13 +436,14 @@ fn run_worker() -> io::Result<()> {
             let result = bindings::evaluate(*request, &std::env::current_dir()?);
             serde_json::to_writer(io::stdout().lock(), &result)?;
         }
-        Job::Compile(request, projection, key, schemas) => {
+        Job::Compile(request, projection, key, schemas, channel) => {
             let result = evaluate_with(
                 *request,
                 &schemas,
                 &std::env::current_dir()?,
                 projection,
                 key.as_ref(),
+                channel.as_ref(),
             );
             serde_json::to_writer(io::stdout().lock(), &result)?;
         }
@@ -445,6 +458,12 @@ fn run_worker() -> io::Result<()> {
         }
         Job::SchemaCheck(check) => {
             let result = check.run(&std::env::current_dir()?);
+            serde_json::to_writer(io::stdout().lock(), &result)?;
+        }
+        Job::Channels(files) => {
+            let result: Vec<_> = (files.iter())
+                .map(|(manifest, text)| channels::sheet(*manifest, text))
+                .collect();
             serde_json::to_writer(io::stdout().lock(), &result)?;
         }
         Job::Templates(sources) => {
@@ -506,7 +525,7 @@ fn evaluate(
     projection: Projection,
     key: Option<&[u8; 32]>,
 ) -> WorkerResponse {
-    evaluate_with(request, &Schemas::new(), root, projection, key)
+    evaluate_with(request, &Schemas::new(), root, projection, key, None)
 }
 
 fn evaluate_with(
@@ -515,8 +534,9 @@ fn evaluate_with(
     root: &Path,
     projection: Projection,
     key: Option<&[u8; 32]>,
+    channel: Option<&channels::Selection>,
 ) -> WorkerResponse {
-    projection.check(&request)?;
+    projection.check(&request, channel)?;
     let mut response = CompileResponse {
         schema_version: CompileSchema::V1,
         identity: request.identity,
@@ -614,6 +634,14 @@ fn evaluate_with(
             return Ok(response);
         }
     };
+    // Before its schema files are read, as the command line does.
+    let resolution = match channel.map(|one| one.apply(root, &request.text, &mut config)) {
+        Some(Err(problem)) => {
+            response.diagnostics.push(error(problem));
+            return Ok(response);
+        }
+        other => other.and_then(Result::ok),
+    };
     if let Err(problem) = klinx_core::snapshot::include_schemas(&mut config, schemas) {
         response.diagnostics.push(error(schema_message(&problem)));
         return Ok(response);
@@ -679,16 +707,18 @@ fn evaluate_with(
             .iter()
             .any(|d| d.severity == Severity::Error)
     {
-        let provenance = if let Some(id) = &response.identity.channel {
-            let Some(report) = channel_fixture::apply(root, id, &config, &mut plan) else {
-                response
-                    .diagnostics
-                    .push(error("Channel override rejected."));
+        let settled = (resolution.as_ref())
+            .map(|resolution| (resolution, channels::settle(resolution, &mut plan, &config)));
+        let provenance = match settled {
+            Some((_, Err(problem))) => {
+                response.diagnostics.push(error(problem));
                 return Ok(response);
-            };
-            Some(report)
-        } else {
-            None
+            }
+            Some((resolution, Ok(settled))) => {
+                let unknown = channel.map_or(vec![], |channel| channel.unknown(&config));
+                channel_projection::project(&plan, &settled, resolution, unknown)
+            }
+            None => None,
         };
         let mut view = derive_resolved_pipeline_view(&plan);
         #[cfg(feature = "debugger")]
@@ -765,7 +795,7 @@ mod tests {
         let input = serde_json::json!({"Compile": [request(BASE), "Default"]});
         assert!(matches!(
             serde_json::from_value::<Job>(input).unwrap(),
-            Job::Compile(_, Projection::Default, None, _)
+            Job::Compile(_, Projection::Default, None, _, None)
         ));
     }
 
@@ -841,13 +871,13 @@ mod tests {
         let mut input = request(BASE);
         input.identity.channel = Some("express".into());
         assert_eq!(
-            project(input, Schemas::new(), Projection::Raw),
+            project(input, Schemas::new(), Projection::Raw, None),
             Err(WorkspaceError::InvalidRequest)
         );
         let mut input = request(BASE);
         input.identity.inputs_revision = "stale".into();
         assert_eq!(
-            project(input, Schemas::new(), Projection::Raw),
+            project(input, Schemas::new(), Projection::Raw, None),
             Err(WorkspaceError::StaleInputs)
         );
         let mut input = request(BASE);

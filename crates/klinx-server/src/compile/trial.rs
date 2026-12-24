@@ -89,6 +89,9 @@ pub(crate) struct Request {
     /// The text of schema files, by the path that the draft names them with.
     #[serde(default)]
     pub schemas: super::Schemas,
+    /// The channel to run it for.
+    #[serde(default)]
+    pub channel: Option<super::channels::Selection>,
 }
 
 /// A file as the person testing has it.
@@ -264,6 +267,8 @@ pub(crate) enum Refusal {
     /// The fields of this stage are in a file that was not given or that is not
     /// a schema.
     Schema(klinx_core::snapshot::SchemaProblem),
+    /// The channel does not fit the draft, or its files have a problem.
+    Channel(String),
     /// The pipeline needs more than its own text and the files of the test.
     /// The stage that does is absent when a setting of the pipeline does.
     External {
@@ -469,6 +474,10 @@ fn run(most: u64, pass: Pass, request: &Request, root: &Path) -> Outcome {
     }
     let mut config = clinker_plan::config::parse_config_without_env(&request.text)
         .map_err(|e| Refusal::Invalid(e.to_string()))?;
+    let resolution = (request.channel.as_ref())
+        .map(|channel| channel.apply(root, &request.text, &mut config))
+        .transpose()
+        .map_err(Refusal::Channel)?;
     klinx_core::snapshot::include_schemas(&mut config, &request.schemas)
         .map_err(Refusal::Schema)?;
     if let Some((stage, needs)) = klinx_core::snapshot::needs_beside_files(&request.text, &config) {
@@ -490,7 +499,12 @@ fn run(most: u64, pass: Pass, request: &Request, root: &Path) -> Outcome {
             .map_err(|all| Refusal::Invalid(messages(&all)))
     };
     // Checked with the paths it names, which the stand-ins then replace.
-    compile(&config)?;
+    let mut plan = compile(&config)?;
+    let vars = (resolution.as_ref())
+        .map(|resolution| super::channels::settle(resolution, &mut plan, &config))
+        .transpose()
+        .map_err(Refusal::Channel)?
+        .unwrap_or_default();
     if let Some(node) = config.nodes.iter().find(|n| reads_source_count(n)) {
         return Err(Refusal::SourceCount(node.value.name().to_owned()));
     }
@@ -512,6 +526,7 @@ fn run(most: u64, pass: Pass, request: &Request, root: &Path) -> Outcome {
         most,
         per_file: per_file(&written),
         texts,
+        vars,
         root,
     };
     let mut tables: Vec<Shared> = vec![];
@@ -534,13 +549,12 @@ fn run(most: u64, pass: Pass, request: &Request, root: &Path) -> Outcome {
                 tap.decimals = decimals(&written, &stages[tap.stage].name);
                 tap.fields = fields(&written, &stages[tap.stage].name);
             }
-            if attach(&request.text, &config, &stages, &taps)
+            if attach(&config, &stages, &taps)
                 .and_then(|c| c.compile(&context).ok())
                 .is_none()
             {
                 let fits = |taps: &[Tap]| {
-                    attach(&request.text, &config, &stages, taps)
-                        .is_some_and(|c| c.compile(&context).is_ok())
+                    attach(&config, &stages, taps).is_some_and(|c| c.compile(&context).is_ok())
                 };
                 taps.retain_mut(|tap| {
                     fits(std::slice::from_ref(tap)) || {
@@ -557,7 +571,7 @@ fn run(most: u64, pass: Pass, request: &Request, root: &Path) -> Outcome {
                     stage.outputs[tap.output].table = Some(index);
                 }
             }
-            let tapped = attach(&request.text, &config, &stages, &taps).ok_or_else(|| {
+            let tapped = attach(&config, &stages, &taps).ok_or_else(|| {
                 Refusal::Invalid("The test outputs could not be attached.".into())
             })?;
             tables = taps.iter().map(|_| Shared::default()).collect();
@@ -641,6 +655,8 @@ struct Data<'a> {
     /// Outputs with a file for each source file, and the source that has them.
     per_file: HashMap<String, Option<String>>,
     texts: Texts<'a>,
+    /// What a channel sets.
+    vars: clinker_channel::ChannelOverlayResult,
     root: &'a Path,
 }
 
@@ -696,6 +712,10 @@ impl Data<'_> {
             &PipelineRunParams {
                 execution_id: "test-run".into(),
                 batch_id: "test-run".into(),
+                static_vars: self.vars.static_vars.clone(),
+                pipeline_vars: self.vars.pipeline_vars.clone(),
+                source_vars: self.vars.source_vars.clone(),
+                record_vars: self.vars.record_vars.clone(),
                 memory_test: MemoryTestOverrides::process(),
                 // The service removes this directory even if it has to stop
                 // the worker, which could not then clean up after itself.
@@ -1532,12 +1552,7 @@ fn names_folder(path: &Path) -> bool {
     path.as_os_str().as_encoded_bytes().ends_with(b"/") || path.file_name().is_none()
 }
 
-fn attach(
-    text: &str,
-    original: &PipelineConfig,
-    stages: &[Stage],
-    taps: &[Tap],
-) -> Option<PipelineConfig> {
+fn attach(original: &PipelineConfig, stages: &[Stage], taps: &[Tap]) -> Option<PipelineConfig> {
     // Names come from the parsed draft. Serialize them as JSON strings, which
     // YAML also accepts, so no name can add syntax of its own.
     let mut extra = String::from("pipeline: { name: t }\nnodes:\n");
@@ -1571,28 +1586,7 @@ fn attach(
         ));
     }
     let extra: PipelineConfig = clinker_plan::yaml::from_str(&extra).ok()?;
-    let mut config: PipelineConfig = clinker_plan::yaml::from_str(text).ok()?;
-    ready(&mut config).ok()?;
-    for (node, prepared) in config.nodes.iter_mut().zip(&original.nodes) {
-        match (&mut node.value, &prepared.value) {
-            (
-                PipelineNode::Source { config, .. },
-                PipelineNode::Source {
-                    config: prepared, ..
-                },
-            ) => {
-                config.source.clone_from(&prepared.source);
-                config.schema.clone_from(&prepared.schema);
-            }
-            (
-                PipelineNode::Sink { config, .. },
-                PipelineNode::Sink {
-                    config: prepared, ..
-                },
-            ) => config.sink.schema.clone_from(&prepared.sink.schema),
-            _ => {}
-        }
-    }
+    let mut config = original.clone();
     for tap in taps.iter().filter(|t| t.matched) {
         let mut copy = original.nodes[tap.stage].clone();
         if let PipelineNode::Combine { header, config } = &mut copy.value {
