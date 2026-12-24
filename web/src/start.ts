@@ -145,13 +145,15 @@ export function plainName(text: string, other: string) {
 }
 
 /** A name for each field that is not taken twice. Expressions can use a name of
- * one word only. The file keeps its own. */
-export function unlike(own: string[]) {
+ * one word only. The file keeps its own. `others` are in the file as well, and
+ * `wished` has another name for some. */
+export function unlike(own: string[], others: Iterable<string> = [], wished = own) {
   const taken = new Set<string>();
-  return own.map((h, c) => {
+  const known = new Set([...own, ...others]);
+  return wished.map((h, c) => {
     const base = nameable(h) ? h : plainName(h, `column_${c + 1}`);
     let name = base;
-    for (let i = 2; taken.has(name) || (name !== h && own.includes(name)); i++) name = `${base}_${i}`;
+    for (let i = 2; taken.has(name) || (name !== own[c] && known.has(name)); i++) name = `${base}_${i}`;
     taken.add(name);
     return name;
   });

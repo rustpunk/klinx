@@ -44,7 +44,14 @@ function columnsOf(records: Leaves[], forms: (value: unknown) => string[], noteO
   for (const [path, { bare }] of seen) if (bare) seen.delete(path);
   // Lists of records alone are read by their entries, and not as a field.
   for (const [path, { fits }] of seen) if (nested.has(path) && !fits && !twice.has(path)) seen.delete(path);
-  const names = unlike([...seen.keys()]);
+  // Clinker writes the lists that are no field below what they are inside of.
+  // Nothing can be written there where another record has a plain value, so
+  // that gets a name of its own. Without a value it is left out.
+  const inner = [...nested].filter((path) => !seen.has(path));
+  const above = [...seen.keys()].filter((path) => inner.some((below) => below.startsWith(`${path}.`)));
+  for (const path of above) if (!seen.get(path)!.fits) seen.delete(path);
+  const own = [...seen.keys()];
+  const names = unlike(own, records.flatMap((r) => [...r.keys()]), own.map((path) => (above.includes(path) ? `${path}_value` : path)));
   return [...seen].map(([path, field], i): Column => {
     // The same field is a list of records elsewhere, and only a field of any
     // kind takes both.
@@ -89,13 +96,15 @@ function jsonLeaves(record: unknown, split: string | undefined, entry: unknown):
     const odd = nested || list || known.nested || (known.list && !known.twice);
     out.set(path, { values: odd ? [] : known.values.concat(values), list: true, nested: odd, twice: true });
   };
-  const walk = (value: { [key: string]: unknown }, path: string) => {
+  // A key can be empty, so what is in the entry can have the path of the entry.
+  const walk = (value: { [key: string]: unknown }, path: string, within = false) => {
     for (const [key, own] of Object.entries(value)) {
       const at = under(path, key);
-      const v = at === split ? entry : own;
-      if (isObject(v)) walk(v, at);
+      const splits = at === split && !within;
+      const v = splits ? entry : own;
+      if (isObject(v)) walk(v, at, within || splits);
       // An entry that is a list itself is one value of its record.
-      else if (at === split && Array.isArray(v)) put(at, [v], false);
+      else if (splits && Array.isArray(v)) put(at, [v], false);
       else if (Array.isArray(v)) {
         const nested = v.some((e) => isObject(e) || Array.isArray(e));
         put(at, nested ? [] : v, !nested, nested);
@@ -292,7 +301,10 @@ function readXml(file: string, text: string): Found {
     });
     return [
       reading(last(path, "/"), () => records.map((r) => xmlLeaves(r, undefined, undefined)), records.length),
-      ...repeated([...records], ".").map(([split, entries]) => {
+      ...repeated([...records], ".").flatMap(([split, entries]) => {
+        // An entry with a text in several parts is a list itself, and Clinker
+        // does not split a field that also holds lists.
+        if (entries.some((e) => texts(e).length > 1)) return [];
         const of = new Map<Element, Element[]>(records.map((r) => [r, []]));
         for (const e of entries) {
           let record: Element | null = e;

@@ -72,7 +72,8 @@ for (const [name, content, records, lines] of direct)
     for (const line of lines) expect(text).toContain(line);
   });
 
-const mixes: [string, unknown[], string][] = [
+/** The reading, the records, a line of the pipeline, and a value to find again. */
+const mixes: [string, unknown[], string, string?][] = [
   ["entry of the list", [{ id: 1, a: [{ x: 1 }] }, { id: 2, a: 5 }], "{ name: a, type: any }"],
   ["entry of the list", [{ id: 1, a: [{ x: 1 }] }, { id: 2, a: [1, 2] }], "{ name: a, type: any }"],
   ["entry of the list", [{ id: 1, a: [{ x: 1 }] }, { id: 2, a: [] }, { id: 3, a: null }], "{ name: id, type: int }"],
@@ -81,11 +82,19 @@ const mixes: [string, unknown[], string][] = [
   ["", [{ id: 1, a: [[1], [2]] }, { id: 2, a: 5 }], "{ name: a, type: any }"],
   ["", [{ id: 1, a: { x: 1 } }, { id: 2, a: 5 }], "{ name: a_x, "],
   ["", [{ id: 1, a: [1, 2] }, { id: 2, a: 5 }], "{ name: a, type: int, multiple: true }"],
+  // A list of records below something that is nothing or a value elsewhere.
+  ["entry of the list", [{ id: 1, c: { n: "A", o: [{ x: 1 }, { x: 2 }] } }, { id: 2, c: null }], '{ name: c_n, source_name: "c.n", type: { nullable: string } }'],
+  ["entry of the list", [{ id: 1, c: { n: "A", o: [{ x: 1 }] } }, { id: 2, c: 5 }, { id: 3, c_value: 1 }], '{ name: c_value_2, source_name: "c", type: { nullable: int } }', "5"],
+  ["entry of a", [{ id: 1, a: [{ n: "A", o: [{ x: 1 }] }] }, { id: 2, a: [] }], '{ name: a_n, source_name: "a.n", type: { nullable: string } }', "A"],
+  ["entry of a", [{ id: 1, a: [{ n: "A", o: [{ x: 1 }] }] }, { id: 2, a: null }], '{ name: a_n, source_name: "a.n", type: { nullable: string } }', "A"],
+  // The list keeps its name, so nothing else can have it.
+  ["entry of the list", [{ id: 1, "line-items": 2, line_items: [{ sku: "a" }, { sku: "b" }] }], '{ name: line_items_2, source_name: "line-items", type: int }', "2"],
+  ["entry of the list", [{ id: 1, order_lines: "z", order: { lines: [{ x: 1 }] } }], "{ name: order_lines, type: string }", "z"],
   // Clinker knows both by one name.
   ["", [{ id: 1, a: { b: 1 }, "a.b": 2 }, { id: 2, a: { b: 3 } }], '{ name: a_b, source_name: "a.b", type: int, multiple: true }'],
   ["", [{ id: 1, a: { b: [1, 2] }, "a.b": 3 }, { id: 2, "a.b": 4 }], '{ name: a_b, source_name: "a.b", type: any, multiple: true }'],
 ];
-for (const [reading, records, line] of mixes)
+for (const [reading, records, line, value] of mixes)
   test(`${reading || "all"} of ${JSON.stringify(records)} loses nothing`, async ({ page, demo }) => {
     await begin(page, demo, "mixed.json", JSON.stringify(records));
     if (reading) {
@@ -93,7 +102,9 @@ for (const [reading, records, line] of mixes)
       await button(page, "Use this file").click();
     }
     await expect(row(page, "result")).toContainText(`${records.length} would be written`);
-    expect(await result(page)).toHaveLength(records.length);
+    const rows = await result(page);
+    expect(rows).toHaveLength(records.length);
+    if (value) expect(rows.flat()).toContain(value);
     expect(await written(page)).toContain(line);
   });
 
@@ -125,6 +136,20 @@ test("an element inside each record can give the records", async ({ page, demo }
   await button(page, "Use this file").click();
   await expect(row(page, "result")).toContainText("3 would be written");
   expect(await written(page)).toContain("{ name: items_item_sku, source_name: \"items.item.sku\", type: { nullable: string } }");
+});
+
+test("entries that Clinker cannot split are not offered", async ({ page, demo }) => {
+  await begin(page, demo, "parts.xml", '<all><r id="1"><e k="1">a<b>1</b>c</e><e k="2">d</e></r><r id="2"><e k="3">f</e></r></all>');
+  // There is one way to read the file, so nothing is asked.
+  await expect(row(page, "result")).toContainText("2 would be written");
+  await expect(asks(page)).toHaveCount(0);
+  expect(await written(page)).toContain("{ name: e, type: string, multiple: true }");
+});
+
+test("a field without a name inside a list without a name is read", async ({ page, demo }) => {
+  await begin(page, demo, "blank.json", '[{"id":1,"":[{"":5,"a":2}]}]');
+  await asks(page).getByRole("radio").last().check();
+  await expect(asks(page)).toContainText("Fields: id, ");
 });
 
 test("columns without separators are marked and named", async ({ page, demo }) => {
