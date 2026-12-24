@@ -24,7 +24,7 @@ import { Steps } from "./Steps";
 import type { Mark } from "./Steps";
 import { useCompiled, useRuns } from "./useRuns";
 import type { Inputs } from "./useRuns";
-import { again, count, does, fails, hasProblem, list, outcome, place, rejection } from "./words";
+import { again, count, does, fails, hasProblem, list, outcome, place, reason, rejection } from "./words";
 import { YamlPane, units } from "./YamlPane";
 import type { Problem } from "./YamlPane";
 import { at, string } from "./yaml";
@@ -95,7 +95,7 @@ function whyRefused(why: Refused["refused"]): [string, string?] {
     const { first, rejected, failure, varies } = why.together;
     const value = first.value ? ` (${first.value})` : "";
     return [
-      (failure ? `${fails(varies)}. ${failure.split("\n")[0]} ` : "") + "Stage counts cannot be shown for this data. In this pipeline one failed record also rejects the others in its group or file.",
+      (failure ? `${fails(varies)}. ${reason(failure)} ` : "") + "Stage counts cannot be shown for this data. In this pipeline one failed record also rejects the others in its group or file.",
       `The first failure is record ${count(first.row)}${first.origin && first.origin !== first.stage ? ` of ${first.origin}` : ""} at ${place(first.stage)}: ${rejection(first.reason, first.field, !!first.value)}${value}. ${count(rejected)} ${rejected === 1 ? "record" : "records"} ${varies ? `${rejected === 1 ? "was" : "were"} rejected in this test. ${again(varies)}` : "would be rejected."}`,
     ];
   }
@@ -436,7 +436,7 @@ export function Workbench({
           </span>
         ) : failure ? (
           <span>
-            <strong>{fails(varies)}.</strong> No output would be finished. {failure.split(/\n/)[0]} {again(varies)}
+            <strong>{fails(varies)}.</strong> No output would be finished. {reason(failure)} {again(varies)}
           </span>
         ) : (
           <span>

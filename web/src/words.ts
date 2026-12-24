@@ -190,6 +190,28 @@ export const again = (varies: Varies) =>
         : "";
 
 /** That a draft fails, said no more firmly than is known. */
+const NEEDED: { [type: string]: string } = {
+  Int: "a whole number",
+  Float: "a number",
+  Decimal: "a number",
+  Bool: "true or false",
+  Date: "a date",
+  DateTime: "a date and time",
+};
+
+/** Why a run ended. The engine reports a value of the wrong type as a list of
+ * details; any other message is a sentence already. */
+export function reason(failure: string) {
+  const line = failure.split("\n")[0];
+  const m = /\[E126\] source="([^"\\]*)" .*?\brow=(\d+) .*?field="([^"\\]*)" declared_type=(?:Nullable\()?(\w+)\)? preview="([^"\\]*)" original_bytes=(\d+):/.exec(line);
+  const type = m && NEEDED[m[4]];
+  if (!type) return line;
+  const [, source, row, field, , value, bytes] = m;
+  // A long value is cut short in the message.
+  const whole = new TextEncoder().encode(value).length === Number(bytes);
+  return `Record ${row} of ${source} ${value ? `has ${whole ? `"${value}"` : "a value"} in ${field}, which is not ${type}` : `has nothing in ${field}, which must be ${type}`}.`;
+}
+
 export const fails = (varies: Varies) => (varies ? "This run failed" : "This run would fail");
 
 /** Outcomes that mean something went wrong, not that a rule was applied. */

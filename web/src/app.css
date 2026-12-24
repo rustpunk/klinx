@@ -48,8 +48,8 @@ textarea { width: 100%; resize: vertical; display: block; field-sizing: content;
 ::placeholder { color: var(--text-3); opacity: 1; }
 :focus-visible { outline: 2px solid var(--draft-text); outline-offset: 2px; }
 [aria-invalid] { border-color: var(--problem-text); }
-.primary:is(button, .button) { background: var(--text); color: var(--on-text); border-color: var(--text); }
-.primary:is(button, .button):hover:not(:disabled) { background: var(--text-2); }
+.primary:where(button, .button) { background: var(--text); color: var(--on-text); border-color: var(--text); }
+.primary:where(button, .button):hover:not(:disabled) { background: var(--text-2); }
 button.primary:disabled { background: var(--fill-2); color: var(--text-3); border-color: var(--line-1); }
 button.link {
   min-height: 24px; padding: 0; border: 0; background: none; font-weight: 400;

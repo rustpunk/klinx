@@ -1,12 +1,12 @@
 import { expect, test } from "@playwright/test";
 import { readdirSync, readFileSync } from "node:fs";
 import { insert, insertBefore, insertSource, note, onError, option, removable, remove, setting } from "../src/edits";
-import { besides, condition, crowded, expression, read, rename, rewritten, sets, setStatement, statements, typed } from "../src/pipeline";
+import { besides, condition, crowded, expression, read, rename, rewritten, sets, setStatement, statements, typed, uncut } from "../src/pipeline";
 import { addValue, at, contentEnd, dropValue, insertItem, parse, removeItem, scalar, setKey, setLiteral, setScalar, string } from "../src/yaml";
 import type { Mapping, Scalar, Sequence } from "../src/yaml";
 import { lanes } from "../src/lanes";
 import { readCsv, records, source, starter, stepName } from "../src/start";
-import { does, share } from "../src/words";
+import { does, reason, share } from "../src/words";
 
 const folder = new URL("../../examples/pipelines/", import.meta.url);
 const examples = readdirSync(folder)
@@ -780,4 +780,24 @@ test("a pipeline started from a file reads back, and takes another input", () =>
     expect(read(next)!.stages.length).toBe(before.stages.length + 1);
   }
   expect(insertSource(text, pipeline, "result", source("result", "x.csv", csv))).toBeUndefined();
+});
+
+test("a division that loses its decimals is pointed out", () => {
+  const fields = [{ name: "n", type: "int" }, { name: "m", type: "int?" }, { name: "f", type: "float" }];
+  expect(uncut("n / 10", fields)).toBe("n.to_float() / 10");
+  expect(uncut("f + m/n", fields)).toBe("m.to_float() / n");
+  for (const kept of ["n / 10.0", "f / 10", "n / f", "n.to_float() / 10", "a.n / 10", 'concat("n / 10")', "n * 10", "n / m.to_float()"])
+    expect(uncut(kept, fields), kept).toBeUndefined();
+});
+
+test("why a run ended is said in plain words where the engine lists details", () => {
+  const say = (type: string, value: string, bytes = value.length) =>
+    reason(`format error: invalid record at row 24: [E126] source="readings" file="./r.csv" row=24 column=4 field="celsius" declared_type=${type} preview="${value}" original_bytes=${bytes}: value cannot be parsed as ${type}`);
+  expect(say("Float", "n/a")).toBe('Record 24 of readings has "n/a" in celsius, which is not a number.');
+  expect(say("Nullable(Int)", "x")).toBe('Record 24 of readings has "x" in celsius, which is not a whole number.');
+  expect(say("Date", "")).toBe("Record 24 of readings has nothing in celsius, which must be a date.");
+  expect(say("Bool", "aaa…", 400)).toBe("Record 24 of readings has a value in celsius, which is not true or false.");
+  // Anything else stays as the engine says it.
+  expect(say("Array", "x")).toContain("[E126]");
+  expect(reason("no match\nmore")).toBe("no match");
 });

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { TestRow } from "./Conditions";
+import { Cut, TestRow } from "./Conditions";
 import { freeName, insert, insertBefore } from "./edits";
 import { APART } from "./StageForm";
 import type { FormProps } from "./StageForm";
@@ -28,6 +28,8 @@ const BASE: { [k in Kind]: string } = {
 
 /** What to do about a field that expressions cannot name. */
 const PLAIN = "Give it a name of letters, numbers and _ in the fields of its input first. There, source_name can say what the file calls it.";
+/** Bring a panel that opened below the edge into view. */
+const shown = (panel: HTMLElement | null) => panel?.scrollIntoView({ block: "nearest" });
 
 export function AddStep(props: FormProps) {
   const { pipeline, stage, text, fieldsOf, onEdit } = props;
@@ -112,7 +114,7 @@ export function AddStep(props: FormProps) {
   };
 
   return (
-    <section className="panel" aria-label="New step">
+    <section className="panel" aria-label="New step" ref={shown}>
       <Tabs label="Kind of step" options={kinds} value={kind} onChange={setKind} />
       {stage.ports.length > 0 && (
         <label className="row">
@@ -145,6 +147,7 @@ export function AddStep(props: FormProps) {
           />
         </div>
       )}
+      {kind === "calculate" && <Cut source={value} fields={fields} />}
       {kind === "total" && (
         <label className="row">
           <span className="line-label">One group for each</span>

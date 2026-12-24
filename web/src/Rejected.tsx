@@ -9,7 +9,7 @@ import type { Host, Opened } from "./host";
 import { Entry, Line, Pager, Pick } from "./parts";
 import type { Pipeline, Stage } from "./pipeline";
 import { useAnswer } from "./useRuns";
-import { again, count, does, doubt, fails, isDigits, isQuiet, list, namesFile, place, rejection, sayRoute, show } from "./words";
+import { again, count, does, doubt, fails, isDigits, isQuiet, list, namesFile, place, reason, rejection, sayRoute, show } from "./words";
 import { at, stated, string } from "./yaml";
 
 type Props = {
@@ -83,7 +83,7 @@ function ErrorList({ host, opened, pipeline, trial, gone, onFilter, wide, stale 
     return (
       <Heading title={data.failure ? "No errors listed" : "No errors"}>
         {data.failure
-          ? `${stops ? "This pipeline stops at the first record that fails, so it lists no errors." : `${fails(data.varies)} before it lists any record.`} ${data.failure.split("\n")[0]}`
+          ? `${stops ? "This pipeline stops at the first record that fails, so it lists no errors." : `${fails(data.varies)} before it lists any record.`} ${reason(data.failure)}`
           : "No record failed with this test data."}{" "}
         {again(data.varies)}
       </Heading>
@@ -91,7 +91,7 @@ function ErrorList({ host, opened, pipeline, trial, gone, onFilter, wide, stale 
   return (
     <>
       <Heading title={`${count(data.all)} ${data.all === 1 ? "error" : "errors"}`}>
-        {data.failure && `${fails(data.varies)}, so it would finish no output and no errors file. ${data.failure.split("\n")[0]} `}
+        {data.failure && `${fails(data.varies)}, so it would finish no output and no errors file. ${reason(data.failure)} `}
         {!data.failure && named.length > 0 && `${data.varies ? "This test listed" : "A real run would list"} ${list(named.map((f) => `${count(f.rows)} in ${file(f.path!)}`))}. `}
         {!data.failure && unlisted > 0 && `${named.length ? count(unlisted) : unlisted === 1 ? "It" : "They"} would be left out without being listed, because no file is named for ${unlisted === 1 ? "it" : "them"}. `}
         {along > 0 && `${count(along)} did not fail but ${along === 1 ? "is" : "are"} rejected along with a record that did. `}

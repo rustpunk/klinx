@@ -53,7 +53,9 @@ function download(name: string, text: string) {
 }
 
 /** A pipeline that is in no file yet. */
-function Fresh({ host, started, save, notice, onDirty, onLeave }: { host: Host; started: Started; save: SaveState; notice?: React.ReactNode; onDirty: (dirty: boolean) => void; onLeave: () => void }) {
+function Fresh({ host, started, save, downloads, notice, onDirty, onLeave }: { host: Host; started: Started; save: SaveState; downloads?: boolean; notice?: React.ReactNode; onDirty: (dirty: boolean) => void; onLeave: () => void }) {
+  const [kept, setKept] = useState(false);
+  const leave = kept ? "Leave this new pipeline? Changes made after you downloaded it will be lost." : "Leave this new pipeline? It is not saved, so it will be lost.";
   return (
     <Workbench
       fresh
@@ -63,8 +65,20 @@ function Fresh({ host, started, save, notice, onDirty, onLeave }: { host: Host; 
       onDirty={onDirty}
       file={<h1 className="code">{started.name}</h1>}
       notice={notice}
-      account={<button onClick={() => confirm("Leave this new pipeline? It is not saved, so it will be lost.") && onLeave()}>Leave</button>}
-      save={save}
+      account={<button onClick={() => confirm(leave) && onLeave()}>Leave</button>}
+      save={{
+        ...save,
+        act: (text, inputs) => {
+          save.act(text, inputs);
+          if (downloads) setKept(true);
+        },
+        note: (
+          <>
+            <p role="status" className="hint">{kept && `Downloaded ${started.name}. Download it again after you change more.`}</p>
+            {save.note}
+          </>
+        ),
+      }}
     />
   );
 }
@@ -99,6 +113,7 @@ function Demo() {
         started={started}
         onDirty={setDirty}
         onLeave={() => setStarted(undefined)}
+        downloads
         save={{ label: "Download the pipeline", act: (text) => download(started.name, text), note: demoNote }}
       />
     );
@@ -265,6 +280,7 @@ function Workspace() {
         notice={failed}
         onDirty={setDirty}
         onLeave={() => setStarted(undefined)}
+        downloads={!to}
         save={
           to
             ? {

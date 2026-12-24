@@ -196,6 +196,9 @@ test("a pipeline is started from a file, joined with another, and kept until it 
   await button(page, "Look up").click();
   await button(page, "Add step").click();
   await expect(row(page, "look_up")).toContainText("2 matched");
+  // On the dark bar, the main button is the light one.
+  const [bar, main] = await Promise.all([page.locator("header"), button(page, "Save this pipeline")].map((l) => l.evaluate((e) => getComputedStyle(e).backgroundColor)));
+  expect(main).not.toBe(bar);
   await button(page, "Save this pipeline").click();
   await expect(details(page).getByRole("heading")).toHaveText("A new pipeline");
   const file = page.waitForEvent("download");
@@ -203,6 +206,7 @@ test("a pipeline is started from a file, joined with another, and kept until it 
   const kept = await file;
   expect(kept.suggestedFilename()).toBe("lines.yaml");
   expect(readFileSync(await kept.path(), "utf8")).toContain('{ name: line_no, source_name: "Line No", type: int }');
+  await expect(details(page).getByRole("status")).toContainText("Downloaded lines.yaml.");
   page.once("dialog", (d) => void d.accept());
   await button(page, "Leave").click();
   await expect(page.getByLabel("Pipeline")).toHaveValue("order_fulfillment.yaml");
@@ -1194,7 +1198,7 @@ test("errors and records held back by rules are listed apart, with where they go
     const rows = ["id,day,minutes,status", "1,2026-01-01,30,done", "2,2026-01-02,an hour,done", "3,2026-01-03,20,cancelled", "4,2026-01-04,500,done", ...bad];
     await row(page, "visits").locator("input[type=file]").setInputFiles({ name: "visits.csv", mimeType: "text/csv", buffer: Buffer.from(rows.join("\n")) });
     // With no errors file, one record its source cannot read stops the run.
-    await expect(page.locator(".run")).toContainText("This run would fail.");
+    await expect(page.locator(".run")).toContainText('This run would fail. No output would be finished. Record 2 of visits has "an hour" in minutes, which is not a whole number.');
     const view = details(page);
     await row(page, "visits").locator(".stage-name").click();
     await expect(view).toContainText("This run would fail, so it would finish no output and no errors file.");

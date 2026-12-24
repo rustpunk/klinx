@@ -413,6 +413,15 @@ export function typed({ date: _, decimal, ...test }: Test, type?: string): Test 
   return { ...test, text: true };
 }
 
+/** A division of a whole-number field by a whole number, which the engine cuts
+ * to a whole number, written so that it keeps the decimals. */
+export function uncut(source: string, fields: { name: string; type?: string }[]) {
+  const whole = (name: string) => /^(int|integer)\??$/i.test(fields.find((f) => f.name === name)?.type ?? "");
+  const code = source.replace(new RegExp(TEXT, "g"), '""');
+  for (const [, a, b] of code.matchAll(/(?<![\w.])([A-Za-z_]\w*)\s*\/\s*(\w+)(?![\w.(])/g))
+    if (whole(a) && (/^\d+$/.test(b) || whole(b))) return `${a}.to_float() / ${b}`;
+}
+
 /** `a.x == b.x` pairs of a lookup, or undefined for any other rule. */
 export function matches(where: string) {
   const found: [string, string][] = [];

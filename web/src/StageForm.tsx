@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import type { Counted, Used } from "./api";
-import { Conditions } from "./Conditions";
+import { Conditions, Cut } from "./Conditions";
 import type { Field } from "./Conditions";
 import { AddStep } from "./AddStep";
 import { note, option, removable, remove, setting } from "./edits";
@@ -105,7 +105,8 @@ function Fields_({ props, group = false }: { props: FormProps; group?: boolean }
         const set = (fn: string, field: string) => put(s, `emit ${s.name} = ${fn}(${fn === "count" ? "*" : field})`);
         const other = total && total[2] !== "*" ? total[2] : (arriving[0]?.name ?? "");
         return (
-          <div className="assign" key={s.name}>
+          <Fragment key={s.name}>
+          <div className="assign">
             <Entry
               label={`Name of ${s.name}`}
               value={s.name!}
@@ -135,6 +136,8 @@ function Fields_({ props, group = false }: { props: FormProps; group?: boolean }
               Remove
             </button>
           </div>
+          {!group && <Cut source={s.body} fields={arriving} />}
+          </Fragment>
         );
       })}
       {!made.length && <span className="hint">None yet.</span>}

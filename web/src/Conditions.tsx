@@ -1,4 +1,4 @@
-import { DATE, besides, condition, expression, isDate, isNumber, nameable, typed } from "./pipeline";
+import { DATE, besides, condition, expression, isDate, isNumber, nameable, typed, uncut } from "./pipeline";
 import type { Condition, Setting, Test } from "./pipeline";
 import { Entry, Pick } from "./parts";
 import { OPS, noValue } from "./words";
@@ -6,6 +6,16 @@ import { OPS, noValue } from "./words";
 export type Field = { name: string; type?: string };
 
 const ORDERED = new Set([">=", ">", "<=", "<"]);
+
+export function Cut({ source, fields }: { source: string; fields: Field[] }) {
+  const better = uncut(source, fields);
+  if (!better) return null;
+  return (
+    <p className="hint">
+      A whole number divided by a whole number loses its decimals. To keep them, write <span className="code">{better}</span>.
+    </p>
+  );
+}
 
 export function TestRow({
   test,
