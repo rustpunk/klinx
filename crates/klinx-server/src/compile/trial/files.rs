@@ -344,7 +344,9 @@ fn folder_is_open(source: &SourceConfig) -> bool {
         .glob
         .as_deref()
         .and_then(|glob| glob.rsplit_once('/'));
-    source.regex.is_some() || folder.is_some_and(|(folder, _)| folder.contains(['*', '?', '[']))
+    // `[[]` is how a pattern writes a bracket in the name of a folder.
+    let open = |folder: &str| folder.replace("[[]", "").contains(['*', '?', '[']);
+    source.regex.is_some() || folder.is_some_and(|(folder, _)| open(folder))
 }
 
 /// How many folders to try for one pattern.
@@ -561,6 +563,8 @@ mod tests {
     fn a_pattern_says_whether_it_settles_the_folder() {
         for (reads, open) in [
             ("path: ./in/x.csv", false),
+            ("glob: './in [[]new]/*.csv'", false),
+            ("glob: './in [new]/*.csv'", true),
             ("paths: [./a/x.csv, ./b/y.csv]", false),
             ("glob: '*.csv'", false),
             ("glob: ./in/may_*.csv", false),

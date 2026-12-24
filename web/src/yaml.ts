@@ -338,7 +338,8 @@ export function insertPair(text: string, map: Mapping, entry: string) {
     const end = last?.to ?? map.from + 1;
     return text.slice(0, end) + (last ? ", " : " ") + entry + (last ? "" : " ") + text.slice(end);
   }
-  if (!last) return;
+  // Beside a key that is written as `? key`, another would need the same.
+  if (!last || /(^|[\r\n])[ \t-]*\?[ \t]*$/.test(text.slice(0, last.from)) || /^\?\s/.test(text.slice(last.from))) return;
   const eol = newline(text);
   const pad = indentAt(text, last.from);
   const block = entry

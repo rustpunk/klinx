@@ -361,6 +361,10 @@ test("blank lines that belong to a text stay in it", () => {
   // Without a line break at the end of the file, a text has none either.
   for (const [mark, now] of [["|", "|-"], ["|+", "|-"], [">", ">-"], ["|2", "|2-"], ["|- # why", "|- # why"], ["| # why", "|- # why"]])
     expect(setKey(`a: ${mark}\n  one`, parse(`a: ${mark}\n  one`) as Mapping, "b", "2"), mark).toBe(`a: ${now}\n  one\nb: 2`);
+  for (const text of ["a:\n  ? b\n  : 1\n", "? a\n: 1\n"]) {
+    const node = parse(text) as Mapping;
+    expect(setKey(text, (at(node, "a") as Mapping).kind === "map" ? (at(node, "a") as Mapping) : node, "c", "2"), text).toBeUndefined();
+  }
   const end = "a:\r\n  b: |+\r\n    one\r\n\r\n";
   expect(setKey(end, at(parse(end), "a") as Mapping, "c", "2")).toBe(`${end}  c: 2\r\n`);
 });

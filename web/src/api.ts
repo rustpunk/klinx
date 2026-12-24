@@ -205,6 +205,8 @@ export type ChannelPage = {
   hidden_values?: number;
   /** Why no run starts in the whole workspace. */
   stopped?: string | null;
+  /** How many entries Clinker accepts, if the workspace file has as many. */
+  full?: number | null;
 };
 /** What is wrong for these channels, or worth knowing. The key is the same for
  * messages that differ only in the name of the channel. */

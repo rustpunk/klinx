@@ -194,7 +194,7 @@ export function ChooseChannel({ host, opened, chosen, onChoose, onCheck, onClose
         <h2 id="channels" className="grow">
           {adding ? "New channel" : "Choose a channel"}
         </h2>
-        {opened.edit_channels && pipeline && !adding && <button onClick={() => setAdding(true)}>New channel</button>}
+        {opened.edit_channels && pipeline && !adding && !page?.full && <button onClick={() => setAdding(true)}>New channel</button>}
         <button onClick={() => dialog.current?.close()}>Close</button>
       </div>
       {adding ? (
@@ -209,6 +209,9 @@ export function ChooseChannel({ host, opened, chosen, onChoose, onCheck, onClose
         />
       ) : null}
       {page?.stopped && !adding && <p className="problem-text wrap">{page.stopped}</p>}
+      {opened.edit_channels && page?.full && !page.stopped && !adding && (
+        <p className="hint">No channel can be added. clinker.toml lists {count(page.full)} channels, pipelines and other files, and this version of Clinker accepts no more.</p>
+      )}
       {adding ? null : page && pipeline === null ? (
         <p>The workspace file, clinker.toml, does not list this pipeline, so no channel can run it.</p>
       ) : page && !total ? (

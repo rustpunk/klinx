@@ -1115,6 +1115,18 @@ test("a source that finds its files by a pattern is tested with several", async 
     await expect(folder).toHaveValue("Z:\\in");
     await expect(names).toHaveValue("may_*.csv");
     await expect(form.locator(".files li")).toHaveText(["Z:\\in\\may_1.csv", "Z:\\in\\may_2.csv"]);
+    // In a pattern, a bracket would stand for some characters.
+    await folder.fill("Z:\\in [new]");
+    await folder.press("Enter");
+    await expect(folder).toHaveValue("Z:\\in [new]");
+    await expect(names).toHaveValue("may_*.csv");
+    await expect(form.locator(".files li")).toHaveText(["Z:\\in [new]\\may_1.csv", "Z:\\in [new]\\may_2.csv"]);
+    await names.fill("may_?.csv");
+    await names.press("Enter");
+    await expect(folder).toHaveValue("Z:\\in [new]");
+    await names.fill("may_*.csv");
+    await names.press("Enter");
+    await expect(page.locator(".run")).not.toContainText("is a guess");
     await folder.fill("/mnt/share/in");
     await folder.press("Enter");
     await expect(page.locator(".run")).not.toContainText("is a guess");
