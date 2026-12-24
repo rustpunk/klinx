@@ -43,8 +43,12 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
             let origin = format!("http://{}", listener.local_addr()?);
             let frontend = web(Path::new(assets), "demo")?;
             let router = service::demo::router(origin.clone()).merge(frontend);
+            let stopped = stopped()?;
             eprintln!("Open {origin}/");
-            axum::serve(listener, router).await?;
+            // Lets a running test finish, which removes its files.
+            axum::serve(listener, router)
+                .with_graceful_shutdown(stopped)
+                .await?;
             return Ok(());
         }
         [mode, assets, config] if mode == "--oidc" || visitor => {
@@ -253,23 +257,31 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         }
         host = host.with_provider(provider);
     }
-    use tokio::signal::unix::{SignalKind, signal};
-    let mut interrupt = signal(SignalKind::interrupt())?;
-    let mut terminate = signal(SignalKind::terminate())?;
+    let stopped = stopped()?;
     let (router, shutdown) = host.into_server();
     let router = router.merge(frontend);
     eprintln!("Open {origin}/");
     axum::serve(listener, router)
         .with_graceful_shutdown(async move {
-            tokio::select! {
-                _ = interrupt.recv() => {},
-                _ = terminate.recv() => {},
-            }
+            stopped.await;
             shutdown();
         })
         .await?;
     drop(credentials);
     Ok(())
+}
+
+/// Waits until the server is asked to stop.
+fn stopped() -> io::Result<impl Future<Output = ()>> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let mut terminate = signal(SignalKind::terminate())?;
+    Ok(async move {
+        tokio::select! {
+            _ = interrupt.recv() => {},
+            _ = terminate.recv() => {},
+        }
+    })
 }
 
 struct Credential(PathBuf);

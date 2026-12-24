@@ -25,7 +25,7 @@ fn apart(most: u64, pass: Pass, request: &Request) -> std::io::Result<Vec<u8>> {
     let folder = std::env::temp_dir().join(format!("klinx-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir(&folder)?;
     std::fs::write(
-        folder.join("in"),
+        folder.join("klinx_in"),
         serde_json::to_vec(&(most, pass, request))?,
     )?;
     let ended = std::process::Command::new(std::env::current_exe()?)
@@ -36,7 +36,7 @@ fn apart(most: u64, pass: Pass, request: &Request) -> std::io::Result<Vec<u8>> {
         .env(APART, &folder)
         .current_dir(&folder)
         .output();
-    let bytes = std::fs::read(folder.join("out"));
+    let bytes = std::fs::read(folder.join("klinx_out"));
     std::fs::remove_dir_all(&folder)?;
     let ended = ended?;
     assert!(ended.status.success(), "{ended:?}");
@@ -50,8 +50,8 @@ fn worker() {
         return;
     };
     let (most, pass, request): (u64, Pass, Request) =
-        serde_json::from_slice(&std::fs::read(folder.join("in")).unwrap()).unwrap();
-    let out = std::fs::File::create(folder.join("out")).unwrap();
+        serde_json::from_slice(&std::fs::read(folder.join("klinx_in")).unwrap()).unwrap();
+    let out = std::fs::File::create(folder.join("klinx_out")).unwrap();
     evaluate_within(most, pass, &request, &folder, out).unwrap();
 }
 
@@ -1497,13 +1497,104 @@ fn a_split_output_needs_no_folder_and_can_still_fail() {
         ))
     };
     let data = [("visits", "id,day\n1,a\n2,a\n3,b\n")];
-    let named = "{ max_records: 2, naming: 'more/{stem}_{seq:02}.{ext}' }";
+    let named = "{ max_records: 2, naming: 'part_{stem}_{seq:02}.{ext}' }";
     let capture = run(&draft(named), &data);
     is(&capture.summary(&[]).unwrap(), "parts", &[("written", 3)]);
     let strict = "{ max_records: 1, group_key: day, oversize_group: error }";
     let failure = attempt(&draft(strict), &data).unwrap().failure.unwrap();
     let place = std::env::temp_dir();
     assert!(!failure.contains(place.to_str().unwrap()), "{failure}");
+}
+
+/// Which files a run writes is known only once it does. The command line
+/// refuses each of these at that point.
+#[test]
+fn files_of_a_run_that_get_in_each_others_way_fail_it() {
+    let rows = "id,n\n1,1\n2,2\n3,x\n";
+    let failure = |errors: &str, outputs: &[(&str, &str)]| {
+        let mut nodes = source("visits", &[("id", "string"), ("n", "string")]);
+        nodes += "  - type: transform\n    name: number\n    input: visits\n    config: { cxl: 'emit m = n.to_int()' }\n";
+        for (index, (path, more)) in outputs.iter().enumerate() {
+            nodes += &format!(
+                "  - type: sink\n    name: o{index}\n    input: number\n    config: {{ name: o{index}, type: csv, path: '{path}'{more} }}\n"
+            );
+        }
+        let text = format!(
+            "pipeline: {{ name: t }}\nerror_handling: {{ strategy: continue, dlq: {{ path: '{errors}' }} }}\nnodes:\n{nodes}"
+        );
+        attempt(&text, &[("visits", rows)]).unwrap().failure
+    };
+    let fails = |errors: &str, outputs: &[(&str, &str)], why: &str| {
+        let found = failure(errors, outputs);
+        assert!(
+            found.as_ref().is_some_and(|f| f.contains(why)),
+            "{errors} {outputs:?}: {found:?}"
+        );
+    };
+    let split = ", split: { max_records: 1 }";
+    let part = ", split: { max_records: 1, naming: 'part_{seq:04}.{ext}' }";
+    let clash = "output destination collision";
+    fails("./e.csv", &[("./x.csv", part), ("./y.csv", part)], clash);
+    fails(
+        "./e.csv",
+        &[("./x.csv", split), ("./x_0002.csv", "")],
+        clash,
+    );
+    fails("./x_0001.csv", &[("./x.csv", split)], clash);
+    // The third part is never started.
+    let apart = [("./x.csv", split), ("./x_0003.csv", "")];
+    assert_eq!(failure("./e.csv", &apart), None);
+    let numbered =
+        ", if_exists: unique_suffix, split: { max_records: 1, naming: 'part_{seq:04}.{ext}' }";
+    let both = [("./x.csv", numbered), ("./y.csv", numbered)];
+    assert_eq!(failure("./e.csv", &both), None);
+    let meta = [("./x.csv", ", write_meta: true"), ("./x.csv.meta.json", "")];
+    fails("./e.csv", &meta, clash);
+    for folder in ["./out/", ".", ""] {
+        fails(folder, &[("./x.csv", "")], "names a folder and not a file");
+    }
+    fails("./out", &[("./out/x.csv", "")], "is a folder");
+    let elsewhere = ", split: { max_records: 1, naming: 'more/{stem}_{seq:04}.{ext}' }";
+    fails("./e.csv", &[("./x.csv", elsewhere)], "");
+    let below = [("./x.csv", elsewhere), ("./more/below/y.csv", "")];
+    fails("./e.csv", &below, "in a folder that no output names");
+    // An output that replaces the file it was read from is allowed.
+    assert_eq!(failure("./e.csv", &[("./visits.csv", "")]), None);
+    // No record is listed, so no file is made.
+    let text = pipeline(&(source("visits", &[("id", "string")]) + &sink("out", "visits"))).replace(
+        "strategy: continue",
+        "strategy: continue, dlq: { path: ./out/ }",
+    );
+    assert!(text.contains("dlq:"));
+    assert!(run(&text, &[("visits", "id\n1\n")]).failure.is_none());
+}
+
+/// An output can have a file for each source file. A test has the records of
+/// the first only, but the names of all.
+#[test]
+fn an_output_for_each_source_file_is_named_after_it() {
+    let failure = |files: &str, path: &str, other: &str| {
+        let text = pipeline(
+            &(source("visits", &[("id", "string")])
+                .replace("path: ./visits.csv", &format!("paths: [{files}]"))
+                + &sink("out", "visits").replace("./out.csv", path)
+                + &sink("other", "visits").replace("./other.csv", other)),
+        );
+        assert!(text.contains("paths:"));
+        let rows = [("visits", "id\n1\n2\n")];
+        attempt(&text, &rows).unwrap().failure
+    };
+    let two = "./may.csv, ./june.csv";
+    let each = "'./{source_file}_out.csv'";
+    assert_eq!(failure(two, each, "./other.csv"), None);
+    let taken = failure(two, each, "./june_out.csv").unwrap();
+    assert!(taken.contains("output destination collision"), "{taken}");
+    let parts = "'./{source_file}_out.csv', split: { max_records: 1 }";
+    assert_eq!(failure(two, parts, "./may_out_0003.csv"), None);
+    let taken = failure(two, parts, "./may_out_0002.csv").unwrap();
+    assert!(taken.contains("output destination collision"), "{taken}");
+    let same = failure("./a/may.csv, ./b/may.csv", each, "./other.csv").unwrap();
+    assert!(same.contains("for two source files"), "{same}");
 }
 
 #[test]

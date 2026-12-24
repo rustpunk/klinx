@@ -141,6 +141,8 @@ fn settings_need(text: &str, config: &PipelineConfig) -> Option<Needs> {
         let sources = d.per_source.values().filter_map(|s| s.path.as_deref());
         d.path.as_deref().into_iter().chain(sources)
     });
+    // An empty path fails only a run that lists an error in it.
+    let errors = errors.filter(|path| !path.is_empty());
     let all_relative = spool.chain(errors).all(relative);
     (!all_relative).then_some(Needs::Path)
 }

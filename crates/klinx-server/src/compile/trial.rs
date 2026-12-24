@@ -15,14 +15,24 @@ use super::*;
 use clinker_exec::{
     dlq::{DlqArtifact, DlqBucketTarget, DlqRowWriter, DlqSink},
     executor::{MemoryTestOverrides, PipelineExecutor, PipelineRunParams, WriterRegistry},
+    output::{
+        attempt::{ArtifactKind, ArtifactRegistration, MANIFEST_MAX_ARTIFACTS},
+        containment::PromotionDisposition,
+        open::append_suffix_before_ext,
+        sidecar::OutputSidecar,
+        staging::OutputStagingRegistry,
+    },
 };
 use clinker_plan::{
     config::{
-        DlqConfig, DlqGranularity, IfExistsPolicy, NodeInput, NullOrder, SortFieldSpec,
+        ConfigError, DlqConfig, DlqGranularity, IfExistsPolicy, NodeInput, NullOrder,
+        SortFieldSpec, SourceConfig,
         path_template::{TemplateContext, resolve_output_path_templates_in_place},
         pipeline_node::{MatchMode, OnMiss},
     },
     error::PipelineError,
+    plan::{execution::PlanNode, properties::PartitioningKind},
+    security::validate_path,
 };
 use klinx_core::snapshot::Needs;
 use serde::{Deserialize, Serialize};
@@ -49,6 +59,9 @@ pub(crate) const MAX_INPUT: u64 = 32 * MIB;
 /// what does not fit in memory and the parts of split outputs.
 const MAX_SPILL: u64 = 1024 * MIB;
 const MAX_FILES: usize = 20_000;
+/// The longest file name, in bytes, that the engine can still extend into the
+/// names of its own temporary files.
+const MAX_NAME: usize = 200;
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Request {
@@ -381,8 +394,10 @@ fn run(most: u64, pass: Pass, request: &Request, root: &Path) -> Outcome {
     let named = config.clone();
     use_own_files(&mut config);
     let mut stages: Vec<Stage> = config.nodes.iter().map(|n| stage(&n.value)).collect();
+    let written = compile(&config)?;
     let data = Data {
         most,
+        per_file: per_file(&written),
         nodes: &named,
         inputs: &request.inputs,
         root,
@@ -390,7 +405,7 @@ fn run(most: u64, pass: Pass, request: &Request, root: &Path) -> Outcome {
     let handling = &config.error_handling;
     let mut tables: Vec<Shared> = vec![];
     let (wrote, found) = match pass {
-        Pass::Written => data.run(&compile(&config)?, &config, &[])?,
+        Pass::Written => data.run(&written, &config, &[])?,
         Pass::Rejected => {
             // Listing every rejected record changes no decision about them.
             // The limits are left out, because one would end the list early.
@@ -512,6 +527,8 @@ fn list_all(config: &mut PipelineConfig) {
 
 struct Data<'a> {
     most: u64,
+    /// Outputs with a file for each source file, and the source that has them.
+    per_file: HashMap<String, Option<String>>,
     nodes: &'a PipelineConfig,
     inputs: &'a BTreeMap<String, String>,
     root: &'a Path,
@@ -535,11 +552,7 @@ impl Data<'_> {
                     .ok_or_else(|| Refusal::MissingInput(header.name.clone()))?;
                 // Rules can read the name of the file, as `$source.file`.
                 let source = &config.source;
-                let named = source
-                    .path
-                    .as_ref()
-                    .or_else(|| source.paths.as_ref()?.first())
-                    .unwrap_or(&header.name);
+                let named = source_files(source).next().unwrap_or(&header.name);
                 readers.insert(
                     source.name.clone(),
                     clinker_exec::executor::single_file_reader(
@@ -551,25 +564,20 @@ impl Data<'_> {
         }
         let budget = Arc::new(Mutex::new(self.most));
         let full = Arc::<AtomicBool>::default();
-        let mut single: HashMap<String, Box<dyn Write + Send>> = HashMap::new();
-        for output in config.sink_configs() {
-            single.insert(
-                output.name.clone(),
-                match output
-                    .name
-                    .strip_prefix(TAP)
-                    .and_then(|n| n.strip_suffix("_out"))
-                    .and_then(|n| n.parse::<usize>().ok())
-                    .and_then(|index| tables.get(index))
-                {
-                    Some(rows) => Box::new(BufWriter::new(Table {
-                        rows: rows.clone(),
-                        left: budget.clone(),
-                        full: full.clone(),
-                    })),
-                    None => Box::new(io::sink()),
-                },
-            );
+        let files = Files::default();
+        let writers = match self.open(config, &files) {
+            Ok(writers) => writers,
+            Err(e) if exhausted(&e) => return Err(Refusal::Limit),
+            Err(e) => return Ok((Err(e.to_string()), vec![])),
+        };
+        let mut single = writers.single;
+        for (index, rows) in tables.iter().enumerate() {
+            let table = Table {
+                rows: rows.clone(),
+                left: budget.clone(),
+                full: full.clone(),
+            };
+            single.insert(format!("{TAP}{index}_out"), Box::new(BufWriter::new(table)));
         }
         let rejected = Arc::<Mutex<Found>>::default();
         let result = PipelineExecutor::run_plan_with_readers_writers(
@@ -577,8 +585,12 @@ impl Data<'_> {
             readers,
             WriterRegistry {
                 single,
-                dlq_sink: Some(Arc::new(Rejected(rejected.clone(), full.clone()))),
-                ..Default::default()
+                dlq_sink: Some(Arc::new(Rejected {
+                    found: rejected.clone(),
+                    full: full.clone(),
+                    files: files.clone(),
+                })),
+                ..writers
             },
             &PipelineRunParams {
                 execution_id: "test-run".into(),
@@ -590,7 +602,8 @@ impl Data<'_> {
                 spill_disk_cap_bytes: Some(MAX_SPILL),
                 ..Default::default()
             },
-        );
+        )
+        .and_then(|report| files.finish(config).map(|()| report));
         if full.load(Ordering::Relaxed) || result.as_ref().is_err_and(exhausted) {
             return Err(Refusal::Limit);
         }
@@ -599,6 +612,230 @@ impl Data<'_> {
             .map(|report| report.counters.records_written)
             .map_err(|e| e.to_string());
         Ok((wrote, found))
+    }
+
+    /// Take the names of the outputs, as the command line does before a run.
+    /// Their content is discarded.
+    fn open(
+        &self,
+        config: &PipelineConfig,
+        files: &Files,
+    ) -> Result<WriterRegistry, PipelineError> {
+        let mut result = WriterRegistry {
+            output_staging: files.register.clone(),
+            // The parts of split outputs are not needed after the run.
+            auto_commit_staged: false,
+            ..Default::default()
+        };
+        let sources: HashMap<_, _> = self.nodes.source_configs().map(|s| (&s.name, s)).collect();
+        for source in sources.values().flat_map(|s| source_files(s)) {
+            // They exist where the pipeline runs, so an output can meet them.
+            let folder = Path::new(source).parent().unwrap_or(Path::new(""));
+            let _ = std::fs::create_dir_all(folder);
+            let _ = File::create_new(source);
+        }
+        for path in errors_files(config) {
+            Files::folder(Path::new(path));
+            if names_folder(Path::new(path)) {
+                let _ = std::fs::create_dir_all(path);
+            }
+        }
+        let mut taken = vec![];
+        for output in config.sink_configs() {
+            if output.name.starts_with(TAP) {
+                continue;
+            }
+            let mut paths = vec![];
+            if let Some(source) = self.per_file.get(&output.name) {
+                let named = source.as_ref().and_then(|name| sources.get(name));
+                let (mut writers, mut places) = (HashMap::new(), HashMap::new());
+                for named in named.into_iter().flat_map(|s| source_files(s)) {
+                    let stem = Path::new(named).file_stem().and_then(|s| s.to_str());
+                    let path = output.render_runtime_path(stem.unwrap_or("source"), named)?;
+                    if paths.contains(&path) {
+                        return Err(PipelineError::Config(ConfigError::Validation(format!(
+                            "Output {:?} has the same path, {path}, for two source files.",
+                            output.name
+                        ))));
+                    }
+                    let key: Arc<str> = named.as_str().into();
+                    let sink: Box<dyn Write + Send> = Box::new(io::sink());
+                    writers.insert(key.clone(), sink);
+                    places.insert(key, path.clone());
+                    paths.push(path);
+                }
+                result.fan_out.insert(output.name.clone(), writers);
+                result.fan_out_paths.insert(output.name.clone(), places);
+            } else {
+                let sink = Box::new(io::sink());
+                result.single.insert(output.name.clone(), sink);
+                paths.push(output.render_runtime_path("<merged>", "<merged>")?);
+            }
+            for path in paths {
+                Files::folder(Path::new(&path));
+                // The engine names each part of a split output when it starts
+                // one.
+                if output.split.is_none() {
+                    taken.push((output, path));
+                }
+            }
+        }
+        for (output, path) in taken {
+            let (policy, width) = (output.if_exists, output.unique_suffix_width);
+            files.take(&output.name, Path::new(&path), policy, width)?;
+        }
+        Ok(result)
+    }
+}
+
+/// The files a source reads. A test has the content of one, the first.
+fn source_files(source: &SourceConfig) -> impl Iterator<Item = &String> {
+    source.path.iter().chain(source.paths.iter().flatten())
+}
+
+/// The outputs that write a file for each source file, with the source those
+/// files belong to. The command line finds that source by the same walk.
+fn per_file(plan: &clinker_plan::plan::CompiledPlan) -> HashMap<String, Option<String>> {
+    let dag = plan.dag();
+    let source = |start| {
+        let (mut at, mut from) = (start, None);
+        loop {
+            let mut near = dag
+                .graph
+                .neighbors_undirected(at)
+                .filter(|next| Some(*next) != from);
+            let next = match &dag.graph[at] {
+                PlanNode::Source { name, .. } => return Some(name.clone()),
+                PlanNode::Merge { .. } => return None,
+                PlanNode::Combine { .. } => near.find(|next| {
+                    dag.node_properties.get(next).is_some_and(|about| {
+                        matches!(
+                            about.partitioning.kind,
+                            PartitioningKind::FilePartitioned { .. }
+                        )
+                    })
+                }),
+                _ => near.next(),
+            }?;
+            (at, from) = (next, Some(at));
+        }
+    };
+    dag.graph
+        .node_indices()
+        .filter_map(|index| match &dag.graph[index] {
+            PlanNode::Sink {
+                name,
+                resolved: Some(about),
+                ..
+            } if about.fan_out_per_source_file => Some((name.clone(), source(index))),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The names of the files a run writes. Two of them can turn out the same only
+/// while it runs, so each is taken from the engine's own register, inside the
+/// private directory. Nothing is moved to its final name.
+#[derive(Clone, Default)]
+struct Files {
+    register: OutputStagingRegistry,
+    taken: Arc<Mutex<Vec<PathBuf>>>,
+}
+
+impl Files {
+    /// Make the folder a file goes in, and the one that the command line keeps
+    /// beside the files of a run. The engine reports what cannot be made.
+    fn folder(path: &Path) {
+        let _ = std::fs::create_dir_all(Self::beside(path));
+    }
+
+    fn beside(path: &Path) -> PathBuf {
+        let folder = path.parent().unwrap_or(Path::new(""));
+        folder.join(".clinker-attempts")
+    }
+
+    fn take(
+        &self,
+        name: &str,
+        path: &Path,
+        if_exists: IfExistsPolicy,
+        width: u8,
+    ) -> Result<(), PipelineError> {
+        let (path, _) = self.register.stage_output(name, if_exists, false, |n| {
+            Ok(match n {
+                None => path.to_owned(),
+                Some(n) => append_suffix_before_ext(
+                    path,
+                    &format!("-{n:0>width$}", width = usize::from(width)),
+                ),
+            })
+        })?;
+        Self::check(name, &path)?;
+        self.taken
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(path);
+        Ok(())
+    }
+
+    /// The command line keeps a list of its files, with limits of its own.
+    fn check(name: &str, path: &Path) -> Result<(), PipelineError> {
+        let invalid = |why| PipelineError::Config(ConfigError::Validation(why));
+        let leaf = path.file_name().unwrap_or_default().to_string_lossy();
+        let place = validate_path(path, &std::env::current_dir()?, path.is_absolute())
+            .map_err(|e| invalid(e.message))?;
+        let kind = ArtifactKind::Primary;
+        ArtifactRegistration::new(kind, name, leaf, place, PromotionDisposition::Replace)
+            .map(drop)
+            .map_err(|e| invalid(e.to_string()))
+    }
+
+    /// Whether the command line can list this many files of one run.
+    fn listed(count: usize) -> Result<(), PipelineError> {
+        if count <= MANIFEST_MAX_ARTIFACTS {
+            return Ok(());
+        }
+        Err(PipelineError::Config(ConfigError::Validation(format!(
+            "The run writes {count} files, and one run can write {MANIFEST_MAX_ARTIFACTS} at most."
+        ))))
+    }
+
+    /// Check what the command line does once the engine is done.
+    fn finish(&self, config: &PipelineConfig) -> Result<(), PipelineError> {
+        let invalid = |why| PipelineError::Config(ConfigError::Validation(why));
+        let mut parts = vec![];
+        for output in config.sink_configs() {
+            let written = self.register.pending_paths(&output.name);
+            if output.write_meta {
+                for path in &written {
+                    let about = format!("metadata sidecar for output {:?}", output.name);
+                    let path = OutputSidecar::sidecar_path(path);
+                    self.take(&about, &path, IfExistsPolicy::Overwrite, 0)?;
+                }
+            }
+            if output.split.is_some() {
+                for path in &written {
+                    Self::check(&output.name, path)?;
+                    // A naming rule can add a folder to the path of its output.
+                    if !Self::beside(path).is_dir() {
+                        return Err(invalid(format!(
+                            "{} is in a folder that no output names.",
+                            path.display()
+                        )));
+                    }
+                }
+                parts.extend(written);
+            }
+        }
+        parts.extend_from_slice(&self.taken.lock().unwrap_or_else(|e| e.into_inner()));
+        Self::listed(parts.len())?;
+        match parts.iter().find(|path| path.is_dir()) {
+            Some(path) => Err(invalid(format!(
+                "{} is a folder, so no file can have that name.",
+                path.display()
+            ))),
+            None => Ok(()),
+        }
     }
 }
 
@@ -783,14 +1020,41 @@ fn ready(config: &mut PipelineConfig) -> Result<(), String> {
     };
     resolve_output_path_templates_in_place(config, &context).map_err(|e| e.to_string())?;
     for output in config.sink_configs() {
-        if output.path.ends_with('/') || Path::new(&output.path).file_name().is_none() {
+        if names_folder(Path::new(&output.path)) {
             return Err(format!(
                 "The path of output {:?} names a folder and not a file.",
                 output.name
             ));
         }
+        let name = Path::new(&output.path).file_name().map_or(0, |n| n.len());
+        let parts = output.split.as_ref().map_or(0, |s| s.naming.len());
+        if name + parts > MAX_NAME {
+            return Err(format!(
+                "The file name of output {:?} is longer than a test run can use.",
+                output.name
+            ));
+        }
+    }
+    let long = |path: &String| {
+        Path::new(path)
+            .file_name()
+            .is_some_and(|n| n.len() > MAX_NAME)
+    };
+    if errors_files(config).any(long) {
+        return Err("The name of an errors file is longer than a test run can use.".into());
     }
     Ok(())
+}
+
+fn errors_files(config: &PipelineConfig) -> impl Iterator<Item = &String> {
+    config.error_handling.dlq.iter().flat_map(|d| {
+        let each = d.per_source.values().filter_map(|s| s.path.as_ref());
+        d.path.iter().chain(each)
+    })
+}
+
+fn names_folder(path: &Path) -> bool {
+    path.as_os_str().as_encoded_bytes().ends_with(b"/") || path.file_name().is_none()
 }
 
 fn attach(text: &str, original: &PipelineConfig, taps: &[Tap]) -> Option<PipelineConfig> {
@@ -850,31 +1114,17 @@ fn size_files(
     Ok(())
 }
 
-/// Point every source at the file made for it, and split outputs, which the
-/// engine writes itself, at the private directory. Nodes keep their order in
-/// every variant of a draft, so its position names it.
+/// Point every source at the file made for it. Nodes keep their order in every
+/// variant of a draft, so its position names it.
 fn use_own_files(config: &mut PipelineConfig) {
     for (index, node) in config.nodes.iter_mut().enumerate() {
-        match &mut node.value {
-            PipelineNode::Source { config, .. } => {
-                let source = &mut config.source;
-                // A list of files is planned differently from a single one.
-                match &mut source.paths {
-                    Some(paths) => *paths = vec![size_file(index)],
-                    None => source.path = Some(size_file(index)),
-                }
+        if let PipelineNode::Source { config, .. } = &mut node.value {
+            let source = &mut config.source;
+            // A list of files is planned differently from a single one.
+            match &mut source.paths {
+                Some(paths) => *paths = vec![size_file(index)],
+                None => source.path = Some(size_file(index)),
             }
-            PipelineNode::Sink { config, .. } => {
-                let sink = &mut config.sink;
-                // The folder and the earlier files of a real run are not here.
-                if let Some(split) = &mut sink.split {
-                    split.naming = "{stem}_{seq:04}.{ext}".into();
-                    sink.path = format!("./{TAP}split_{index}.part");
-                    sink.resolved_path_template = None;
-                    sink.if_exists = IfExistsPolicy::Overwrite;
-                }
-            }
-            _ => {}
         }
     }
 }
@@ -939,12 +1189,17 @@ impl Write for Table {
 
 /// The text of each error file, by its path.
 type Found = Vec<(PathBuf, Vec<u8>)>;
-/// The second value is set when a record did not fit.
-struct Rejected(Arc<Mutex<Found>>, Arc<AtomicBool>);
+#[derive(Clone)]
+struct Rejected {
+    found: Arc<Mutex<Found>>,
+    /// Set when a record did not fit.
+    full: Arc<AtomicBool>,
+    files: Files,
+}
 
 impl DlqSink for Rejected {
     fn open_walk_writer(&self) -> Result<Box<dyn DlqRowWriter>, PipelineError> {
-        Ok(Box::new(Self(self.0.clone(), self.1.clone())))
+        Ok(Box::new(self.clone()))
     }
     fn finish(&self) -> Result<Vec<DlqArtifact>, PipelineError> {
         Ok(vec![])
@@ -953,18 +1208,33 @@ impl DlqSink for Rejected {
 
 impl DlqRowWriter for Rejected {
     fn write_row(&mut self, target: &DlqBucketTarget<'_>, row: &[u8]) -> Result<(), PipelineError> {
-        let mut files = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut files = self.found.lock().unwrap_or_else(|e| e.into_inner());
         if files.iter().map(|(_, b)| b.len() as u64).sum::<u64>() > MAX_RECORDS / 4 {
-            self.1.store(true, Ordering::Relaxed);
+            self.full.store(true, Ordering::Relaxed);
             return Err(PipelineError::Io(io::Error::other(
                 "This test rejects more records than a test run can hold.",
             )));
         }
         let at = files.iter().position(|(path, _)| path == target.path);
-        let at = at.unwrap_or_else(|| {
-            files.push((target.path.to_owned(), target.header.to_vec()));
-            files.len() - 1
-        });
+        let at = match at {
+            Some(at) => at,
+            // The file is made for its first record, so it is checked then.
+            None => {
+                if target.path != Path::new(UNLISTED) {
+                    if names_folder(target.path) {
+                        return Err(PipelineError::Config(ConfigError::Validation(format!(
+                            "The errors file {:?} names a folder and not a file.",
+                            target.path
+                        ))));
+                    }
+                    let policy = IfExistsPolicy::Overwrite;
+                    self.files
+                        .take("dead-letter output", target.path, policy, 0)?;
+                }
+                files.push((target.path.to_owned(), target.header.to_vec()));
+                files.len() - 1
+            }
+        };
         files[at].1.extend_from_slice(row);
         Ok(())
     }
@@ -1081,4 +1351,17 @@ fn records(text: &str) -> Vec<Vec<String>> {
         }
     }
     rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Writing that many takes longer than a test should.
+    #[test]
+    fn a_run_cannot_write_more_files_than_the_command_line_lists() {
+        assert!(Files::listed(4096).is_ok());
+        let why = Files::listed(4097).unwrap_err().to_string();
+        assert!(why.contains("4097 files"), "{why}");
+    }
 }

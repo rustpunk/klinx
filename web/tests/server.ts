@@ -3,9 +3,9 @@ import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 
 /** Start the built server on a free port and return its address. */
-export async function serve(args: string[]) {
+export async function serve(args: string[], env: NodeJS.ProcessEnv = {}) {
   const binary = process.env.KLINX_SERVER ?? "../target/debug/klinx-server";
-  const child = spawn(binary, args, { stdio: ["ignore", "ignore", "pipe"] });
+  const child = spawn(binary, args, { env: { ...process.env, ...env }, stdio: ["ignore", "ignore", "pipe"] });
   const lines: string[] = [];
   const url = await new Promise<string>((done, fail) => {
     child.on("error", fail);
@@ -16,7 +16,8 @@ export async function serve(args: string[]) {
       if (found) done(found[1]);
     });
   });
-  return { url, lines, stop: () => void child.kill() };
+  const stopped = new Promise<void>((done) => child.on("exit", () => done()));
+  return { url, lines, stop: () => void child.kill(), stopped };
 }
 
 export const test = base.extend<object, { demo: string }>({

@@ -11,7 +11,7 @@ import type { Pipeline, Setting, Stage, Statement } from "./pipeline";
 import type { Data } from "./host";
 import { addValue, at, dropValue, insertItem, removeItem, setKey, setLiteral, setScalar, string, strings } from "./yaml";
 import type { Scalar, Sequence, Yaml } from "./yaml";
-import { count, driver, list } from "./words";
+import { count, driver, list, namesFile } from "./words";
 
 export type FormProps = {
   text: string;
@@ -207,9 +207,13 @@ function TextOption({ props, name, label }: { props: FormProps; name: string; la
   const { stage, text, onEdit } = props;
   const value = string(stage.config, name);
   if (value === undefined) return null;
+  const check = (v: string) => {
+    if (!v.trim()) return "This cannot be blank.";
+    return name === "path" && !namesFile(v) ? "Name a file, not only a folder." : undefined;
+  };
   return (
     <Line label={label}>
-      <Entry label={label} value={value} code onApply={(v) => onEdit(option(text, stage, name, v))} check={(v) => (v.trim() ? undefined : "This cannot be blank.")} />
+      <Entry label={label} value={value} code onApply={(v) => onEdit(option(text, stage, name, v))} check={check} />
     </Line>
   );
 }

@@ -9,7 +9,7 @@ import type { Host, Opened } from "./host";
 import { Entry, Line, Pager, Pick } from "./parts";
 import type { Pipeline, Stage } from "./pipeline";
 import { useAnswer } from "./useRuns";
-import { count, does, isDigits, isQuiet, list, rejection, sayRoute, show } from "./words";
+import { count, does, isDigits, isQuiet, list, namesFile, rejection, sayRoute, show } from "./words";
 import { at, string } from "./yaml";
 
 type Props = {
@@ -211,7 +211,7 @@ function Handling({ pipeline, text, editable, onEdit }: Props) {
             code
             value={path}
             placeholder="./output/errors.csv"
-            check={(v) => (v.trim() ? undefined : "Name a file.")}
+            check={(v) => (namesFile(v) ? undefined : "Name a file, not only a folder.")}
             onApply={(v) => onEdit(onError(text, pipeline.root, "path", v.trim()))}
           />
         </Line>

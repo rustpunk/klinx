@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { connect } from "node:net";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
@@ -827,6 +827,9 @@ test("errors and records held back by rules are listed apart, with where they go
     await expect(view).toContainText("This run would fail, so it would finish no output and no errors file.");
     await expect(view).not.toContainText("A real run would");
     await button(page, "Rejected").click();
+    await view.getByLabel("File that lists errors").fill("./out/");
+    await view.getByLabel("File that lists errors").press("Enter");
+    await expect(view).toContainText("Name a file, not only a folder.");
     await view.getByLabel("File that lists errors").fill("./out/errors.csv");
     await view.getByLabel("File that lists errors").press("Enter");
     await tested(page);
@@ -898,4 +901,36 @@ test("typing on the last line of a step changes the draft", async ({ page }) => 
     await typeInYaml(page, "emit day", " ");
     await expect(page.locator("header")).toContainText("Unsaved draft");
   }, parcels);
+});
+
+test("a server that is stopped during a test leaves no files behind", async () => {
+  const place = mkdtempSync(join(tmpdir(), "klinx-stop-"));
+  try {
+    const server = await serve(["--demo", "dist"], { TMPDIR: place });
+    const document = { workspace: "demo", path: "customer_etl.yaml" };
+    const text = [
+      "pipeline: { name: t }",
+      "nodes:",
+      "  - type: source",
+      "    name: a",
+      "    config: { name: a, type: csv, path: ./a.csv, schema: [{ name: id, type: string }] }",
+      "  - type: sink",
+      "    name: out",
+      "    input: a",
+      "    config: { name: out, type: csv, path: ./out.csv, split: { max_records: 1 } }",
+    ].join("\n");
+    const inputs = { a: { text: `id\n${Array.from({ length: 500 }, (_, i) => i).join("\n")}\n` } };
+    const answer = fetch(`${server.url}/api/v1/demo/trial/start`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-klinx": "1", origin: server.url },
+      body: JSON.stringify({ document, text, inputs }),
+    }).then((r) => r.status, () => 0);
+    await expect.poll(() => readdirSync(place).length).toBe(1);
+    server.stop();
+    await server.stopped;
+    expect(await answer).toBe(200);
+    expect(readdirSync(place)).toEqual([]);
+  } finally {
+    rmSync(place, { recursive: true, force: true });
+  }
 });
