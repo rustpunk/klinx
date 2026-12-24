@@ -17,12 +17,13 @@
 use std::collections::BTreeSet;
 use std::collections::HashSet;
 use std::fmt;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use clinker_schema::SchemaIndex;
+use klinx_api::{EntryKind, ListRequest, WorkspaceBackend};
 use klinx_git::{FileStatus, StatusKind, git_status_for_path};
 
+use crate::local_backend::LocalBackend;
 use crate::state::ChannelState;
 use crate::workspace::Workspace;
 
@@ -215,18 +216,60 @@ fn channel_groups(chans: Option<&ChannelState>) -> Vec<TreeNode> {
 
 // ── Discovery resolvers (filesystem I/O) ─────────────────────────────────
 
+/// Keep the selected root spelling for tab and row identities. Only the
+/// backend resolves these paths on disk.
+struct ExplorerWalk<'a> {
+    root: &'a Path,
+    backend: LocalBackend,
+}
+
+impl<'a> ExplorerWalk<'a> {
+    fn open(root: &'a Path) -> Option<Self> {
+        Some(Self {
+            root,
+            backend: LocalBackend::open(root).ok()?,
+        })
+    }
+
+    fn entries(&self, dir: &Path) -> Vec<(PathBuf, EntryKind)> {
+        let Ok(relative) = dir.strip_prefix(self.root) else {
+            return Vec::new();
+        };
+        let directory = if relative.as_os_str().is_empty() {
+            None
+        } else {
+            let Ok(id) = self.backend.document_id(relative) else {
+                return Vec::new();
+            };
+            Some(id.path)
+        };
+        self.backend
+            .list(&ListRequest {
+                workspace: self.backend.workspace_id().clone(),
+                directory,
+            })
+            .unwrap_or_default()
+            .into_iter()
+            .map(|entry| (self.root.join(entry.path.as_str()), entry.kind))
+            .collect()
+    }
+}
+
 /// Resolve the workspace's pipeline files from the manifest include/exclude
 /// globs against the workspace root. Returns sorted, de-duplicated paths.
 pub fn resolve_pipelines(ws: &Workspace) -> Vec<PathBuf> {
+    let Some(walk) = ExplorerWalk::open(&ws.root) else {
+        return Vec::new();
+    };
     let mut set = BTreeSet::new();
     for pat in ws.pipeline_include_globs() {
-        glob_walk(&ws.root, &pat, &mut set);
+        glob_walk(&walk, &pat, &mut set);
     }
     let excludes = ws.pipeline_exclude_globs();
     if !excludes.is_empty() {
         let mut ex = BTreeSet::new();
         for pat in excludes {
-            glob_walk(&ws.root, &pat, &mut ex);
+            glob_walk(&walk, &pat, &mut ex);
         }
         set.retain(|p| !ex.contains(p));
     }
@@ -243,19 +286,14 @@ fn compositions_dir(ws: &Workspace) -> String {
 
 /// Resolve `*.comp.yaml` files under the workspace compositions directory.
 pub fn resolve_compositions(ws: &Workspace) -> Vec<PathBuf> {
-    let dir = ws.root.join(compositions_dir(ws));
-    let mut out = BTreeSet::new();
-    if let Ok(rd) = fs::read_dir(&dir) {
-        for entry in rd.flatten() {
-            if entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
-                let name = entry.file_name();
-                if name.to_string_lossy().ends_with(".comp.yaml") {
-                    out.insert(entry.path());
-                }
-            }
-        }
-    }
-    out.into_iter().collect()
+    let Some(walk) = ExplorerWalk::open(&ws.root) else {
+        return Vec::new();
+    };
+    walk.entries(&ws.root.join(compositions_dir(ws)))
+        .into_iter()
+        .filter(|(path, kind)| *kind == EntryKind::File && file_label(path).ends_with(".comp.yaml"))
+        .map(|(path, _)| path)
+        .collect()
 }
 
 /// Schema file paths from the already-built [`SchemaIndex`] (cross-link, no
@@ -277,37 +315,34 @@ const FS_SKIP: &[&str] = &[".kiln-state.json"];
 /// Build a raw recursive filesystem tree rooted at `root`.
 ///
 /// Eager (workspaces are small); directories become `Group` nodes, files become
-/// `File` nodes. Dotfiles and machine-managed state are skipped. Symlinks are
-/// not followed (treated as leaves) so the walk cannot loop.
+/// `File` nodes. Dotfiles and machine-managed state are skipped. The backend
+/// omits symlinks so the walk cannot loop.
 pub fn build_filesystem(root: &Path) -> ExplorerTree {
     ExplorerTree {
-        roots: fs_children(root),
+        roots: ExplorerWalk::open(root)
+            .map(|walk| fs_children(&walk, root))
+            .unwrap_or_default(),
     }
 }
 
-fn fs_children(dir: &Path) -> Vec<TreeNode> {
+fn fs_children(walk: &ExplorerWalk, dir: &Path) -> Vec<TreeNode> {
     let mut dirs: Vec<TreeNode> = Vec::new();
     let mut files: Vec<TreeNode> = Vec::new();
 
-    if let Ok(rd) = fs::read_dir(dir) {
-        for entry in rd.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with('.') || FS_SKIP.contains(&name.as_str()) {
-                continue;
-            }
-            let Ok(ft) = entry.file_type() else { continue };
-            let path = entry.path();
-            if ft.is_dir() {
-                dirs.push(TreeNode {
-                    id: NodeId::Group(path.to_string_lossy().into_owned()),
-                    kind: NodeKind::Group,
-                    label: name,
-                    children: fs_children(&path),
-                    path: Some(path),
-                });
-            } else if ft.is_file() {
-                files.push(file_node(path));
-            }
+    for (path, kind) in walk.entries(dir) {
+        let name = file_label(&path);
+        if name.starts_with('.') || FS_SKIP.contains(&name.as_str()) {
+            continue;
+        }
+        match kind {
+            EntryKind::Directory => dirs.push(TreeNode {
+                id: NodeId::Group(path.to_string_lossy().into_owned()),
+                kind: NodeKind::Group,
+                label: name,
+                children: fs_children(walk, &path),
+                path: Some(path),
+            }),
+            EntryKind::File => files.push(file_node(path)),
         }
     }
 
@@ -396,7 +431,7 @@ pub fn row_git_status(row: &FlatNode, git_files: &[FileStatus]) -> Option<Status
 
 // ── Glob matcher ─────────────────────────────────────────────────────────
 //
-// A tiny `read_dir`-based matcher for the include/exclude patterns the manifest
+// A tiny matcher for the include/exclude patterns the manifest
 // actually uses (`*.yaml`, `dir/*.yaml`, `**/*.yaml`). klinx has no glob
 // dependency and clinker's resolver is an external git dep, so this avoids both
 // a new crate and coupling to engine internals.
@@ -428,64 +463,31 @@ fn wildcard_match(pat: &[u8], name: &[u8]) -> bool {
     pi == pat.len()
 }
 
-fn glob_walk(root: &Path, pattern: &str, out: &mut BTreeSet<PathBuf>) {
+fn glob_walk(walk: &ExplorerWalk, pattern: &str, out: &mut BTreeSet<PathBuf>) {
     let segs: Vec<&str> = pattern.split('/').filter(|s| !s.is_empty()).collect();
-    if !segs.is_empty() {
-        walk_segments(root, &segs, out);
-    }
+    walk_segments(walk, walk.root, &segs, out);
 }
 
-fn walk_segments(dir: &Path, segs: &[&str], out: &mut BTreeSet<PathBuf>) {
+fn walk_segments(walk: &ExplorerWalk, dir: &Path, segs: &[&str], out: &mut BTreeSet<PathBuf>) {
     let Some((seg, rest)) = segs.split_first() else {
         return;
     };
-
-    if *seg == "**" {
-        if rest.is_empty() {
-            collect_files_recursive(dir, out);
-        } else {
-            // `**` matches zero dirs (try `rest` here) ...
-            walk_segments(dir, rest, out);
-            // ... or one-or-more dirs (descend, keeping `**`).
-            if let Ok(rd) = fs::read_dir(dir) {
-                for entry in rd.flatten() {
-                    if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-                        walk_segments(&entry.path(), segs, out);
-                    }
-                }
-            }
-        }
-        return;
+    let recursive = *seg == "**";
+    if recursive && !rest.is_empty() {
+        // A recursive wildcard can also match zero directories.
+        walk_segments(walk, dir, rest, out);
     }
-
-    let is_last = rest.is_empty();
-    if let Ok(rd) = fs::read_dir(dir) {
-        for entry in rd.flatten() {
-            let name = entry.file_name();
-            if !wildcard_match(seg.as_bytes(), name.to_string_lossy().as_bytes()) {
-                continue;
-            }
-            let Ok(ft) = entry.file_type() else { continue };
-            if is_last {
-                if ft.is_file() {
-                    out.insert(entry.path());
-                }
-            } else if ft.is_dir() {
-                walk_segments(&entry.path(), rest, out);
-            }
+    for (path, kind) in walk.entries(dir) {
+        if !recursive && !wildcard_match(seg.as_bytes(), file_label(&path).as_bytes()) {
+            continue;
         }
-    }
-}
-
-fn collect_files_recursive(dir: &Path, out: &mut BTreeSet<PathBuf>) {
-    if let Ok(rd) = fs::read_dir(dir) {
-        for entry in rd.flatten() {
-            let Ok(ft) = entry.file_type() else { continue };
-            if ft.is_file() {
-                out.insert(entry.path());
-            } else if ft.is_dir() {
-                collect_files_recursive(&entry.path(), out);
+        match kind {
+            EntryKind::File if rest.is_empty() => {
+                out.insert(path);
             }
+            EntryKind::Directory if recursive => walk_segments(walk, &path, segs, out),
+            EntryKind::Directory if !rest.is_empty() => walk_segments(walk, &path, rest, out),
+            _ => {}
         }
     }
 }
@@ -546,6 +548,7 @@ mod tests {
             "hopping_sliding_5m_1h.yaml",
             "invoice_daily_rollup.yaml",
             "invoices.yaml",
+            "layout_benchmark_dense.yaml",
             "layout_benchmark_order_lifecycle.yaml",
             "layout_benchmark_source_reuse.yaml",
             "long_field_support.yaml",
@@ -586,6 +589,50 @@ mod tests {
                 "validate_email.comp.yaml",
             ]
         );
+    }
+
+    #[test]
+    fn nested_files_keep_the_selected_workspace_path() {
+        let root = Path::new("../../examples/pipelines");
+        let tree = build_filesystem(root);
+        let compositions = tree
+            .roots
+            .iter()
+            .find(|node| node.label == "compositions")
+            .unwrap();
+        let expected = root.join("compositions/clean_names.comp.yaml");
+        let id = NodeId::File(expected);
+        assert!(compositions.children.iter().any(|node| node.id == id));
+    }
+
+    #[test]
+    fn manifest_cannot_discover_compositions_outside_workspace() {
+        let mut ws = fixture();
+        let outside = ws.root.join("compositions");
+        ws.root.push("channels");
+        for directory in [
+            "../compositions".to_owned(),
+            outside.to_string_lossy().into_owned(),
+        ] {
+            ws.manifest.compositions.as_mut().unwrap().directory = directory;
+            assert!(resolve_compositions(&ws).is_empty());
+        }
+    }
+
+    #[test]
+    fn recursive_pipeline_globs_include_root_and_apply_nested_exclusions() {
+        let mut ws = fixture();
+        let pipelines = ws.manifest.pipelines.as_mut().unwrap();
+        pipelines.include = vec![
+            "**/customer_etl.yaml".into(),
+            "compositions/**".into(),
+            "compositions/*.yaml".into(),
+        ];
+        pipelines.exclude = vec!["**/clean_names.comp.yaml".into()];
+        let mut expected = resolve_compositions(&ws);
+        expected.retain(|path| !path.ends_with("clean_names.comp.yaml"));
+        expected.push(ws.root.join("customer_etl.yaml"));
+        assert_eq!(resolve_pipelines(&ws), expected);
     }
 
     #[test]
@@ -653,12 +700,12 @@ mod tests {
         assert_eq!(collapsed.len(), 4);
         assert!(collapsed.iter().all(|r| r.depth == 0));
 
-        // Expand Pipelines: 4 sections + 12 pipeline files.
+        // Expand Pipelines: 4 sections + 13 pipeline files.
         let mut expanded = HashSet::new();
         expanded.insert(NodeId::Section(SectionKind::Pipelines));
         let rows = flatten(&tree, &expanded);
-        assert_eq!(rows.len(), 16);
-        assert_eq!(rows.iter().filter(|r| r.depth == 1).count(), 12);
+        assert_eq!(rows.len(), 17);
+        assert_eq!(rows.iter().filter(|r| r.depth == 1).count(), 13);
 
         // expand_sections expands all four.
         let all = expand_sections(&tree);

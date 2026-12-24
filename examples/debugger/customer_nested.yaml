@@ -1,0 +1,48 @@
+# Follow the same person through two calls to the same composition.
+# The alternate branch swaps the name parts before entering its call.
+pipeline:
+  name: customer_nested
+nodes:
+  - type: source
+    name: people
+    config:
+      name: people
+      type: csv
+      path: ./data/people.csv
+      schema:
+        - { name: first_name, type: string }
+        - { name: last_name, type: string }
+  - type: transform
+    name: prepare_people
+    input: people
+    config:
+      cxl: |
+        emit first_name = first_name
+        emit last_name = last_name
+  - type: transform
+    name: swap_parts
+    input: prepare_people
+    config:
+      cxl: |
+        emit first_name = last_name
+        emit last_name = first_name
+  - type: composition
+    name: primary_names
+    input: prepare_people
+    use: ./compositions/format_names.comp.yaml
+    inputs:
+      names: prepare_people
+  - type: composition
+    name: alternate_names
+    input: swap_parts
+    use: ./compositions/format_names.comp.yaml
+    inputs:
+      names: swap_parts
+  - type: sink
+    name: primary_output
+    input: primary_names
+    config: { name: primary_output, type: csv, path: ./data/primary.csv }
+  - type: sink
+    name: alternate_output
+    input: alternate_names
+    config: { name: alternate_output, type: csv, path: ./data/alternate.csv }

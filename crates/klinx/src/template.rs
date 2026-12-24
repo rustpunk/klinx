@@ -4,8 +4,9 @@
 //! No template engine, no variables — Klinx copies the file, strips the
 //! `_template` block, opens it as a new tab, and the user edits it.
 
+use crate::local_backend::LocalBackend;
+use klinx_api::{DocumentId, EntryKind, ListRequest, WorkspaceBackend, WorkspacePath};
 use std::collections::HashMap;
-use std::fs;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -58,17 +59,7 @@ pub struct Template {
 
 // ── Bundled templates (embedded at compile time) ────────────────────────
 
-const BUNDLED_TEMPLATES: &[(&str, &str)] = &[
-    (
-        "csv_transform",
-        include_str!("templates/csv_transform.yaml"),
-    ),
-    ("csv_join", include_str!("templates/csv_join.yaml")),
-    ("csv_dedup", include_str!("templates/csv_dedup.yaml")),
-    ("json_flatten", include_str!("templates/json_flatten.yaml")),
-    ("xml_extract", include_str!("templates/xml_extract.yaml")),
-    ("full_etl", include_str!("templates/full_etl.yaml")),
-];
+use klinx_core::templates::BUNDLED_TEMPLATES;
 
 // ── Parsing ─────────────────────────────────────────────────────────────
 
@@ -124,73 +115,39 @@ pub fn load_bundled_templates() -> Vec<Template> {
 
 /// Discover workspace templates from the `templates/` directory.
 pub fn load_workspace_templates(workspace_root: &Path) -> Vec<Template> {
-    let templates_dir = workspace_root.join("templates");
-    if !templates_dir.is_dir() {
-        return Vec::new();
-    }
-
-    let Ok(entries) = fs::read_dir(&templates_dir) else {
+    let Ok(backend) = LocalBackend::open(workspace_root) else {
         return Vec::new();
     };
-
-    entries
-        .filter_map(|e| e.ok())
-        .filter(|e| {
-            e.path()
-                .extension()
-                .is_some_and(|ext| ext == "yaml" || ext == "yml")
+    let workspace = backend.workspace_id().clone();
+    let request = ListRequest {
+        workspace: workspace.clone(),
+        directory: Some(WorkspacePath::try_from("templates").expect("fixed directory")),
+    };
+    backend
+        .list(&request)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|entry| {
+            entry.kind == EntryKind::File
+                && Path::new(entry.path.as_str())
+                    .extension()
+                    .is_some_and(|ext| ext == "yaml" || ext == "yml")
         })
-        .filter_map(|e| {
-            let content = fs::read_to_string(e.path()).ok()?;
-            parse_template(&content, TemplateSource::Workspace)
+        .filter_map(|entry| {
+            let document = backend
+                .read(&DocumentId {
+                    workspace: workspace.clone(),
+                    path: entry.path,
+                })
+                .ok()?;
+            parse_template(&document.text, TemplateSource::Workspace)
         })
         .collect()
 }
 
-/// Load all templates (bundled + workspace).
-pub fn load_all_templates(workspace_root: Option<&Path>) -> Vec<Template> {
-    let mut templates = load_bundled_templates();
-    if let Some(root) = workspace_root {
-        templates.extend(load_workspace_templates(root));
-    }
-    templates
-}
-
 // ── Instantiation ───────────────────────────────────────────────────────
 
-/// Strip the `_template` block from YAML, producing a valid pipeline YAML.
-///
-/// This is a text-level operation — it removes the `_template:` block
-/// (from `_template:` to the next top-level key) without parsing/re-serializing
-/// the entire YAML, preserving formatting and comments.
-pub fn strip_template_block(yaml: &str) -> String {
-    let mut result = String::with_capacity(yaml.len());
-    let mut in_template_block = false;
-
-    for line in yaml.lines() {
-        if line.starts_with("_template:") {
-            in_template_block = true;
-            continue;
-        }
-
-        if in_template_block {
-            // Check if this line is a new top-level key (not indented)
-            if !line.is_empty() && !line.starts_with(' ') && !line.starts_with('\t') {
-                in_template_block = false;
-                result.push_str(line);
-                result.push('\n');
-            }
-            // Skip indented lines that are part of _template block
-            continue;
-        }
-
-        result.push_str(line);
-        result.push('\n');
-    }
-
-    // Trim leading blank lines
-    result.trim_start_matches('\n').to_string()
-}
+pub use klinx_core::templates::strip_template_block;
 
 /// All available format categories for gallery filtering.
 pub const FORMAT_CATEGORIES: &[&str] = &["All", "CSV", "JSON", "XML", "Multi"];
@@ -210,6 +167,37 @@ pub fn format_filter_matches(filter: &str, category: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+
+    #[test]
+    fn workspace_gallery_reads_only_direct_yaml_files_and_preserves_bytes() {
+        let root = std::env::temp_dir().join(format!("gallery-{}", uuid::Uuid::new_v4()));
+        let folder = root.join("templates");
+        fs::create_dir_all(folder.join("nested")).unwrap();
+        let body = BUNDLED_TEMPLATES[0].1.replace("\n", "\r\n");
+        fs::write(folder.join("b.yaml"), &body).unwrap();
+        fs::write(folder.join("a.yml"), BUNDLED_TEMPLATES[0].1).unwrap();
+        fs::write(folder.join("nested/c.yaml"), &body).unwrap();
+        fs::write(folder.join("ignored.txt"), &body).unwrap();
+        fs::write(folder.join("bad.yaml"), [0xff]).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(folder.join("b.yaml"), folder.join("alias.yaml")).unwrap();
+        let items = load_workspace_templates(&root);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].raw_yaml, BUNDLED_TEMPLATES[0].1);
+        assert_eq!(items[1].raw_yaml, body);
+        assert_eq!(items[0].metadata.name, items[1].metadata.name);
+        assert!(
+            items
+                .iter()
+                .all(|item| item.source == TemplateSource::Workspace)
+        );
+        fs::rename(&folder, root.join("other")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(root.join("other"), &folder).unwrap();
+        assert!(load_workspace_templates(&root).is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn test_parse_bundled_templates() {
@@ -452,7 +440,11 @@ inputs:
 
     #[test]
     fn test_template_metadata_parsing() {
-        let yaml = include_str!("templates/csv_transform.yaml");
+        let yaml = BUNDLED_TEMPLATES
+            .iter()
+            .find(|(id, _)| *id == "csv_transform")
+            .unwrap()
+            .1;
         let template = parse_template(yaml, TemplateSource::Bundled).unwrap();
         assert_eq!(template.metadata.name, "CSV Transform");
         assert_eq!(template.metadata.tags, vec!["csv", "filter", "map"]);

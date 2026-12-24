@@ -50,12 +50,30 @@ const VERSION_TABS: [VersionTab; 5] = [
 pub fn VersionMode() -> Element {
     let tab_mgr = use_context::<TabManagerState>();
     let mut active_tab = use_signal(|| VersionTab::Changes);
-    let mut show_pr = use_signal(|| false);
+    let mut pr_source = use_signal(|| {
+        None::<(
+            std::path::PathBuf,
+            crate::local_backend::branches::BranchSource,
+        )>
+    });
+    use_effect(move || {
+        let workspace = tab_mgr.workspace.read();
+        if pr_source
+            .peek()
+            .as_ref()
+            .is_some_and(|(root, _)| workspace.as_ref().is_none_or(|ws| &ws.root != root))
+        {
+            pr_source.set(None);
+        }
+    });
     let current_tab = (active_tab)();
-    let is_pr_open = (show_pr)();
+    let selected = pr_source();
+    let is_open = selected.is_some();
 
     let git = (tab_mgr.git_state)();
 
+    let checkout = super::branch_bar::use_checkout(tab_mgr);
+    let ready = checkout.clone().and_then(Result::ok);
     if git.is_none() {
         return rsx! {
             div { class: "klinx-version-mode klinx-version-mode--no-repo",
@@ -69,34 +87,38 @@ pub fn VersionMode() -> Element {
     }
 
     rsx! {
-        div { class: "klinx-version-mode",
+        div {
+            class: "klinx-version-mode",
+            "inert": (tab_mgr.git_pending)().is_some().then_some(""),
             // ── 2px ok mode indicator ───────────────────────────────
             div { class: "klinx-version-mode__indicator" }
 
             // ── Branch bar ──────────────────────────────────────────
             div { class: "klinx-version-mode__branch-row",
-                BranchBar {}
+                BranchBar { source: checkout.clone() }
                 button {
                     class: "klinx-branch-bar__btn klinx-branch-bar__btn--pr",
-                    onclick: move |_| show_pr.set(true),
+                    disabled: ready.is_none() || is_open,
+                    onclick: {
+                        let ready = ready.clone();
+                        move |_| pr_source.set(ready.clone())
+                    },
                     "⊕ Create PR"
                 }
             }
 
-            if is_pr_open {
+            if let Some(source) = selected {
                 PrPane {
-                    on_close: move |_| show_pr.set(false),
+                    current: ready.as_ref() == Some(&source),
+                    source,
+                    on_close: move |_| pr_source.set(None),
                 }
             } else {
                 // ── Tab bar ─────────────────────────────────────────
                 div { class: "klinx-version-tabs",
                     for tab in VERSION_TABS {
                         button {
-                            class: if current_tab == tab {
-                                "klinx-version-tab klinx-version-tab--active"
-                            } else {
-                                "klinx-version-tab"
-                            },
+                            class: if current_tab == tab { "klinx-version-tab klinx-version-tab--active" } else { "klinx-version-tab" },
                             onclick: move |_| active_tab.set(tab),
                             "{tab.label()}"
                         }
@@ -106,11 +128,21 @@ pub fn VersionMode() -> Element {
                 // ── Content area ────────────────────────────────────
                 div { class: "klinx-version-content",
                     match current_tab {
-                        VersionTab::Changes => rsx! { ChangesTab {} },
-                        VersionTab::Diff => rsx! { DiffTab {} },
-                        VersionTab::Log => rsx! { LogTab {} },
-                        VersionTab::Stash => rsx! { StashTab {} },
-                        VersionTab::Conflicts => rsx! { ConflictsTab {} },
+                        VersionTab::Changes => rsx! {
+                            ChangesTab { source: checkout.clone() }
+                        },
+                        VersionTab::Diff => rsx! {
+                            DiffTab { source: checkout.clone() }
+                        },
+                        VersionTab::Log => rsx! {
+                            LogTab { source: checkout.clone() }
+                        },
+                        VersionTab::Stash => rsx! {
+                            StashTab { source: checkout.clone() }
+                        },
+                        VersionTab::Conflicts => rsx! {
+                            ConflictsTab { source: checkout.clone() }
+                        },
                     }
                 }
             }

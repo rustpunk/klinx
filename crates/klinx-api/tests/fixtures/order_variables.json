@@ -1,0 +1,91 @@
+{
+  "reads": [
+    {
+      "key": "high_value_threshold",
+      "node": "product_lookup",
+      "slot": "config.cxl",
+      "start": 721,
+      "end": 747,
+      "field": "is_high_value",
+      "role": "value",
+      "in_branch": false
+    },
+    {
+      "key": "express_surcharge",
+      "node": "product_lookup",
+      "slot": "config.cxl",
+      "start": 872,
+      "end": 895,
+      "field": "shipping_cost",
+      "role": "value",
+      "in_branch": true
+    }
+  ],
+  "impacts": [
+    {
+      "node": "fulfilled_orders",
+      "port": null,
+      "field": "is_high_value",
+      "read": 0,
+      "role": "value",
+      "in_branch": false
+    },
+    {
+      "node": "fulfilled_orders",
+      "port": null,
+      "field": "shipping_cost",
+      "read": 1,
+      "role": "value",
+      "in_branch": true
+    },
+    {
+      "node": "priority_report",
+      "port": null,
+      "field": "is_high_value",
+      "read": 0,
+      "role": "value",
+      "in_branch": false
+    },
+    {
+      "node": "priority_report",
+      "port": null,
+      "field": "shipping_cost",
+      "read": 1,
+      "role": "value",
+      "in_branch": true
+    },
+    {
+      "node": "product_lookup",
+      "port": null,
+      "field": "is_high_value",
+      "read": 0,
+      "role": "value",
+      "in_branch": false
+    },
+    {
+      "node": "product_lookup",
+      "port": null,
+      "field": "shipping_cost",
+      "read": 1,
+      "role": "value",
+      "in_branch": true
+    },
+    {
+      "node": "route_priority",
+      "port": null,
+      "field": "is_high_value",
+      "read": 0,
+      "role": "value",
+      "in_branch": false
+    },
+    {
+      "node": "route_priority",
+      "port": null,
+      "field": "shipping_cost",
+      "read": 1,
+      "role": "value",
+      "in_branch": true
+    }
+  ],
+  "incomplete": []
+}

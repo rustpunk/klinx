@@ -3064,7 +3064,7 @@ nodes:
                 kind: FieldKind::PassThrough,
                 // Row built Approximate by its producing Filter edge (#148).
                 lineage_precision: Precision::Approximate,
-                precision_reason: "INDIRECT filter predicate influence",
+                precision_reason: "INDIRECT filter predicate influence".into(),
                 ..Default::default()
             }],
         );
@@ -3175,7 +3175,7 @@ nodes:
                 name: "flag".to_string(),
                 kind: FieldKind::PassThrough,
                 lineage_precision: Precision::Approximate,
-                precision_reason: "INDIRECT filter predicate influence",
+                precision_reason: "INDIRECT filter predicate influence".into(),
                 ..Default::default()
             }],
         );
@@ -4504,9 +4504,8 @@ nodes:
     /// #155: the recursion guard detects a body already open on the path and the
     /// terminal `Recursive` hop is well-formed. The engine forbids `use:`-cycles at
     /// compile time (E107), so a recursive `CompiledPlan` cannot exist; the guard is a
-    /// defensive backstop, exercised here at the model level the way
-    /// `field_lineage::resolve_support_guards_cycles` exercises its `visiting` set with
-    /// a hand-built cycle. `ScopeFrame::is_open` is the guard's decision; a `Recursive`
+    /// defensive backstop exercised here with a hand-built cycle.
+    /// `ScopeFrame::is_open` is the guard's decision. A `Recursive`
     /// hop assembled by `recursive_endpoint` is what the BFS emits on a hit.
     #[test]
     fn recursion_guard_detects_open_body_and_emits_terminal_hop() {

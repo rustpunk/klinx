@@ -12,20 +12,6 @@ use crate::tab::TabEntry;
 
 use super::schema_card::SchemaCard;
 
-/// Scaffold YAML for new schema files.
-const NEW_SCHEMA_SCAFFOLD: &str = r#"_schema:
-  name: new_schema
-  format: csv
-  description: ""
-
-fields:
-  - name: id
-    type: int
-    nullable: false
-  - name: name
-    type: string
-"#;
-
 /// Active format filter tab.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum FormatFilter {
@@ -188,7 +174,7 @@ pub fn SchemaPanel() -> Element {
                 button {
                     class: "klinx-schema-panel__action-btn",
                     onclick: move |_| {
-                        let yaml = NEW_SCHEMA_SCAFFOLD;
+                        let yaml = klinx_core::templates::NEW_SCHEMA_SCAFFOLD;
                         let new_tab = TabEntry::new_from_yaml(
                             &tab_mgr.tabs.read(),
                             yaml.to_string(),

@@ -11,10 +11,11 @@
 
 use dioxus::prelude::*;
 
-use klinx_git::GitOps;
+use crate::components::version_mode::command;
+use crate::local_backend::branches::{BranchMenu, GitActivity};
 
 use crate::components::activity_bar::switch_context;
-use crate::components::toast::{ToastState, toast_error, toast_success};
+use crate::components::toast::ToastState;
 use crate::state::{KilnTheme, NavigationContext, TabManagerState, use_app_state};
 
 /// Status bar component — anchored to viewport bottom.
@@ -26,6 +27,11 @@ pub fn StatusBar() -> Element {
     let git = (tab_mgr.git_state)();
     let mut show_branch_switcher = use_signal(|| false);
     let is_switcher_open = (show_branch_switcher)();
+    let pending = (tab_mgr.git_pending)();
+    use_effect(move || {
+        let _ = tab_mgr.workspace.read();
+        show_branch_switcher.set(false);
+    });
 
     rsx! {
         div {
@@ -55,12 +61,12 @@ pub fn StatusBar() -> Element {
                     // Branch segment (clickable → branch switcher)
                     div {
                         class: "klinx-status-segment klinx-status-segment--branch klinx-status-segment--clickable",
-                        onclick: move |_| show_branch_switcher.set(!is_switcher_open),
+                        onclick: move |_| {if tab_mgr.git_pending.peek().is_none() {show_branch_switcher.set(!is_switcher_open);}},
                         span { class: "klinx-status__branch-icon", "⑂" }
                         span { class: "klinx-status__branch-name",
                             {
-                                if status.branch.len() > 20 {
-                                    format!("{}…", &status.branch[..19])
+                                if let Some(activity) = pending { activity.label().to_owned() } else if status.branch.chars().nth(20).is_some() {
+                                    format!("{}…", status.branch.chars().take(19).collect::<String>())
                                 } else {
                                     status.branch.clone()
                                 }
@@ -165,7 +171,7 @@ pub fn StatusBar() -> Element {
         }
 
         // ── Branch switcher dropdown ────────────────────────────────────
-        if is_switcher_open {
+        if is_switcher_open && pending.is_none() && git.is_some() {
             BranchSwitcher {
                 on_close: move |_| show_branch_switcher.set(false),
             }
@@ -176,26 +182,48 @@ pub fn StatusBar() -> Element {
 /// Branch switcher dropdown — opens above the status bar.
 #[component]
 fn BranchSwitcher(on_close: EventHandler<()>) -> Element {
-    let mut tab_mgr = use_context::<TabManagerState>();
+    let tab_mgr = use_context::<TabManagerState>();
+    let toast: Signal<Option<ToastState>> = use_context();
     let mut search = use_signal(String::new);
-    let mut branches = use_signal(Vec::new);
-    let mut loaded = use_signal(|| false);
     let mut new_branch_input = use_signal(|| false);
     let mut new_branch_name = use_signal(String::new);
-
-    // Load branches on first render
-    if !(loaded)() {
-        let ws = (tab_mgr.workspace)();
-        if let Some(ws) = ws
-            && let Ok(ops) = klinx_git::GitCliOps::discover(&ws.root)
-            && let Ok(b) = ops.branches()
-        {
-            branches.set(b);
+    let root = use_hook(move || tab_mgr.workspace.peek().as_ref().map(|ws| ws.root.clone()));
+    let selected = root.clone();
+    let result = use_resource(move || {
+        let selected = selected.clone();
+        async move {
+            let path = selected.ok_or_else(|| "No workspace selected.".to_owned())?;
+            tokio::task::spawn_blocking(move || BranchMenu::load(&path))
+                .await
+                .map_err(|_| "Branch discovery failed.".to_owned())?
         }
-        loaded.set(true);
-    }
+    });
+    let loaded = result.read();
+    let menu = loaded.as_ref().and_then(|m| m.as_ref().ok());
+    let branch_list = menu.map_or(&[][..], |menu| menu.branches.as_slice());
+    let source = menu.map(|menu| menu.source.clone());
+    let change = use_callback(move |(name, create): (String, bool)| {
+        let (Some(root), Some(source)) = (root.clone(), source.clone()) else {
+            return;
+        };
+        command::run(
+            tab_mgr,
+            toast,
+            root,
+            GitActivity::Checkout,
+            move |selected| {
+                let success = if create {
+                    format!("Created and switched to {name}")
+                } else {
+                    format!("Switched to {name}")
+                };
+                source.apply(selected, name, create)?;
+                Ok(success)
+            },
+        );
+        on_close.call(());
+    });
 
-    let branch_list = (branches)();
     let query = (search)();
     let show_new = (new_branch_input)();
 
@@ -228,6 +256,13 @@ fn BranchSwitcher(on_close: EventHandler<()>) -> Element {
 
             // Branch list
             div { class: "klinx-branch-switcher__list",
+                if loaded.is_none() {
+                    div { class: "klinx-branch-switcher__item", "Loading branches…" }
+                } else if let Some(Err(message)) = loaded.as_ref() {
+                    div { class: "klinx-branch-switcher__item", "{message}" }
+                } else if filtered.is_empty() {
+                    div { class: "klinx-branch-switcher__item", "No matching branches" }
+                }
                 for branch in filtered {
                     {
                         let name = branch.name.clone();
@@ -246,8 +281,7 @@ fn BranchSwitcher(on_close: EventHandler<()>) -> Element {
                                     let name = name.clone();
                                     move |_| {
                                         if !is_current {
-                                            switch_branch(&mut tab_mgr, &name);
-                                            on_close.call(());
+                                            change.call((name.clone(),false));
                                         }
                                     }
                                 },
@@ -283,8 +317,7 @@ fn BranchSwitcher(on_close: EventHandler<()>) -> Element {
                                 if e.key() == Key::Enter {
                                     let name = (new_branch_name)();
                                     if !name.is_empty() {
-                                        create_and_switch(&mut tab_mgr, &name);
-                                        on_close.call(());
+                                        change.call((name,true));
                                     }
                                 }
                             },
@@ -293,87 +326,12 @@ fn BranchSwitcher(on_close: EventHandler<()>) -> Element {
                 } else {
                     button {
                         class: "klinx-branch-switcher__new-btn",
+                        disabled: menu.is_none(),
                         onclick: move |_| new_branch_input.set(true),
                         "+ New Branch"
                     }
                 }
             }
-        }
-    }
-}
-
-/// Switch to a different branch.
-fn switch_branch(tab_mgr: &mut TabManagerState, name: &str) {
-    let ws = (tab_mgr.workspace)();
-    let Some(ws) = ws else { return };
-
-    let Ok(ops) = klinx_git::GitCliOps::discover(&ws.root) else {
-        return;
-    };
-    let mut toast: Signal<Option<ToastState>> = use_context();
-
-    // Check for dirty state
-    let status = ops.status();
-    if let Ok(ref s) = status
-        && s.has_changes()
-    {
-        toast_error(
-            &mut toast,
-            "Stash or commit changes before switching branches".to_string(),
-        );
-        return;
-    }
-
-    let result = std::process::Command::new("git")
-        .args(["switch", name])
-        .current_dir(&ws.root)
-        .output();
-
-    match result {
-        Ok(output) if output.status.success() => {
-            toast_success(&mut toast, format!("Switched to {name}"));
-            if let Ok(new_status) = ops.status() {
-                tab_mgr.git_state.set(Some(new_status));
-            }
-        }
-        Ok(output) => {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            toast_error(&mut toast, format!("switch failed: {stderr}"));
-        }
-        Err(e) => {
-            toast_error(&mut toast, format!("switch failed: {e}"));
-        }
-    }
-}
-
-/// Create a new branch and switch to it.
-fn create_and_switch(tab_mgr: &mut TabManagerState, name: &str) {
-    let ws = (tab_mgr.workspace)();
-    let Some(ws) = ws else { return };
-
-    let Ok(ops) = klinx_git::GitCliOps::discover(&ws.root) else {
-        return;
-    };
-    let mut toast: Signal<Option<ToastState>> = use_context();
-
-    let result = std::process::Command::new("git")
-        .args(["switch", "-c", name])
-        .current_dir(&ws.root)
-        .output();
-
-    match result {
-        Ok(output) if output.status.success() => {
-            toast_success(&mut toast, format!("Created and switched to {name}"));
-            if let Ok(new_status) = ops.status() {
-                tab_mgr.git_state.set(Some(new_status));
-            }
-        }
-        Ok(output) => {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            toast_error(&mut toast, format!("create branch failed: {stderr}"));
-        }
-        Err(e) => {
-            toast_error(&mut toast, format!("create branch failed: {e}"));
         }
     }
 }

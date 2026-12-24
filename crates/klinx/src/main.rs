@@ -50,6 +50,7 @@
 mod app;
 mod autodoc;
 mod commands;
+mod compare_json;
 mod components;
 mod cxl_bridge;
 mod debug_state;
@@ -57,6 +58,8 @@ mod file_ops;
 mod fs_watcher;
 mod hooks;
 mod keyboard;
+mod local_backend;
+mod local_git;
 mod notes;
 mod parse_diagnostics;
 mod perf;
@@ -67,7 +70,7 @@ mod sync;
 mod tab;
 mod template;
 mod workspace;
-mod yaml_patch;
+use klinx_core::yaml_patch;
 
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -151,5 +154,13 @@ fn run() {
 }
 
 fn main() {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().as_deref() == Some(std::ffi::OsStr::new("compare-json")) {
+        if let Err(error) = compare_json::run(&args.collect::<Vec<_>>()) {
+            eprintln!("compare-json failed: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     run();
 }

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/klinx", "crates/klinx-git"]
+members = ["crates/klinx", "crates/klinx-git", "crates/klinx-core", "crates/klinx-api", "crates/klinx-server"]
 
 [workspace.package]
 version = "0.1.0"
@@ -8,6 +8,16 @@ edition = "2024"
 license = "MIT"
 
 [workspace.dependencies]
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio"] }
+futures-core = "0.3.32"
+sha2 = "0.10.9"
+base64 = "0.22.1"
+# Pure-Rust crypto and TLS provider, as in Clinker. Needs no C compiler.
+graviola = "0.4.1"
+rustls-graviola = "0.4"
+reqwest = { version = "0.12.28", default-features = false, features = ["rustls-tls-manual-roots-no-provider"] }
+rustix = { version = "1.1.6", features = ["fs", "process"] }
+tower = { version = "0.5", features = ["util"] }
 toml = "0.8"
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = { version = "1", features = ["preserve_order"] }
@@ -18,7 +28,6 @@ serde-saphyr = { version = "=0.0.23", features = ["miette"] }
 # upstream `saphyr`/`saphyr-parser` crate would duplicate the parser. The YAML
 # syntax highlighter walks its event stream to classify source spans.
 saphyr-parser-bw = "=0.0.611"
-chrono = { version = "0.4", features = ["serde"] }
 regex = "1"
 indexmap = { version = "2", features = ["serde"] }
 dioxus = { version = "=0.7.4" }
@@ -39,16 +48,18 @@ petgraph = "0.8"
 # Upstream deleted the `clinker-core` umbrella crate and split it three ways:
 # config/plan/yaml/span moved to `clinker-plan`, partial/executor to
 # `clinker-exec`, and the leaf `span::FileId` vocabulary to `clinker-core-types`.
-cxl = { git = "https://github.com/rustpunk/clinker", rev = "35d3227" }
-clinker-plan = { git = "https://github.com/rustpunk/clinker", rev = "35d3227" }
-clinker-exec = { git = "https://github.com/rustpunk/clinker", rev = "35d3227" }
-clinker-core-types = { git = "https://github.com/rustpunk/clinker", rev = "35d3227" }
-clinker-record = { git = "https://github.com/rustpunk/clinker", rev = "35d3227" }
-clinker-schema = { git = "https://github.com/rustpunk/clinker", rev = "35d3227" }
-clinker-channel = { git = "https://github.com/rustpunk/clinker", rev = "35d3227" }
-clinker-lineage = { git = "https://github.com/rustpunk/clinker", rev = "35d3227" }
+cxl = { git = "https://github.com/rustpunk/clinker", rev = "81ab4737c08ffc188e88c7764ac8116bd03ae20b" }
+clinker-plan = { git = "https://github.com/rustpunk/clinker", rev = "81ab4737c08ffc188e88c7764ac8116bd03ae20b" }
+clinker-exec = { git = "https://github.com/rustpunk/clinker", rev = "81ab4737c08ffc188e88c7764ac8116bd03ae20b" }
+clinker-core-types = { git = "https://github.com/rustpunk/clinker", rev = "81ab4737c08ffc188e88c7764ac8116bd03ae20b" }
+clinker-record = { git = "https://github.com/rustpunk/clinker", rev = "81ab4737c08ffc188e88c7764ac8116bd03ae20b" }
+clinker-schema = { git = "https://github.com/rustpunk/clinker", rev = "81ab4737c08ffc188e88c7764ac8116bd03ae20b" }
+clinker-channel = { git = "https://github.com/rustpunk/clinker", rev = "81ab4737c08ffc188e88c7764ac8116bd03ae20b" }
+clinker-lineage = { git = "https://github.com/rustpunk/clinker", rev = "81ab4737c08ffc188e88c7764ac8116bd03ae20b" }
 
-# Local workspace member: the git VCS layer (formerly clinker-git).
+# Local workspace libraries.
+klinx-core = { path = "crates/klinx-core" }
+klinx-api = { path = "crates/klinx-api" }
 klinx-git = { path = "crates/klinx-git" }
 
 [profile.release]

@@ -16,16 +16,37 @@ pub fn TemplateGallery() -> Element {
     let mut filter = use_signal(|| "All".to_string());
     let mut search = use_signal(String::new);
 
-    let ws_root = (tab_mgr.workspace)().map(|w| w.root.clone());
-    let all_templates = template::load_all_templates(ws_root.as_deref());
+    let bundled = use_hook(template::load_bundled_templates);
+    let root = use_memo(move || tab_mgr.workspace.read().as_ref().map(|w| w.root.clone()));
+    let workspace = use_resource(move || {
+        let selected = root();
+        async move {
+            let path = selected.clone()?;
+            let templates =
+                tokio::task::spawn_blocking(move || template::load_workspace_templates(&path))
+                    .await
+                    .ok()?;
+            Some((selected, templates))
+        }
+    });
+    // A resource may retain its previous value while the next workspace loads.
+    let loaded = workspace.read();
+    let local = loaded
+        .as_ref()
+        .and_then(Option::as_ref)
+        .filter(|(selected, _)| *selected == root())
+        .map(|(_, templates)| templates.as_slice())
+        .unwrap_or_default();
 
     let current_filter = (filter)();
     let current_search = (search)();
 
-    let filtered: Vec<&Template> = all_templates
+    let filtered: Vec<(usize, &Template)> = bundled
         .iter()
-        .filter(|t| template::format_filter_matches(&current_filter, &t.format_category))
-        .filter(|t| {
+        .chain(local)
+        .enumerate()
+        .filter(|(_, t)| template::format_filter_matches(&current_filter, &t.format_category))
+        .filter(|(_, t)| {
             if current_search.is_empty() {
                 return true;
             }
@@ -102,9 +123,9 @@ pub fn TemplateGallery() -> Element {
                     }
                 }
 
-                for tmpl in filtered {
+                for (index, tmpl) in filtered {
                     TemplateCard {
-                        key: "{tmpl.metadata.name}",
+                        key: "{index}",
                         template: tmpl.clone(),
                         on_use: {
                         move |yaml: String| {

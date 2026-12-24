@@ -4427,14 +4427,15 @@ input:-webkit-autofill:focus {
   flex: 0 0 130px;
   overflow: hidden;
   border-right: 1px solid var(--klinx-border-subtle);
-  padding-top: 0;
+  padding: 8px 0;
 }
 
 .klinx-blame-line {
   display: flex;
   align-items: baseline;
   gap: 4px;
-  height: 1.55em;
+  height: 20px;
+  line-height: 20px;
   padding: 0 6px;
   font-family: var(--klinx-font-code);
   font-size: 11px;
@@ -4444,7 +4445,9 @@ input:-webkit-autofill:focus {
 
 .klinx-blame-author {
   color: var(--klinx-verdigris);
-  min-width: 48px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .klinx-blame-time {

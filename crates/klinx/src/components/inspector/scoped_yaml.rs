@@ -1,7 +1,15 @@
 use dioxus::prelude::*;
 
 use crate::state::use_app_state;
-use crate::sync::{EditSource, YamlNodeRange, compute_yaml_node_ranges, splice_yaml_node_block};
+use crate::sync::{EditSource, ScopedDraft};
+
+struct Binding {
+    tab: Option<crate::tab::TabId>,
+    stage: String,
+    generation: uuid::Uuid,
+    initial_text: String,
+    draft: ScopedDraft,
+}
 
 /// Writable node-scoped YAML editor.
 ///
@@ -11,27 +19,26 @@ use crate::sync::{EditSource, YamlNodeRange, compute_yaml_node_ranges, splice_ya
 #[component]
 pub fn ScopedYamlEditor(stage_id: String) -> Element {
     let state = use_app_state();
-    let mut last_range = use_signal(|| None::<YamlNodeRange>);
-
-    let current_range = use_memo(move || {
-        let text = (state.yaml_text)();
-        let pipeline_guard = state.pipeline.read();
-        pipeline_guard.as_ref().and_then(|config| {
-            compute_yaml_node_ranges(&text, config)
-                .get(&stage_id)
-                .copied()
-        })
-    });
-
-    use_effect(move || {
-        if let Some(range) = current_range() {
-            last_range.set(Some(range));
-        }
-    });
-
-    let text = (state.yaml_text)();
-    let range = current_range().or_else(|| *last_range.read());
-    let Some(range) = range else {
+    let tabs = use_context::<crate::state::TabManagerState>();
+    let tab = (tabs.active_tab_id)();
+    // Keep the textarea and its scoped history for local keystrokes only.
+    // A new stage, tab or externally edited buffer gets a new DOM identity.
+    let binding = use_hook(|| std::rc::Rc::new(std::cell::RefCell::new(None::<Binding>)));
+    let text = state.yaml_text.read();
+    let mut active = binding.borrow_mut();
+    if !active
+        .as_ref()
+        .is_some_and(|b| b.tab == tab && b.stage == stage_id && b.draft.matches(&text))
+    {
+        *active = ScopedDraft::open(&text, &stage_id).map(|draft| Binding {
+            tab,
+            stage: stage_id,
+            generation: uuid::Uuid::new_v4(),
+            initial_text: draft.block().1.replace("\r\n", "\n"),
+            draft,
+        });
+    }
+    let Some(selected) = active.as_ref() else {
         return rsx! {
             div { class: "klinx-inspector-yaml",
                 div {
@@ -47,11 +54,12 @@ pub fn ScopedYamlEditor(stage_id: String) -> Element {
         };
     };
 
-    let block = text
-        .get(range.start_byte..range.end_byte)
-        .unwrap_or_default()
-        .to_string();
-    let line_count = scoped_line_count(&block);
+    let generation = selected.generation;
+    let (start_line, block) = selected.draft.block();
+    let line_count = scoped_line_count(block);
+    let initial = selected.initial_text.clone();
+    drop(active);
+    drop(text);
     let section_title = "STAGE YAML";
 
     rsx! {
@@ -72,7 +80,7 @@ pub fn ScopedYamlEditor(stage_id: String) -> Element {
                     class: "klinx-yaml-gutter",
                     for i in 0..line_count {
                         {
-                            let line_num = range.start_line + i;
+                            let line_num = start_line + i;
                             rsx! {
                                 div {
                                     key: "gutter-{i}",
@@ -84,31 +92,42 @@ pub fn ScopedYamlEditor(stage_id: String) -> Element {
                     }
                 }
 
-                textarea {
-                    class: "klinx-scoped-yaml-textarea",
-                    spellcheck: "false",
-                    value: "{block}",
-                    oninput: move |event: FormEvent| {
-                        let draft = event.value();
-                        let current = state.yaml_text.peek().clone();
-                        let active_range = current_range()
-                            .or_else(|| *last_range.peek())
-                            .unwrap_or(range);
-                        let next = splice_yaml_node_block(&current, active_range, &draft);
-                        let next_range = range_after_replacement(
-                            active_range,
-                            &draft,
-                            active_range.end_byte < current.len(),
-                        );
-
-                        last_range.set(Some(next_range));
-                        let mut edit_source = state.edit_source;
-                        if *edit_source.peek() != EditSource::Yaml {
-                            edit_source.set(EditSource::Yaml);
+                for generation in [generation] {
+                    {
+                        let binding = binding.clone();
+                        rsx! {
+                            textarea {
+                                key: "{generation}",
+                                class: "klinx-scoped-yaml-textarea",
+                                id: "scoped-{generation}",
+                                onmounted: move |_| {
+                                    let script = include_str!("scoped_history.js")
+                                        .replace("__GENERATION__", &generation.to_string());
+                                    document::eval(&script);
+                                },
+                                spellcheck: "false",
+                                initial_value: "{initial}",
+                                oninput: move |event: FormEvent| {
+                                    if *tabs.active_tab_id.peek() != tab { return; }
+                                    let current = state.yaml_text.peek();
+                                    let mut pending = binding.borrow_mut();
+                                    let Some(bound) = pending.as_mut() else { return; };
+                                    if bound.generation != generation { return; }
+                                    let Some(next) = bound.draft.replace(&current, &event.value()) else {
+                                        return;
+                                    };
+                                    drop(current);
+                                    drop(pending);
+                                    let mut edit_source = state.edit_source;
+                                    if *edit_source.peek() != EditSource::Yaml {
+                                        edit_source.set(EditSource::Yaml);
+                                    }
+                                    let mut yaml = state.yaml_text;
+                                    yaml.set(next);
+                                },
+                            }
                         }
-                        let mut yaml = state.yaml_text;
-                        yaml.set(next);
-                    },
+                    }
                 }
             }
         }
@@ -117,46 +136,4 @@ pub fn ScopedYamlEditor(stage_id: String) -> Element {
 
 fn scoped_line_count(text: &str) -> usize {
     text.lines().count().max(1)
-}
-
-fn range_after_replacement(
-    previous: YamlNodeRange,
-    replacement: &str,
-    needs_trailing_newline: bool,
-) -> YamlNodeRange {
-    let mut byte_len = replacement.len();
-    if needs_trailing_newline && !replacement.ends_with('\n') {
-        byte_len += 1;
-    }
-    let line_count = scoped_line_count(replacement);
-    YamlNodeRange {
-        start_line: previous.start_line,
-        end_line: previous.start_line + line_count.saturating_sub(1),
-        start_byte: previous.start_byte,
-        end_byte: previous.start_byte + byte_len,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn scoped_range_after_replacement_tracks_grow_and_shrink() {
-        let range = YamlNodeRange {
-            start_line: 10,
-            end_line: 12,
-            start_byte: 100,
-            end_byte: 140,
-        };
-
-        let grown = range_after_replacement(range, "a\nb\nc\nd", true);
-        assert_eq!(grown.start_line, 10);
-        assert_eq!(grown.end_line, 13);
-        assert_eq!(grown.end_byte, 108);
-
-        let shrunk = range_after_replacement(grown, "a", true);
-        assert_eq!(shrunk.end_line, 10);
-        assert_eq!(shrunk.end_byte, 102);
-    }
 }

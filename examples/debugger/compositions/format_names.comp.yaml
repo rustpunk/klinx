@@ -1,0 +1,25 @@
+_compose:
+  name: format_names
+  inputs:
+    names:
+      schema:
+        - { name: first_name, type: string }
+        - { name: last_name, type: string }
+  outputs:
+    cleaned: nested
+  config_schema: {}
+nodes:
+  - type: transform
+    name: trim_first
+    field_roles: {first_name: category}
+    input: names
+    config:
+      cxl: |
+        emit first_name = first_name.trim()
+        emit last_name = last_name
+  - type: composition
+    name: nested
+    input: trim_first
+    use: ./clean_names.comp.yaml
+    inputs:
+      names: trim_first

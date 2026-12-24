@@ -5,8 +5,13 @@ edition.workspace = true
 license.workspace = true
 description = "Klinx — IDE for authoring Clinker YAML pipeline configurations"
 
+[[bin]]
+name = "klinx"
+path = "src/main.rs"
+required-features = ["desktop"]
+
 [dependencies]
-dioxus = { workspace = true, features = ["desktop"] }
+dioxus = { workspace = true, optional = true }
 cxl.workspace = true
 clinker-plan.workspace = true
 clinker-exec.workspace = true
@@ -29,16 +34,17 @@ dioxus-nox-cmdk = "0.13"
 dioxus-nox-select = "0.13"
 regex.workspace = true
 tokio.workspace = true
-notify.workspace = true
+notify = { workspace = true, optional = true }
 klinx-git.workspace = true
-rfd.workspace = true
+klinx-core.workspace = true
+klinx-api.workspace = true
+rfd = { workspace = true, optional = true }
 dioxus-nox-virtualize = "0.13"
 
 [features]
+default = ["desktop"]
+desktop = ["dep:dioxus", "dioxus/desktop", "dep:notify", "dep:rfd"]
 # Opt-in, zero-cost-when-disabled timing traces for performance work.
 # Build with `--features perf-trace` to print tokenize/parse timings to stderr.
 # See docs/perf.md.
 perf-trace = []
-
-[dev-dependencies]
-chrono.workspace = true

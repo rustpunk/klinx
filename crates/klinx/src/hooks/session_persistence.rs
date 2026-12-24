@@ -1,13 +1,5 @@
-//! Session persistence: save-on-quit, periodic autosave, and active-tab
-//! snapshot mirroring.
-//!
-//! Owns three side effects, all behavior-identical to their former inline
-//! form in `AppShell`:
-//! - a `use_drop` that flushes the full session when `AppShell`'s scope drops
-//!   (window close, app exit),
-//! - a 5-second `use_future` autosave loop, and
-//! - a `use_effect` that mirrors the active tab's snapshot from the live edit
-//!   signals so `is_dirty()`/save paths see current state.
+//! Mirror active-tab state and enqueue session metadata on workspace or tab
+//! changes and every five seconds. Drain the writer on window close.
 
 use dioxus::prelude::*;
 
@@ -38,14 +30,16 @@ pub fn use_session_persistence(
     parse_errors: Signal<Vec<String>>,
     selected_stages: Signal<std::collections::HashSet<String>>,
     edit_source: Signal<EditSource>,
-) {
-    // ── Session persistence: save on quit + periodic autosave ─────────────
-    // use_drop fires when AppShell's scope drops (window close, app exit).
-    use_drop(move || {
-        workspace::save_full_session(
-            &workspace.peek(),
-            &tabs.peek(),
-            *active_tab_id.peek(),
+) -> Callback<()> {
+    let writer = use_hook(|| std::rc::Rc::new(workspace::SessionWriter::new()));
+    let snapshot = move || {
+        let root = workspace.peek().as_ref()?.root.clone();
+        let tabs = tabs.peek();
+        let active = crate::tab::active_tab_file_path(&tabs, *active_tab_id.peek())
+            .map(|path| path.display().to_string());
+        let state = workspace::build_state_snapshot(
+            &tabs,
+            active.as_deref(),
             *active_context.peek(),
             *pipeline_layout.peek(),
             *activity_bar_visible.peek(),
@@ -53,25 +47,38 @@ pub fn use_session_persistence(
             *theme.peek(),
             window_geom.peek().clone(),
         );
+        Some((root, state))
+    };
+    let on_close = writer.clone();
+    use_drop(move || {
+        if let Some((root, state)) = snapshot() {
+            on_close.submit(root, state);
+        }
+        on_close.finish();
     });
 
-    // Periodic autosave: flush state to disk every 5 seconds.
-    // Catches all state changes even if the user never switches tabs.
-    // Worst case on force-kill: lose last 5 seconds of layout/tab state.
+    // Subscribe only to the destination. Editing the current tab must not
+    // serialize the session on each keystroke.
+    let destination = use_memo(move || {
+        (
+            workspace.read().as_ref().map(|ws| ws.root.clone()),
+            active_tab_id(),
+        )
+    });
+    let enqueue = use_callback(move |()| {
+        if let Some((root, state)) = snapshot() {
+            writer.submit(root, state);
+        }
+    });
+    use_effect(move || {
+        let _ = destination.read();
+        enqueue.call(());
+    });
+
     use_future(move || async move {
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-            workspace::save_full_session(
-                &workspace.peek(),
-                &tabs.peek(),
-                *active_tab_id.peek(),
-                *active_context.peek(),
-                *pipeline_layout.peek(),
-                *activity_bar_visible.peek(),
-                &channel_state.peek(),
-                *theme.peek(),
-                window_geom.peek().clone(),
-            );
+            enqueue.call(());
         }
     });
 
@@ -103,4 +110,5 @@ pub fn use_session_persistence(
             }
         }
     });
+    enqueue
 }

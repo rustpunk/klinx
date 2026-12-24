@@ -1,0 +1,61 @@
+# Workspace server
+
+`klinx-server` lets a browser client open, compile, save and version Clinker pipelines without a desktop install. It runs on Linux only: file access relies on `openat2` directory handles. This repository does not include a browser interface for it yet, so you supply one.
+
+On x86 the server needs a processor with AVX2 and ADX (roughly 2015 or later). On ARM it needs the AES, PMULL and SHA2 extensions. It checks at startup and refuses to run without them.
+
+## Modes
+
+Build with `cargo build --locked -p klinx-server`. `STATIC` is a built browser client, read once at startup:
+
+- `index.html`, whose `<html>` tag has at least one attribute, such as `lang="en"`. The server adds `data-workspace` and, except in local mode, `data-auth` to that tag so the page knows how to sign in.
+- An `assets/` directory. Only `.js`, `.css`, `.wasm` and `.woff2` files directly inside it are served.
+
+| Mode | Command | Use |
+|---|---|---|
+| Demo | `klinx-server --demo STATIC` | Compile bundled examples. No sign-in, no files. |
+| Local | `klinx-server --local STATIC FILE CHECKOUT...` | The named document in each checkout, with a private token file for each. The first checkout also exposes `catalog.yaml` and a built-in channel, for testing. |
+| Sign-in | `klinx-server --oidc STATIC CONFIG.json` | OpenID Connect accounts, each bound to its own checkout. |
+
+All three listen on loopback. Keep demo and local modes on a trusted machine. Checkouts must be private to one server process, and the static directory must sit outside them.
+
+`--local-history` is local mode plus committed history. `--visitor` is sign-in mode restricted to the disposable public demo's fixture accounts.
+
+`klinx-server compare-json` writes a comparison of two committed pipelines and exits.
+
+## Sign-in configuration
+
+Register a public client using the authorization code flow, S256 PKCE and RS256 ID tokens, with redirect URI `http://127.0.0.1:PORT/api/oidc/callback`. Keep the configuration file private and outside the checkouts.
+
+```json
+{
+  "issuer": "http://127.0.0.1:8180/realms/test",
+  "client_id": "klinx",
+  "port": 4175,
+  "path": "customer_etl.yaml",
+  "accounts": [
+    {
+      "subject": "subject-from-provider",
+      "root": "checkouts/first",
+      "history": true,
+      "pipelines": ["billing.yaml"],
+      "create_pipelines": ["orders/new.yml"]
+    }
+  ]
+}
+```
+
+Sign-in mode reads trusted certificate authorities from `/etc/ssl/certs/ca-certificates.crt`, even for an `http` issuer, and does not start without that file. Debian, Ubuntu and Alpine provide it in the `ca-certificates` package; other distributions may need a link to their own bundle.
+
+Unknown keys are rejected. Access depends on the issuer and exact subject. Names and email addresses grant nothing. `history` permits reading committed versions, `pipelines` adds existing files, and `create_pipelines` names files an editor may create. Optional `group_roles`, `github`, `tangled` and `public_origin` settings cover roles, repository accounts and an HTTPS origin. Their exact fields are the `Config` types under `crates/klinx-server/src/service/`.
+
+## Safety boundaries
+
+- The server binds a session to its checkout and permitted documents before touching storage.
+- Saves name the version they started from. A stale save keeps both the draft and the file. If the disk fails to confirm a finished save, the server reports it as unavailable although the new text is in place; reload before saving again.
+- Each compile runs in a separate process with resource limits, an empty working directory and a cleared environment. It keeps the server's user identity, so this is not a multi-tenant sandbox.
+- Provider tokens are encrypted in memory with a key that lasts for one process. They are never written to disk.
+
+## Optional record preview
+
+`--features debugger` compiles in stage-by-stage record inspection. Default builds do not contain it.

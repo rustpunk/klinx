@@ -2,26 +2,72 @@
 
 use dioxus::prelude::*;
 
-use klinx_git::GitOps;
-
-use crate::components::toast::{ToastState, toast_error, toast_success};
+use super::{branch_bar::Checkout, command};
+use crate::components::toast::ToastState;
+use crate::local_backend::branches::GitActivity;
 use crate::state::TabManagerState;
 
 /// Changes tab component.
 #[component]
-pub fn ChangesTab() -> Element {
-    let mut tab_mgr = use_context::<TabManagerState>();
-    let mut commit_msg = use_signal(String::new);
-    let git = (tab_mgr.git_state)();
-    let Some(ref status) = git else {
-        return rsx! { div { "No git status available." } };
-    };
-
-    // Separate staged vs unstaged (simplified: treat index status as staged)
-    let files = &status.files;
+pub fn ChangesTab(#[props(!optional)] source: Option<Checkout>) -> Element {
+    let tab_mgr = use_context::<TabManagerState>();
+    let toast: Signal<Option<ToastState>> = use_context();
+    let mut draft = tab_mgr.commit_draft;
+    let root = tab_mgr.workspace.read().as_ref().map(|ws| ws.root.clone());
+    let msg = draft
+        .read()
+        .as_ref()
+        .filter(|(path, _)| Some(path) == root.as_ref())
+        .map(|(_, msg)| msg.clone())
+        .unwrap_or_default();
+    let files = tab_mgr
+        .git_state
+        .read()
+        .as_ref()
+        .map(|status| status.files.clone())
+        .unwrap_or_default();
     let has_changes = !files.is_empty();
-    let msg = (commit_msg)();
-
+    let checkout = source.and_then(Result::ok);
+    let disabled = msg.trim().is_empty()
+        || !has_changes
+        || checkout.is_none()
+        || (tab_mgr.git_pending)().is_some();
+    let reviewed = files.clone();
+    let submit = use_callback(move |push: bool| {
+        let Some((root, source)) = checkout.clone() else {
+            return;
+        };
+        let Some((path, message)) = draft.peek().clone() else {
+            return;
+        };
+        if path != root || disabled {
+            return;
+        }
+        let submitted = (path, message.clone());
+        let files = reviewed.clone();
+        command::run_with_result(
+            tab_mgr,
+            toast,
+            root,
+            GitActivity::Commit { push },
+            move |selected| source.commit(selected, &files, message, push),
+            move |result| {
+                if draft.peek().as_ref() == Some(&submitted) {
+                    draft.set(None);
+                }
+                let short = result.id.chars().take(8).collect::<String>();
+                if result.push_failed {
+                    Err(format!(
+                        "Committed {short} locally. Push not confirmed. Check Git status and retry Push only."
+                    ))
+                } else if push {
+                    Ok(format!("Committed and pushed {short}"))
+                } else {
+                    Ok(format!("Committed {short}"))
+                }
+            },
+        );
+    });
     rsx! {
         div { class: "klinx-changes-tab",
             // ── File list sidebar ───────────────────────────────────
@@ -66,75 +112,25 @@ pub fn ChangesTab() -> Element {
                     class: "klinx-changes-commit__input",
                     placeholder: "Commit message...",
                     value: "{msg}",
-                    oninput: move |e: FormEvent| commit_msg.set(e.value()),
+                    oninput: move |e: FormEvent| if let Some(path)=&root {draft.set(Some((path.clone(),e.value())))},
                 }
 
+                small { "Stages all repository changes, including untracked files." }
                 div { class: "klinx-changes-commit__actions",
                     button {
                         class: "klinx-changes-commit__btn klinx-changes-commit__btn--commit",
-                        disabled: msg.is_empty(),
-                        onclick: {
-                            move |_| {
-                                do_commit(&mut tab_mgr, &(commit_msg)(), false);
-                                commit_msg.set(String::new());
-                            }
-                        },
+                        disabled,
+                        onclick: move |_| submit.call(false),
                         "Commit"
                     }
                     button {
                         class: "klinx-changes-commit__btn klinx-changes-commit__btn--push",
-                        disabled: msg.is_empty(),
-                        onclick: {
-                            move |_| {
-                                do_commit(&mut tab_mgr, &(commit_msg)(), true);
-                                commit_msg.set(String::new());
-                            }
-                        },
+                        disabled,
+                        onclick: move |_| submit.call(true),
                         "Commit & Push"
                     }
                 }
             }
         }
-    }
-}
-
-/// Stage all changes and commit.
-fn do_commit(tab_mgr: &mut TabManagerState, message: &str, push: bool) {
-    let ws = (tab_mgr.workspace)();
-    let Some(ws) = ws else { return };
-
-    let Ok(ops) = klinx_git::GitCliOps::discover(&ws.root) else {
-        return;
-    };
-    let mut toast: Signal<Option<ToastState>> = use_context();
-
-    // Stage all
-    if let Err(e) = ops.stage_all() {
-        toast_error(&mut toast, format!("stage failed: {e}"));
-        return;
-    }
-
-    // Commit
-    match ops.commit(message) {
-        Ok(info) => {
-            let short_hash = &info.id[..8.min(info.id.len())];
-            toast_success(
-                &mut toast,
-                format!("Committed: {short_hash} {}", info.subject),
-            );
-
-            // Push if requested
-            if push && let Err(e) = ops.push() {
-                toast_error(&mut toast, format!("push failed: {e}"));
-            }
-        }
-        Err(e) => {
-            toast_error(&mut toast, format!("commit failed: {e}"));
-        }
-    }
-
-    // Refresh git state
-    if let Ok(status) = ops.status() {
-        tab_mgr.git_state.set(Some(status));
     }
 }

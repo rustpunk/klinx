@@ -170,6 +170,8 @@ pub fn AppShell() -> Element {
     });
     let schema_index: Signal<SchemaIndex> = use_signal(SchemaIndex::default);
     let show_template_gallery: Signal<bool> = use_signal(|| false);
+    let commit_draft = use_signal(|| None);
+    let git_pending = use_signal(|| None);
     let git_state: Signal<Option<klinx_git::RepoStatus>> = use_signal(|| None);
     let show_command_palette: Signal<bool> = use_signal(|| false);
     let show_settings: Signal<bool> = use_signal(|| false);
@@ -233,7 +235,7 @@ pub fn AppShell() -> Element {
     }
 
     // ── Git: discover repo + compute status, and run the FS watcher ──────
-    crate::hooks::use_git_state(workspace, git_state);
+    let refresh_git = crate::hooks::use_git_state(workspace, git_state, git_pending);
 
     // ── Schema index: rebuild when workspace changes ─────────────────────
     crate::hooks::use_schema_index(workspace, schema_index);
@@ -257,7 +259,7 @@ pub fn AppShell() -> Element {
     }
 
     // ── Session persistence: save on quit, 5s autosave, tab-snapshot sync ─
-    crate::hooks::use_session_persistence(
+    let enqueue_session = crate::hooks::use_session_persistence(
         workspace,
         tabs,
         active_tab_id,
@@ -340,29 +342,6 @@ pub fn AppShell() -> Element {
         }
 
         prev_tab_id.set(current_active);
-
-        // Save workspace state on tab switch
-        if let Some(ref ws) = *workspace.read() {
-            let active_file = current_active.and_then(|id| {
-                tabs.read()
-                    .iter()
-                    .find(|t| t.id == id)
-                    .and_then(|t| t.file_path.as_ref())
-                    .map(|p| p.display().to_string())
-            });
-            let state = workspace::build_state_snapshot(
-                &tabs.read(),
-                active_file.as_deref(),
-                (active_context)(),
-                (pipeline_layout)(),
-                (activity_bar_visible)(),
-                &(channel_state)(),
-                (theme)(),
-                window_geom.peek().clone(),
-            );
-            workspace::save_workspace_state(&ws.root, &state);
-            workspace::save_last_workspace(&ws.root);
-        }
     }
 
     // ── Build AppState ───────────────────────────────────────────────────
@@ -396,6 +375,7 @@ pub fn AppShell() -> Element {
     // ── Provide contexts ─────────────────────────────────────────────────
     use_context_provider(|| app_state_signal);
     use_context_provider(|| TabManagerState {
+        enqueue_session,
         tabs,
         active_tab_id,
         workspace,
@@ -403,6 +383,9 @@ pub fn AppShell() -> Element {
         schema_index,
         show_template_gallery,
         git_state,
+        git_pending,
+        refresh_git,
+        commit_draft,
         show_command_palette,
         show_settings,
         activity_bar_visible,
@@ -447,6 +430,7 @@ pub fn AppShell() -> Element {
 
     // ── Keyboard handler ─────────────────────────────────────────────────
     let mut kb_tab_mgr = TabManagerState {
+        enqueue_session,
         tabs,
         active_tab_id,
         workspace,
@@ -454,6 +438,9 @@ pub fn AppShell() -> Element {
         schema_index,
         show_template_gallery,
         git_state,
+        git_pending,
+        refresh_git,
+        commit_draft,
         show_command_palette,
         show_settings,
         activity_bar_visible,

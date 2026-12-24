@@ -1,0 +1,114 @@
+pipeline:
+  name: order_debug
+  vars:
+    express_surcharge: { type: float, default: 5.99 }
+    high_value_threshold: { type: int, default: 500 }
+
+nodes:
+  - type: source
+    name: orders
+    config:
+      name: orders
+      type: csv
+      path: ./data/orders.csv
+      options:
+        has_header: true
+      schema:
+        - { name: order_id, type: string, role: identifier }
+        - { name: order_date, type: string }
+        - { name: quantity, type: int, role: measure }
+        - { name: unit_price, type: float, role: measure }
+        - { name: product_code, type: string, role: identifier }
+        - { name: priority_level, type: string, role: category }
+
+  - type: source
+    name: products
+    config:
+      name: products
+      type: csv
+      path: ./data/products.csv
+      options:
+        has_header: true
+      schema:
+        - { name: product_code, type: string, role: identifier }
+        - { name: product_name, type: string }
+        - { name: category, type: string, role: category }
+        - { name: weight_kg, type: string }
+
+  - type: transform
+    name: normalize_fields
+    field_roles: {order_ref: identifier, line_total: measure}
+    description: Clean and normalize order fields
+    input: orders
+    config:
+      cxl: |
+        emit order_ref = "ORD-" + order_id.to_string().pad_left(8, "0")
+        emit order_date_iso = order_date
+        emit line_total = quantity * unit_price
+
+  - type: combine
+    name: product_lookup
+    field_roles: {order_id: identifier, category: category, line_total: measure, shipping_cost: measure}
+    description: Enrich orders with product catalog details
+    input:
+      orders: normalize_fields
+      products: products
+    config:
+      where: "orders.product_code == products.product_code"
+      match: first
+      on_miss: null_fields
+      cxl: |
+        emit order_id = orders.order_id
+        emit order_date = orders.order_date
+        emit quantity = orders.quantity
+        emit unit_price = orders.unit_price
+        emit product_code = orders.product_code
+        emit priority_level = orders.priority_level
+        emit order_ref = orders.order_ref
+        emit order_date_iso = orders.order_date_iso
+        emit line_total = orders.line_total
+        emit product_name = products.product_name
+        emit category = products.category
+        emit weight_kg = products.weight_kg
+        # Per-tenant knobs (declared as `$vars.*`, overridable by channels):
+        # `high_value_threshold` sets the line-total boundary for the
+        # high-value flag; `express_surcharge` is added to the shipping
+        # estimate on expedited orders.
+        emit is_high_value = orders.line_total >= $vars.high_value_threshold
+        emit shipping_cost = if orders.priority_level == "urgent" or orders.priority_level == "high" then orders.line_total * 0.1 + $vars.express_surcharge else orders.line_total * 0.1
+      propagate_ck: driver
+
+
+  - type: route
+    name: route_priority
+    field_roles: {order_id: identifier, category: category, line_total: measure}
+    description: Route urgent/high-priority orders to the priority report, the rest to fulfilled orders
+    input: product_lookup
+    config:
+      mode: exclusive
+      conditions:
+        priority_report: 'priority_level == "urgent" or priority_level == "high"'
+      default: fulfilled_orders
+
+  - type: sink
+    name: fulfilled_orders
+    input: route_priority.fulfilled_orders
+    config:
+      name: fulfilled_orders
+      type: csv
+      path: ./output/fulfilled_orders.csv
+      include_unmapped: false
+
+  - type: sink
+    name: priority_report
+    input: route_priority.priority_report
+    config:
+      name: priority_report
+      type: json
+      path: ./output/priority_report.json
+
+error_handling:
+  strategy: continue
+  dlq:
+    path: ./output/errors.csv
+    include_reason: true

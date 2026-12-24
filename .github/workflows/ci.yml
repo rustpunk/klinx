@@ -32,9 +32,12 @@ jobs:
         with:
           toolchain: "1.91"
           components: clippy, rustfmt
+          targets: wasm32-unknown-unknown
 
       - uses: Swatinem/rust-cache@v2
 
+      - name: Portable browser crates
+        run: cargo check --locked -p klinx-core -p klinx-api --target wasm32-unknown-unknown
       - name: Format
         run: cargo fmt --all --check
       # Two clippy passes. The first omits --all-targets on purpose: with

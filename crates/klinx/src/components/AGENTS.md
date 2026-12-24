@@ -66,3 +66,7 @@ Ask before large visual redesigns, changing canvas geometry semantics, formalizi
 ## Evidence
 
 `components/mod.rs`, `app.rs`, `state.rs`, `components/canvas/**`, `components/yaml_sidebar/**`, `components/file_explorer/model.rs`, `components/inspector/panel.rs`, `assets/klinx.css`, and `docs/ai`.
+
+The scoped Inspector textarea is keyed to the current tab, stage and document generation. The embedded scoped_history.js handles local undo and redo and sends a normal input event through the same Rust guards. Keep history local to the mounted textarea and never inject YAML into the script.
+
+Keep template discovery off the render thread. Only display results for the active workspace, and use the original catalog positions as keys when filtering. Template display names can repeat.

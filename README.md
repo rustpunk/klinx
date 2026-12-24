@@ -15,12 +15,15 @@ and a bundled gallery of starter pipeline templates.
 klinx/
   crates/
     klinx/        the IDE binary (Dioxus desktop)
+    klinx-core/   pipeline views, field lineage and YAML editing
+    klinx-api/    workspace and compile messages
     klinx-git/    git VCS abstraction (CLI-based, future gix upgrade path)
+    klinx-server/ Linux workspace server (see docs/server.md)
 ```
 
 ## Engine crates come from Clinker via a git pin
 
-The workspace pins all eight Clinker dependencies to `35d3227` in
+The workspace pins all eight Clinker dependencies to `81ab4737c` in
 [`Cargo.toml`](Cargo.toml). These are `cxl`, `clinker-core-types`,
 `clinker-plan`, `clinker-exec`, `clinker-record`, `clinker-schema`,
 `clinker-channel` and `clinker-lineage`.

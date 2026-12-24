@@ -23,7 +23,7 @@ Then in klinx:
    or `retract-demo/pipeline.yaml`.
 
 Every pipeline `*.yaml` here is parse-checked against klinx's pinned engine by
-`test_vendored_example_pipelines_parse_against_engine` (in
+`test_vendored_examples_parse_against_engine` (in
 `crates/klinx/src/template.rs`), so these samples stay openable across engine
 `rev` bumps.
 

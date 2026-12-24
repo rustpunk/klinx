@@ -20,6 +20,7 @@ use crate::components::activity_bar::{navigate_back, switch_context};
 use crate::components::confirm_dialog::PendingConfirm;
 use crate::components::toast::{ToastState, toast_error, toast_success};
 use crate::file_ops;
+use crate::local_backend::LocalBackend;
 use crate::state::{AppState, LeftPanel, NavigationContext, PipelineLayoutMode, TabManagerState};
 use crate::sync::{ParseResult, try_parse_yaml};
 use crate::tab::{TabEntry, TabId};
@@ -33,7 +34,7 @@ pub fn handle_keyboard(event: &KeyboardEvent, tab_mgr: &mut TabManagerState) -> 
     let alt = event.modifiers().alt();
 
     // Get app state for context-aware shortcuts
-    let app_state_sig = use_context::<Signal<AppState>>();
+    let app_state_sig = consume_context::<Signal<AppState>>();
     let mut app = *app_state_sig.read();
     let current_context = (app.active_context)();
 
@@ -295,6 +296,7 @@ pub fn handle_keyboard(event: &KeyboardEvent, tab_mgr: &mut TabManagerState) -> 
 /// Loads the workspace manifest + state, restores tabs from state.
 pub fn open_workspace(tab_mgr: &mut TabManagerState) {
     if let Some(ws) = workspace::open_workspace_dialog() {
+        tab_mgr.enqueue_session.call(());
         // Restore tabs from workspace state
         let (restored_tabs, active_path) = workspace::restore_tabs(&ws.state);
 
@@ -330,8 +332,6 @@ pub fn open_workspace(tab_mgr: &mut TabManagerState) {
         };
 
         tab_mgr.active_tab_id.set(active_id);
-        // Immediately persist this as the last-used workspace
-        workspace::save_last_workspace(&ws.root);
 
         // Stopgap (#39): Open Workspace must never be a silent no-op. Summarize
         // what loaded so a fresh workspace (no restored tabs) gives feedback.
@@ -355,7 +355,7 @@ pub fn open_workspace(tab_mgr: &mut TabManagerState) {
         // otherwise leave the explorer closed and the workspace unnavigable).
         tab_mgr.left_panel.set(LeftPanel::Explorer);
 
-        let mut toast: Signal<Option<ToastState>> = use_context();
+        let mut toast: Signal<Option<ToastState>> = consume_context();
         toast_success(&mut toast, summary);
     }
 }
@@ -366,7 +366,7 @@ pub fn open_workspace(tab_mgr: &mut TabManagerState) {
 /// otherwise falls back to the OS default (usually ~/).
 pub fn open_file(tab_mgr: &mut TabManagerState) {
     let starting_dir = tab_mgr.workspace.peek().as_ref().map(|ws| ws.root.clone());
-    if let Some(path) = file_ops::open_file_dialog(starting_dir.as_deref()) {
+    if let Some(path) = LocalBackend::open_file_dialog(starting_dir.as_deref()) {
         open_path(tab_mgr, &path);
     }
 }
@@ -397,7 +397,6 @@ pub fn open_path(tab_mgr: &mut TabManagerState, path: &Path) {
                 && tab_mgr.workspace.peek().is_none()
                 && let Some(ws) = workspace::load_workspace(&ws_root)
             {
-                workspace::save_last_workspace(&ws.root);
                 tab_mgr.workspace.set(Some(ws));
             }
 
@@ -407,7 +406,7 @@ pub fn open_path(tab_mgr: &mut TabManagerState, path: &Path) {
             tab_mgr.active_tab_id.set(Some(new_id));
         }
         Err(e) => {
-            let mut toast: Signal<Option<ToastState>> = use_context();
+            let mut toast: Signal<Option<ToastState>> = consume_context();
             toast_error(&mut toast, e);
         }
     }
@@ -470,7 +469,19 @@ pub fn save_active_tab(tab_mgr: &mut TabManagerState, force_save_as: bool) {
 }
 
 /// Save a specific tab by ID.
-fn save_tab_by_id(tab_mgr: &mut TabManagerState, tab_id: TabId, force_save_as: bool) {
+fn save_tab_by_id(tab_mgr: &mut TabManagerState, tab_id: TabId, force_save_as: bool) -> bool {
+    if tab_mgr
+        .git_pending
+        .peek()
+        .is_some_and(|activity| activity.changes_files())
+    {
+        let mut toast: Signal<Option<ToastState>> = consume_context();
+        toast_error(
+            &mut toast,
+            "Wait for Git to finish updating files before saving.",
+        );
+        return false;
+    }
     // Ensure the snapshot reflects the latest keystrokes before we read it
     // (the snapshot sync is debounced).
     flush_snapshot_if_active(tab_mgr, tab_id);
@@ -478,10 +489,10 @@ fn save_tab_by_id(tab_mgr: &mut TabManagerState, tab_id: TabId, force_save_as: b
     let mut tabs = tab_mgr.tabs;
 
     // Get current YAML + file path from snapshot
-    let (yaml, current_path) = {
+    let (yaml, current_path, saved_hash) = {
         let tabs_read = tabs.read();
         let Some(tab) = tabs_read.iter().find(|t| t.id == tab_id) else {
-            return;
+            return false;
         };
 
         // Persist the authoritative editor buffer verbatim. `snapshot.yaml_text`
@@ -493,7 +504,7 @@ fn save_tab_by_id(tab_mgr: &mut TabManagerState, tab_id: TabId, force_save_as: b
         // into `yaml_text`, so the buffer is always the correct source of truth.
         let yaml = tab.snapshot.yaml_text.clone();
 
-        (yaml, tab.file_path.clone())
+        (yaml, tab.file_path.clone(), tab.saved_hash())
     };
 
     // Determine save path
@@ -505,17 +516,21 @@ fn save_tab_by_id(tab_mgr: &mut TabManagerState, tab_id: TabId, force_save_as: b
             .unwrap_or_else(|| "untitled.yaml".to_string());
 
         let starting_dir = current_path.as_ref().and_then(|p| p.parent());
-        file_ops::save_file_dialog(&suggested, starting_dir)
+        LocalBackend::save_file_dialog(&suggested, starting_dir)
     } else {
         current_path.clone()
     };
 
     let Some(path) = save_path else {
-        return; // User cancelled
+        return false; // User cancelled
     };
 
-    // Write to disk
-    match file_ops::write_pipeline_file(&path, &yaml) {
+    let expected = if current_path.as_ref() == Some(&path) {
+        saved_hash
+    } else {
+        None
+    };
+    match file_ops::write_pipeline_file(&path, &yaml, expected) {
         Ok(()) => {
             // Mark tab as saved
             let mut tabs_write = tabs.write();
@@ -528,13 +543,15 @@ fn save_tab_by_id(tab_mgr: &mut TabManagerState, tab_id: TabId, force_save_as: b
                 && workspace::detect_workspace(&path).is_none()
                 && workspace::auto_create_workspace(parent)
             {
-                let mut toast: Signal<Option<ToastState>> = use_context();
+                let mut toast: Signal<Option<ToastState>> = consume_context();
                 toast_success(&mut toast, "Workspace created \u{00B7} kiln.toml");
             }
+            true
         }
         Err(e) => {
-            let mut toast: Signal<Option<ToastState>> = use_context();
+            let mut toast: Signal<Option<ToastState>> = consume_context();
             toast_error(&mut toast, e);
+            false
         }
     }
 }
@@ -563,7 +580,7 @@ pub fn request_close_tab(tab_mgr: &mut TabManagerState, tab_id: TabId) {
             .map(|t| t.display_name())
             .unwrap_or_else(|| "untitled.yaml".to_string());
 
-        let mut confirm: Signal<Option<PendingConfirm>> = use_context();
+        let mut confirm: Signal<Option<PendingConfirm>> = consume_context();
         confirm.set(Some(PendingConfirm { tab_id, filename }));
     } else {
         force_close_tab(tab_mgr, tab_id);
@@ -572,8 +589,9 @@ pub fn request_close_tab(tab_mgr: &mut TabManagerState, tab_id: TabId) {
 
 /// Save a tab then close it (called from confirm dialog "Save" action).
 pub fn save_and_close_tab(tab_mgr: &mut TabManagerState, tab_id: TabId) {
-    save_tab_by_id(tab_mgr, tab_id, false);
-    force_close_tab(tab_mgr, tab_id);
+    if save_tab_by_id(tab_mgr, tab_id, false) {
+        force_close_tab(tab_mgr, tab_id);
+    }
 }
 
 /// Close a tab unconditionally (no dirty check).

@@ -1,5 +1,6 @@
 pub mod branch_bar;
 pub mod changes_tab;
+pub(crate) mod command;
 pub mod conflicts_tab;
 pub mod diff_tab;
 pub mod log_tab;

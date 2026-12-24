@@ -2,25 +2,30 @@
 
 use dioxus::prelude::*;
 
-use klinx_git::GitOps;
+use super::{branch_bar::Checkout, command};
 
 use crate::state::TabManagerState;
 
 /// Diff tab component.
 #[component]
-pub fn DiffTab() -> Element {
+pub fn DiffTab(#[props(!optional)] source: Option<Checkout>) -> Element {
     let tab_mgr = use_context::<TabManagerState>();
-    let mut selected_file = use_signal(|| None::<String>);
-    let mut diff_content = use_signal(String::new);
-
+    let mut selected_file = use_signal(|| None::<(Checkout, std::path::PathBuf)>);
     let git = (tab_mgr.git_state)();
-    let Some(ref status) = git else {
-        return rsx! { div { "No git status available." } };
-    };
-
-    let files = &status.files;
-    let current_file = (selected_file)();
-    let diff_text = (diff_content)();
+    let files = git.as_ref().map(|s| s.files.as_slice()).unwrap_or_default();
+    let selected = (selected_file)();
+    let current_file = selected
+        .filter(|(checkout, path)| {
+            Some(checkout) == source.as_ref() && files.iter().any(|f| f.path == *path)
+        })
+        .map(|(_, path)| path);
+    let result = command::use_read(&source, &current_file, |source, root, path| {
+        source.diff(root, &path)
+    });
+    let diff_text = result
+        .as_ref()
+        .and_then(|r| r.as_deref().ok())
+        .unwrap_or_default();
 
     rsx! {
         div { class: "klinx-diff-tab",
@@ -29,28 +34,18 @@ pub fn DiffTab() -> Element {
                 for file in files {
                     {
                         let path_str = file.path.display().to_string();
-                        let is_active = current_file.as_deref() == Some(&path_str);
+                        let is_active = current_file.as_ref() == Some(&file.path);
                         let class = if is_active {
                             "klinx-diff-file klinx-diff-file--active"
                         } else {
                             "klinx-diff-file"
                         };
-                        let p = path_str.clone();
+                        let selection = source.clone().map(|checkout|(checkout,file.path.clone()));
 
                         rsx! {
                             div {
                                 class: "{class}",
-                                onclick: move |_| {
-                                    selected_file.set(Some(p.clone()));
-                                    // Load diff
-                                    let ws = (tab_mgr.workspace)();
-                                    if let Some(ws) = ws
-                                        && let Ok(ops) = klinx_git::GitCliOps::discover(&ws.root)
-                                        && let Ok(diff) = ops.diff_file(std::path::Path::new(&p))
-                                    {
-                                        diff_content.set(diff);
-                                    }
-                                },
+                                onclick: move |_|selected_file.set(selection.clone()),
                                 span { class: "klinx-diff-file__status", "{file.status.letter()}" }
                                 span { class: "klinx-diff-file__path", "{path_str}" }
                             }
@@ -65,9 +60,15 @@ pub fn DiffTab() -> Element {
                     div { class: "klinx-diff-content__empty",
                         "Select a file to view its diff."
                     }
+                } else if let Some(Err(error))=&result {
+                    div { class: "klinx-diff-content__empty", "{error}"
+                        button { class:"klinx-branch-bar__btn", onclick:move |_|tab_mgr.refresh_git.call(()),"Refresh status" }
+                    }
+                } else if result.is_none() {
+                    div { class: "klinx-diff-content__empty", "Loading diff…" }
                 } else if diff_text.is_empty() {
                     div { class: "klinx-diff-content__empty",
-                        "No changes in this file."
+                        "No unstaged diff. Staged and untracked content is excluded."
                     }
                 } else {
                     div { class: "klinx-diff-content__unified",

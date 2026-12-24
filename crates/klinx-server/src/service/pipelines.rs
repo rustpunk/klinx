@@ -1,0 +1,758 @@
+//! Browse only operator assignments or regular YAML entries in a linked index.
+//! Never enumerate the checkout directory or accept a filesystem root.
+use super::*;
+use klinx_api::v1::{Catalog, Reference, Search, Selection};
+use klinx_api::{Query, SearchHit, WorkspaceId, WorkspacePath};
+use klinx_git::GitOps;
+use serde_json::Value;
+
+// Retain only the last committed transition for this session. Never cache
+// document contents or let a lost response authorize a second switch.
+pub(super) struct Receipt {
+    request_id: Uuid,
+    from: DocumentId,
+    git_ref: Option<Reference>,
+}
+
+enum Operation {
+    List,
+    Contracts(Vec<WorkspacePath>),
+    Schemas(Vec<WorkspacePath>),
+    SchemaUses(Vec<WorkspacePath>),
+    Search(TextSearch, String, bool),
+    Stages(String, String),
+    Select(WorkspacePath, Option<Uuid>),
+    Recover,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SavedSources {
+    document: DocumentId,
+    paths: Vec<WorkspacePath>,
+    git_ref: Option<Reference>,
+}
+
+pub(super) fn validate_contract_paths(
+    document: &DocumentId,
+    paths: &[WorkspacePath],
+) -> std::result::Result<(), Error> {
+    let folder = document
+        .path
+        .as_str()
+        .rsplit_once('/')
+        .map(|(base, _)| base);
+    if !(1..=8).contains(&paths.len()) {
+        return Err(Error::InvalidRequest);
+    }
+    for (i, path) in paths.iter().enumerate() {
+        let name = path.as_str();
+        if path == &document.path
+            || paths[..i].contains(path)
+            || name.len() > 4096
+            || !name.ends_with(".comp.yaml")
+        {
+            return Err(Error::InvalidRequest);
+        }
+        if folder.is_some_and(|base| {
+            !name
+                .strip_prefix(base)
+                .is_some_and(|rest| rest.starts_with('/'))
+        }) {
+            return Err(Error::Forbidden);
+        }
+    }
+    Ok(())
+}
+
+// Read through the same catalog, reference and account checks as selection.
+// Keep the active document and its saved baseline unchanged.
+pub(super) async fn saved_contracts(
+    State(host): State<App>,
+    headers: HeaderMap,
+    Json(request): Json<SavedSources>,
+) -> Result<Json<Value>> {
+    let checkout = host.checkout(&headers)?;
+    if checkout.document != request.document {
+        return Err(Error::Forbidden.into());
+    }
+    validate_contract_paths(&request.document, &request.paths)?;
+    browse(
+        host,
+        headers,
+        Catalog {
+            workspace: request.document.workspace,
+            git_ref: request.git_ref,
+        },
+        Operation::Contracts(request.paths),
+    )
+    .await
+}
+
+pub(super) fn schema_path(path: &WorkspacePath) -> bool {
+    let name = path.as_str().to_ascii_lowercase();
+    name.ends_with(".schema.yaml") || name.ends_with(".schema.yml")
+}
+
+pub(super) async fn schema_uses(
+    State(host): State<App>,
+    headers: HeaderMap,
+    Json(request): Json<SavedSources>,
+) -> Result<Json<Value>> {
+    schema_request(host, headers, request, Operation::SchemaUses).await
+}
+
+pub(super) async fn schemas(
+    State(host): State<App>,
+    headers: HeaderMap,
+    Json(request): Json<SavedSources>,
+) -> Result<Json<Value>> {
+    schema_request(host, headers, request, Operation::Schemas).await
+}
+
+async fn schema_request(
+    host: App,
+    headers: HeaderMap,
+    request: SavedSources,
+    operation: fn(Vec<WorkspacePath>) -> Operation,
+) -> Result<Json<Value>> {
+    if host.checkout(&headers)?.document != request.document {
+        return Err(Error::Forbidden.into());
+    }
+    if !(1..=16).contains(&request.paths.len())
+        || request.paths.iter().enumerate().any(|(i, path)| {
+            path.as_str().len() > 4096 || request.paths[..i].contains(path) || !schema_path(path)
+        })
+    {
+        return Err(Error::InvalidRequest.into());
+    }
+    browse(
+        host,
+        headers,
+        Catalog {
+            workspace: request.document.workspace,
+            git_ref: request.git_ref,
+        },
+        operation(request.paths),
+    )
+    .await
+}
+
+pub(super) async fn list(
+    State(host): State<App>,
+    headers: HeaderMap,
+    Json(request): Json<Catalog>,
+) -> Result<Json<Value>> {
+    browse(host, headers, request, Operation::List).await
+}
+
+fn valid_search(query: &str) -> bool {
+    !query.is_empty() && query.len() <= 256 && !query.contains(['\r', '\n', '\0'])
+}
+
+pub(super) async fn search(
+    State(host): State<App>,
+    headers: HeaderMap,
+    Json(request): Json<Search>,
+) -> Result<Response> {
+    if request.path_filter.len() > 4096 || request.path_filter.contains(['\r', '\n', '\0']) {
+        return Err(Error::InvalidRequest.into());
+    }
+    let filter = request.path_filter.to_lowercase();
+    let op = match request.query {
+        Query::Text {
+            query,
+            regex: false,
+            case_sensitive,
+            whole_word,
+        } if valid_search(&query) => Operation::Search(
+            TextSearch::new(query, case_sensitive, whole_word),
+            filter,
+            request.all_occurrences,
+        ),
+        Query::Structural { query }
+            if valid_search(&query) && klinx_core::stage_search::valid_query(&query) =>
+        {
+            Operation::Stages(query, filter)
+        }
+        _ => return Err(Error::InvalidRequest.into()),
+    };
+    let checkout = authorized_catalog(&host, &headers, &request.workspace)?;
+    jobs::respond(
+        host.clone(),
+        headers.clone(),
+        checkout,
+        "search",
+        browse(
+            host,
+            headers,
+            Catalog {
+                workspace: request.workspace,
+                git_ref: request.git_ref,
+            },
+            op,
+        ),
+    )
+    .await
+}
+
+pub(super) async fn select(
+    State(host): State<App>,
+    headers: HeaderMap,
+    Json(request): Json<Selection>,
+) -> Result<Response> {
+    let request_id = request
+        .request_id
+        .as_deref()
+        .map(Uuid::try_parse)
+        .transpose()
+        .map_err(|_| Error::InvalidRequest)?;
+    let current = host.checkout(&headers)?;
+    let op = if request.recover || current.document != request.document {
+        let key = host.key(&headers).ok_or(Error::Unauthenticated)?;
+        let sessions = host.sessions.lock().map_err(|_| Error::Unavailable)?;
+        let session = sessions.get(&key).ok_or(Error::Unauthenticated)?;
+        let receipt = session.selection.as_ref().ok_or(Error::Forbidden)?;
+        if !Arc::ptr_eq(&current, &session.checkout)
+            || request_id != Some(receipt.request_id)
+            || request.document != receipt.from
+            || request.path != current.document.path
+            || request.git_ref != receipt.git_ref
+        {
+            return Err(Error::Forbidden.into());
+        }
+        // Chromium can replay a POST on a fresh connection after losing
+        // the reply. Only an exact receipt match may prompt read-back.
+        if !request.recover {
+            return Ok((
+                StatusCode::CONFLICT,
+                [("x-klinx-selection", "replayed")],
+                Json(Error::StaleInputs),
+            )
+                .into_response());
+        }
+        Operation::Recover
+    } else {
+        Operation::Select(request.path, request_id)
+    };
+    browse(
+        host,
+        headers,
+        Catalog {
+            workspace: current.document.workspace.clone(),
+            git_ref: request.git_ref,
+        },
+        op,
+    )
+    .await
+    .map(IntoResponse::into_response)
+}
+
+pub(super) fn catalog(
+    host: &Host,
+    checkout: &Checkout,
+) -> std::result::Result<Arc<[WorkspacePath]>, Error> {
+    let Some(remote) = &checkout.remote else {
+        return Ok(checkout.pipelines.clone());
+    };
+    let git = checkout.git.as_ref().ok_or(Error::Forbidden)?;
+    git.verify_hosted_origin(remote.transport(host)?)
+        .map_err(|_| Error::Forbidden)?;
+    let paths: Vec<_> = git
+        .tracked_yaml_paths_in(remote.workspace_folder.as_ref().map(WorkspacePath::as_str))
+        .map_err(|_| Error::Unavailable)?
+        .into_iter()
+        .filter_map(|path| WorkspacePath::try_from(path).ok())
+        .filter(|path| github::checkout::in_folder(remote.workspace_folder.as_ref(), path))
+        .collect();
+    if !paths.contains(&checkout.document.path) {
+        return Err(Error::StaleInputs);
+    }
+    Ok(paths.into())
+}
+
+fn authorized_catalog(
+    host: &Host,
+    headers: &HeaderMap,
+    workspace: &WorkspaceId,
+) -> Result<Arc<Checkout>> {
+    let checkout = host.checkout(headers)?;
+    if &checkout.document.workspace != workspace
+        || (checkout.remote.is_none()
+            && checkout.pipelines.len() < 2
+            && checkout.creatable.is_empty())
+    {
+        return Err(Error::Forbidden.into());
+    }
+    Ok(checkout)
+}
+
+async fn browse(
+    host: App,
+    headers: HeaderMap,
+    request: Catalog,
+    op: Operation,
+) -> Result<Json<Value>> {
+    let key = host.key(&headers).ok_or(Error::Unauthenticated)?;
+    let checkout = authorized_catalog(&host, &headers, &request.workspace)?;
+    let role = host.role(&headers)?;
+    let permit = host
+        .searches
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| Error::Unavailable)?;
+    // A watcher can briefly hold the checkout while sampling HEAD. Wait
+    // before checking the grant and reading the catalog. Never replay a
+    // selection or release the guard during a detached blocking scan.
+    let guard = github::actions::review_lock(&checkout).await?;
+    let active = github::checkout::accessible(&host, &headers).await?;
+    if !Arc::ptr_eq(&active, &checkout) {
+        return Err(Error::StaleInputs.into());
+    }
+    let app = host.clone();
+    let (_guard, data, next) = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        if github::actions::reference(&active)? != request.git_ref {
+            return Err(Error::StaleInputs);
+        }
+        let mut paths = catalog(&app, &active)?;
+        let mut available = Vec::new();
+        if active.remote.is_none() && !active.creatable.is_empty() {
+            let mut saved = paths.to_vec();
+            for path in active.creatable.iter() {
+                let id = DocumentId {
+                    workspace: request.workspace.clone(),
+                    path: path.clone(),
+                };
+                match active.store.vacant(&id) {
+                    Ok(true) if role == Role::Editor => available.push(path),
+                    Ok(false) => saved.push(path.clone()),
+                    // Unavailable destinations must not hide the rest of the catalog.
+                    _ => {}
+                }
+            }
+            paths = saved.into();
+        }
+        // Narrow the authorized catalog before either search spends its scan budget.
+        if let Operation::Search(_, filter, _) | Operation::Stages(_, filter) = &op
+            && !filter.is_empty()
+        {
+            paths = paths
+                .iter()
+                .filter(|path| path.as_str().to_lowercase().contains(filter))
+                .cloned()
+                .collect();
+        }
+        let (data, next) = match op {
+            Operation::SchemaUses(requested) => {
+                if requested.iter().any(|path| !paths.contains(path)) {
+                    return Err(Error::Forbidden);
+                }
+                let _slot = app.compilers.clone().try_acquire_owned().map_err(|_| Error::Unavailable)?;
+                let folder = active.remote.as_ref().and_then(|remote| remote.workspace_folder.as_ref());
+                let targets = schema_targets(folder, &requested)?;
+                let batch = scan_sources(&active, &paths)?;
+                let result = compile::stages::find_schema_uses(targets, batch.sources).map_err(|_| Error::Unavailable)?;
+                let mut uses = Vec::new();
+                for (schema, file) in result.pairs {
+                    let schema = requested.get(schema).ok_or(Error::Unavailable)?;
+                    let (document, _) = batch.identities.get(file).ok_or(Error::Unavailable)?;
+                    uses.push(json!({"schema":schema,"pipeline":document.path}));
+                }
+                (json!({"document":active.document,"uses":uses,"partial":batch.partial || result.partial}), None)
+            }
+            Operation::Schemas(requested) => {
+                if requested.iter().any(|path| !paths.contains(path)) {
+                    return Err(Error::Forbidden);
+                }
+                let mut documents = Vec::new();
+                let mut remaining = 512 * 1024;
+                for path in requested {
+                    let id = DocumentId {
+                        workspace: request.workspace.clone(),
+                        path,
+                    };
+                    if let Ok(saved) = active.store.read(&id)
+                        && saved.text.len() <= remaining.min(128 * 1024)
+                    {
+                        remaining -= saved.text.len();
+                        documents.push(saved);
+                    }
+                }
+                (
+                    json!({"document":active.document, "documents":documents}),
+                    None,
+                )
+            }
+            Operation::Contracts(requested) => {
+                if requested.iter().any(|path| !paths.contains(path)) {
+                    return Err(Error::Forbidden);
+                }
+                let mut documents = Vec::with_capacity(requested.len());
+                let mut remaining = 1024 * 1024usize;
+                for path in requested {
+                    let saved = active.store.read(&DocumentId {
+                        workspace: request.workspace.clone(),
+                        path,
+                    })?;
+                    remaining = remaining
+                        .checked_sub(saved.text.len())
+                        .ok_or(Error::InvalidRequest)?;
+                    documents.push(saved);
+                }
+                (json!(documents), None)
+            }
+            Operation::List => {
+                let mut listing = json!({"workspace":request.workspace,"paths":paths.as_ref()});
+                let (schemas, pipelines): (Vec<_>, Vec<_>) =
+                    available.into_iter().partition(|path| schema_path(path));
+                if !schemas.is_empty() {
+                    listing["schema_starter"] = json!({
+                        "paths": schemas, "id": starters::schema_id(),
+                        "text": klinx_core::templates::NEW_SCHEMA_SCAFFOLD,
+                    });
+                }
+                if !pipelines.is_empty() {
+                    listing["creatable"] = json!(pipelines);
+                    listing["templates"] = json!(starters::templates(&active)?);
+                }
+                (listing, None)
+            }
+            Operation::Search(query, _, all) => (matches_in(&active, &paths, &query, all), None),
+            Operation::Stages(query, _) => {
+                let _slot = app
+                    .compilers
+                    .clone()
+                    .try_acquire_owned()
+                    .map_err(|_| Error::Unavailable)?;
+                (stages_in(&active, &paths, query)?, None)
+            }
+            Operation::Recover => (opened_locked(&app, &active, role)?, None),
+            Operation::Select(path, request_id) => {
+                if !paths.contains(&path) {
+                    return Err(Error::Forbidden);
+                }
+                let workspace = WorkspaceId(Uuid::new_v4().to_string());
+                let next = Arc::new(Checkout {
+                    store: active.store.rebind(workspace.clone())?,
+                    owner: active.owner,
+                    git: active.git.clone(),
+                    remote: active.remote.clone(),
+                    templates: active.templates.clone(),
+                    creatable: active.creatable.clone(),
+                    pipelines: active.pipelines.clone(),
+                    document: DocumentId { workspace, path },
+                });
+                let receipt = request_id.map(|request_id| Receipt {
+                    request_id,
+                    from: active.document.clone(),
+                    git_ref: request.git_ref,
+                });
+                (opened_locked(&app, &next, role)?, Some((next, receipt)))
+            }
+        };
+        Ok((guard, data, next))
+    })
+    .await
+    .map_err(|_| Error::Unavailable)??;
+    // A scan can outlive a grant. Hold the repository lock until the result
+    // is authorized so another tab cannot move HEAD between check and switch.
+    if !Arc::ptr_eq(
+        &checkout,
+        &github::checkout::accessible(&host, &headers).await?,
+    ) {
+        return Err(Error::StaleInputs.into());
+    }
+    if let Some((next, receipt)) = next {
+        let mut sessions = host.sessions.lock().map_err(|_| Error::Unavailable)?;
+        let session = sessions
+            .get_mut(&key)
+            .filter(|s| s.expires > Instant::now())
+            .ok_or(Error::Unauthenticated)?;
+        github::checkout::expire(session);
+        if !Arc::ptr_eq(&checkout, &session.checkout) {
+            return Err(Error::StaleInputs.into());
+        }
+        if next.remote.is_none() {
+            session.home = next.clone();
+        }
+        session.expired_document = None;
+        session.selection = receipt;
+        session.checkout = next;
+    }
+    Ok(Json(data))
+}
+
+// Clinker resolves external source schemas against the workspace root.
+fn schema_targets(
+    folder: Option<&WorkspacePath>,
+    requested: &[WorkspacePath],
+) -> std::result::Result<Vec<String>, Error> {
+    requested
+        .iter()
+        .map(|path| match folder {
+            Some(base) => path
+                .as_str()
+                .strip_prefix(base.as_str())
+                .and_then(|rest| rest.strip_prefix('/'))
+                .map(str::to_owned)
+                .ok_or(Error::Forbidden),
+            None => Ok(path.as_str().to_owned()),
+        })
+        .collect()
+}
+
+struct ScanSources {
+    identities: Vec<(DocumentId, klinx_api::ContentHash)>,
+    sources: Vec<String>,
+    partial: bool,
+}
+
+// Leave headroom for the query or selected schema names in the 8 MiB worker job.
+fn scan_sources(
+    checkout: &Checkout,
+    paths: &[WorkspacePath],
+) -> std::result::Result<ScanSources, Error> {
+    let workspace = &checkout.document.workspace;
+    let mut identities = Vec::new();
+    let mut sources = Vec::new();
+    let mut remaining = 7 * 1024 * 1024usize;
+    let mut partial = false;
+    for path in paths {
+        // A schema is a declaration document and has no pipeline stages.
+        if schema_path(path) {
+            continue;
+        }
+        if remaining == 0 {
+            partial = true;
+            break;
+        }
+        let document = DocumentId {
+            workspace: workspace.clone(),
+            path: path.clone(),
+        };
+        let Ok(saved) = checkout.store.read(&document) else {
+            remaining = remaining.saturating_sub(1024 * 1024);
+            partial = true;
+            continue;
+        };
+        let bytes = serde_json::to_vec(&saved.text)
+            .map_err(|_| Error::Unavailable)?
+            .len()
+            + 1;
+        let Some(next) = remaining.checked_sub(bytes) else {
+            partial = true;
+            break;
+        };
+        remaining = next;
+        sources.push(saved.text);
+        identities.push((document, saved.hash));
+    }
+    Ok(ScanSources {
+        identities,
+        sources,
+        partial,
+    })
+}
+
+fn stages_in(
+    checkout: &Checkout,
+    paths: &[WorkspacePath],
+    query: String,
+) -> std::result::Result<Value, Error> {
+    let workspace = &checkout.document.workspace;
+    let ScanSources {
+        identities,
+        sources,
+        partial,
+    } = scan_sources(checkout, paths)?;
+    let result = compile::stages::search(query, sources).map_err(|_| Error::Unavailable)?;
+    let mut hits = Vec::new();
+    for hit in result.hits {
+        let (document, hash) = identities.get(hit.file).ok_or(Error::Unavailable)?;
+        hits.push(json!({"kind":"stage","document":document,"hash":hash,"stage":hit.stage,"stage_type":hit.stage_type,"detail":hit.detail}));
+    }
+    Ok(json!({"workspace":workspace,"hits":hits,"truncated":partial||result.truncated}))
+}
+
+struct TextSearch {
+    needle: String,
+    case_sensitive: bool,
+    whole_word: bool,
+}
+
+impl TextSearch {
+    fn new(needle: String, case_sensitive: bool, whole_word: bool) -> Self {
+        Self {
+            needle: if case_sensitive {
+                needle
+            } else {
+                lowercase(&needle)
+            },
+            case_sensitive,
+            whole_word,
+        }
+    }
+
+    fn accepts(&self, line: &str, start: usize, end: usize) -> bool {
+        let token = |ch: char| ch == '_' || ch.is_alphanumeric();
+        !self.whole_word || (!line[..start].ends_with(token) && !line[end..].starts_with(token))
+    }
+}
+
+fn lowercase(text: &str) -> String {
+    text.chars().flat_map(char::to_lowercase).collect()
+}
+
+fn matches_in(
+    checkout: &Checkout,
+    paths: &[WorkspacePath],
+    query: &TextSearch,
+    all: bool,
+) -> Value {
+    let workspace = &checkout.document.workspace;
+    let mut hits = Vec::new();
+    let mut truncated = false;
+    let mut folded = String::new();
+    let mut offsets = Vec::new();
+    let mut remaining: usize = 32 * 1024 * 1024;
+    'files: for path in paths {
+        let document = DocumentId {
+            workspace: workspace.clone(),
+            path: path.clone(),
+        };
+        if remaining == 0 {
+            truncated = true;
+            break;
+        }
+        let Ok(saved) = checkout.store.read(&document) else {
+            // Invalid UTF-8 can cost a full file read.
+            remaining = remaining.saturating_sub(1024 * 1024);
+            truncated = true;
+            continue;
+        };
+        if saved.text.len() > remaining {
+            truncated = true;
+            break;
+        }
+        remaining -= saved.text.len();
+        for (i, line) in saved.text.lines().enumerate() {
+            if line.len() > 2048 {
+                // Never allocate a folded copy or an offset table for an oversized line.
+                truncated |= !query.case_sensitive || line.contains(&query.needle);
+                continue;
+            }
+            let direct = query.case_sensitive || line.is_ascii();
+            let haystack = if query.case_sensitive {
+                line
+            } else {
+                folded.clear();
+                if direct {
+                    folded.push_str(line);
+                    folded.make_ascii_lowercase();
+                } else {
+                    // A scalar can change byte width or expand. Map only complete
+                    // character boundaries back into the original source line.
+                    offsets.clear();
+                    for (index, ch) in line.char_indices() {
+                        offsets.push((folded.len(), index));
+                        folded.extend(ch.to_lowercase());
+                    }
+                    offsets.push((folded.len(), line.len()));
+                }
+                &folded
+            };
+            let original = |at| {
+                if direct {
+                    return Some(at);
+                }
+                offsets
+                    .binary_search_by_key(&at, |&(pos, _)| pos)
+                    .ok()
+                    .map(|idx| offsets[idx].1)
+            };
+            let mut cursor = 0;
+            while let Some(found) = haystack[cursor..].find(&query.needle) {
+                let at = cursor + found;
+                let limit = at + query.needle.len();
+                // Rejected candidates may overlap a later whole word.
+                cursor = haystack.ceil_char_boundary(at + 1);
+                let (Some(start), Some(end)) = (original(at), original(limit)) else {
+                    continue;
+                };
+                if !query.accepts(line, start, end) {
+                    continue;
+                }
+                cursor = limit;
+                if hits.len() == 100 {
+                    truncated = true;
+                    break 'files;
+                }
+                hits.push(SearchHit::Text {
+                    document: document.clone(),
+                    line: (i + 1) as u32,
+                    content: line.to_owned(),
+                    start_byte: start as u32,
+                    end_byte: end as u32,
+                });
+                if !all {
+                    break;
+                }
+            }
+        }
+    }
+    json!({"workspace":workspace,"hits":hits,"truncated":truncated})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn search_reports_partial_scans_and_limits_matching_lines() {
+        let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        fs::create_dir(&root).unwrap();
+        let workspace = WorkspaceId("search".into());
+        let path = WorkspacePath::try_from("example.yml").unwrap();
+        let checkout = Checkout {
+            store: Storage::open(&root, workspace.clone()).unwrap(),
+            git: None,
+            owner: None,
+            remote: None,
+            templates: Arc::default(),
+            creatable: Arc::default(),
+            pipelines: Arc::default(),
+            document: DocumentId {
+                workspace,
+                path: path.clone(),
+            },
+        };
+        let file = root.join(path.as_str());
+        let exact = TextSearch::new("match".into(), true, false);
+        fs::write(&file, "match ".repeat(101)).unwrap();
+        let result = matches_in(&checkout, std::slice::from_ref(&path), &exact, true);
+        assert_eq!(result["hits"].as_array().unwrap().len(), 100);
+        assert_eq!(result["truncated"], true);
+        fs::write(&file, "match\n".repeat(101)).unwrap();
+        let result = matches_in(&checkout, std::slice::from_ref(&path), &exact, false);
+        assert_eq!(result["hits"].as_array().unwrap().len(), 100);
+        assert_eq!(result["truncated"], true);
+        fs::write(&file, format!("{}match\nmatch", "x".repeat(2048))).unwrap();
+        let result = matches_in(&checkout, std::slice::from_ref(&path), &exact, false);
+        assert_eq!(result["hits"][0]["line"], 2);
+        assert_eq!(result["truncated"], true);
+
+        // A large repository can contain many unreadable entries. A failed
+        // read consumes a full file allowance and cannot bypass the scan cap.
+        let mut paths: Vec<_> = (0..32)
+            .map(|i| WorkspacePath::try_from(format!("{i}.yaml")).unwrap())
+            .collect();
+        paths.push(path);
+        let result = matches_in(&checkout, &paths, &exact, false);
+        assert_eq!(result["hits"], json!([]));
+        assert_eq!(result["truncated"], true);
+        fs::remove_file(file).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+}
