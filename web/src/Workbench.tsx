@@ -12,7 +12,7 @@ import { StageForm } from "./StageForm";
 import { explain } from "./host";
 import type { Data, Host, Opened } from "./host";
 import { Pick, Tabs } from "./parts";
-import { read } from "./pipeline";
+import { read, stepless } from "./pipeline";
 import type { Stage } from "./pipeline";
 import { Steps } from "./Steps";
 import type { Mark } from "./Steps";
@@ -337,7 +337,10 @@ export function Workbench({
   const failure = shown?.result.failure;
   const varies = shown?.result.varies ?? null;
   const lineCount = dirty ? new Set(diffLines(saved, text)).size : 0;
+  // Half typed, or valid in a form that is not read here. Only the engine can tell.
   const broken = !parsed;
+  const asks = pipeline?.stages.some((s) => s.name === missing);
+  const elsewhere = "The steps are from an earlier version of the YAML. Make this change in the YAML instead.";
   const troubled = pipeline?.stages.filter((s) => hasProblem(counted.get(s.name))) ?? [];
   const fields = here?.fields.map((f) => f.name) ?? [];
   const field = fields.includes(find.field) ? find.field : (fields[0] ?? "");
@@ -357,9 +360,15 @@ export function Workbench({
       </header>
 
       <div className="run" role="status">
-        {broken ? (
+        {broken && pipeline && (
           <span>
-            <strong>The YAML is not complete.</strong> The steps below are from the last version that was.
+            <strong>Klinx cannot show this version of the YAML as steps.</strong> The steps below are from the last version it could show
+            {shown && ", with the counts of the latest test"}.
+          </span>
+        )}
+        {missing && !asks ? (
+          <span>
+            <strong>This version cannot be tested here.</strong> It needs a file for {missing}, which is chosen on that step, and Klinx cannot show that step.
           </span>
         ) : refused ? (
           <span>
@@ -377,11 +386,11 @@ export function Workbench({
           </span>
         ) : runs.waiting ? (
           <span>
-            <strong>Your draft changed after this test.</strong> The counts below describe the earlier version.
+            <strong>Your draft changed after this test.</strong> {pipeline && "The counts below describe the earlier version."}
           </span>
         ) : run.state === "running" ? (
           <span>
-            <strong>{shown ? "Testing your change…" : "Testing…"}</strong> {shown && "The counts below are from the version before it."}
+            <strong>{shown ? "Testing your change…" : "Testing…"}</strong> {shown && pipeline && "The counts below are from the version before it."}
           </span>
         ) : failure ? (
           <span>
@@ -393,7 +402,7 @@ export function Workbench({
           </span>
         )}
         {(run.state === "failed" || runs.waiting) && <button onClick={runs.start}>Test {runs.waiting ? "this draft" : "again"}</button>}
-        {withheld && (
+        {withheld && pipeline && (
           <button
             onClick={() => {
               setLens("rejected");
@@ -403,7 +412,7 @@ export function Workbench({
             See the rejected records
           </button>
         )}
-        {missing && (
+        {missing && asks && (
           <button
             onClick={() => {
               select(missing);
@@ -561,7 +570,7 @@ export function Workbench({
                     fieldsOf={fieldsOf}
                     assigned={assigned}
                     mine={mine}
-                    onEdit={(next, then) => (broken ? setSaid("Finish the YAML first. It is not complete.") : edit(next, then))}
+                    onEdit={(next, then) => (broken ? setSaid(elsewhere) : edit(next, then))}
                     onData={onData}
                     onYaml={() => {
                       setDepth("yaml");
@@ -573,7 +582,11 @@ export function Workbench({
                 ))}
             </Steps>
           ) : (
-            <p className="empty">This file does not list any steps yet. Open YAML to write them.</p>
+            <p className="empty">
+              {stepless(text)
+                ? `This file does not list any steps yet.${editable ? " Open YAML to write them." : ""}`
+                : `Klinx cannot show this file as steps. Open YAML to ${editable ? "read and change" : "read"} it.`}
+            </p>
           )}
         </main>
 
@@ -652,7 +665,7 @@ export function Workbench({
                   setPane("stages");
                   setWide(false);
                 }}
-                onEdit={(next) => (broken ? setSaid("Finish the YAML first. It is not complete.") : edit(next))}
+                onEdit={(next) => (broken ? setSaid(elsewhere) : edit(next))}
               />
             ) : lens === "fields" && stage ? (
               <FieldsLens stage={stage} counted={here} compiled={compiled?.result} fieldsOf={fieldsOf} onSelect={select} />
@@ -681,7 +694,9 @@ export function Workbench({
                 <h2>{stage.name}</h2>
                 <p className="hint">{run.state === "off" ? "Records are not shown for this pipeline." : run.state === "running" ? "Testing…" : shown ? "This step is new. Its records appear after the next test." : "Records appear here after a test run."}</p>
               </div>
-            ) : null}
+            ) : (
+              <p className="hint">Details appear here for each step that Klinx can show.</p>
+            )}
           </div>
         </aside>
       </div>

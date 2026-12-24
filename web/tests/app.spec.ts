@@ -137,9 +137,25 @@ test("a half-typed draft keeps the last steps and says so", async ({ page, demo 
   await page.keyboard.press("Control+Home");
   await page.keyboard.press("End");
   await page.keyboard.type("\n broken: [");
-  await expect(page.locator(".run")).toContainText(/not complete|has a problem/);
+  await expect(page.locator(".run")).toContainText("The steps below are from the last version it could show");
   await button(page, "Steps").click();
   await expect(row(page, "product_lookup")).toBeVisible();
+});
+
+test("a valid draft that cannot be shown as steps still shows its test", async ({ page, demo }) => {
+  await open(page, demo);
+  await tested(page);
+  await button(page, "YAML").click();
+  await page.locator(".cm-content").focus();
+  await page.keyboard.press("Control+Home");
+  await page.keyboard.type("%YAML 1.2\n---\n");
+  await expect(page.locator(".run")).toContainText("Klinx cannot show this version of the YAML as steps.");
+  await expect(page.locator(".run")).toContainText("Your unsaved draft. Tested on every record");
+  await expect(page.locator(".run")).not.toContainText("not complete");
+  await button(page, "Form").click();
+  await row(page, "product_lookup").locator(".stage-name").click();
+  await page.getByRole("radio", { name: /Leave the record out/ }).click();
+  await expect(page.getByRole("alert")).toContainText("Make this change in the YAML instead.");
 });
 
 test("your own file replaces the test data and nothing else", async ({ page, demo }) => {
@@ -291,6 +307,37 @@ test("a workspace saves the reviewed bytes and refuses to overwrite someone else
     await button(page, "YAML").click();
     await expect(page.locator("header")).toContainText("Saved");
   });
+});
+
+const orders = readFileSync(join(examples, "order_fulfillment.yaml"), "utf8");
+for (const [form, text] of [
+  ["an anchor on its own line", orders.replace(/^( *)- (?=type: source)/m, "$1- &first\n$1  ")],
+  ["a tagged name", orders.replace(/^( *)name: product_lookup$/m, "$1name: !!str product_lookup")],
+  ["a directive", `%YAML 1.2\n---\n${orders}`],
+]) {
+  test(`a file with ${form} is not called incomplete or empty`, async ({ page }) => {
+    expect(text).not.toBe(orders);
+    await workspace(async (at) => {
+      await page.goto(at.url);
+      await page.getByLabel(/^Token/).fill(at.token);
+      await button(page, "Open").click();
+      await expect(page.locator("main")).toContainText("Klinx cannot show this file as steps. Open YAML to read and change it.");
+      await expect(page.locator(".run")).toContainText("This version cannot be tested here. It needs a file for");
+      await expect(page.locator("body")).not.toContainText(/not complete|does not list any steps|steps below|Choose a file/);
+      await button(page, "YAML").click();
+      await expect(page.locator(".cm-content")).toContainText("order_fulfillment");
+    }, text);
+  });
+}
+
+test("a file without steps says so", async ({ page }) => {
+  await workspace(async (at) => {
+    await page.goto(at.url);
+    await page.getByLabel(/^Token/).fill(at.token);
+    await button(page, "Open").click();
+    await expect(page.locator("main")).toContainText("This file does not list any steps yet.");
+    await expect(page.locator(".run")).not.toContainText("steps below");
+  }, "pipeline:\n  name: empty\n");
 });
 
 test("a session that ends keeps the draft on screen", async ({ page, context }) => {
@@ -1179,6 +1226,8 @@ error_handling: { strategy: ${strategy} }
 });
 
 test("a server that is stopped during a test leaves no files behind", async () => {
+  // Each record becomes a file that is flushed to the disk, which can be slow.
+  test.slow();
   const place = mkdtempSync(join(tmpdir(), "klinx-stop-"));
   try {
     const server = await serve(["--demo", "dist"], { TMPDIR: place });
@@ -1200,7 +1249,7 @@ test("a server that is stopped during a test leaves no files behind", async () =
       headers: { "content-type": "application/json", "x-klinx": "1", origin: server.url },
       body: JSON.stringify({ document, text, inputs }),
     }).then((r) => r.status, () => 0);
-    await expect.poll(() => readdirSync(place).length).toBe(1);
+    await expect.poll(() => readdirSync(place).length, { intervals: [10] }).toBe(1);
     server.stop();
     await server.stopped;
     expect(await answer).toBe(200);

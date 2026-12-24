@@ -157,6 +157,16 @@ export function read(text: string): Pipeline | undefined {
   return { root, list, stages, settings };
 }
 
+/** Whether a text has no steps at all, rather than steps that `read` cannot
+ * make out. */
+export function stepless(text: string) {
+  if (!text.replace(/^\s*#.*$/gm, "").trim()) return true;
+  const root = parse(text);
+  if (root?.kind !== "map") return false;
+  const list = pair(root, "nodes")?.value;
+  return !list || (list.kind === "seq" && !list.items.length);
+}
+
 export function following(pipeline: Pipeline, name: string): Stage[] {
   const reached = new Set([name]);
   return pipeline.stages.filter((s) => {

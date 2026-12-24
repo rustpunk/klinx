@@ -40,6 +40,7 @@ npm test        # editing rules, then every screen against the real server
 ## Rules
 
 - The YAML text is the pipeline. A form edits the text in place and leaves every other character alone. If an edit would need guessing, refuse it and point to the YAML.
+- Some valid YAML cannot be shown as steps, such as a step under an anchor on a line of its own, a tagged step name or a `%YAML` directive. Say that and leave it to the YAML view. Only the engine can call a file incomplete.
 - The engine decides what a pipeline means. Counts, records, types and errors come from the server.
 - Name nothing after one kind of data. Stage and field names come from the pipeline.
 - Say what happened to records in plain words. Say so when something is not known.
