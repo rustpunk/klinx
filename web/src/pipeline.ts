@@ -321,6 +321,10 @@ export function rename(cxl: string, s: Statement, name: string) {
   return cxl.slice(0, at) + name + cxl.slice(at + s.name!.length);
 }
 
+/** Whether an expression can name a field. The engine has no way to write
+ * a name with a space or a dot in it. */
+export const nameable = (name: string) => /^[A-Za-z_]\w*$/.test(name);
+
 export type Test = { field: string; op: string; value: string; text: boolean; date?: boolean; decimal?: boolean };
 export type Condition = { tests: Test[]; join: "and" | "or" };
 

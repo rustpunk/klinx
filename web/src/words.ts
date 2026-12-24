@@ -198,6 +198,10 @@ export const isProblem = (o: Outcome) =>
 
 export const hasProblem = (s?: Counted) => !!s?.outcomes.some(isProblem);
 
+/** Where a record failed. The engine does not say which of several splits it
+ * was, and a check of whole groups is no step of the pipeline. */
+export const place = (stage: string | null) => (stage === null ? "a split" : /^(__)?correlation_commit/.test(stage) ? "the check of whole groups" : stage);
+
 export const unit = (kind: string, n: number) =>
   kind === "aggregate" ? (n === 1 ? "group" : "groups") : n === 1 ? "record" : "records";
 

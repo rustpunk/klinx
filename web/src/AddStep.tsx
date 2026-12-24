@@ -4,9 +4,9 @@ import { freeName, insert, insertBefore } from "./edits";
 import { APART } from "./StageForm";
 import type { FormProps } from "./StageForm";
 import { Pick, Tabs } from "./parts";
-import { apart, expression, following, isNumber, typed } from "./pipeline";
+import { apart, expression, following, isNumber, nameable, typed } from "./pipeline";
 import type { Test } from "./pipeline";
-import { noValue } from "./words";
+import { list, noValue } from "./words";
 import { scalar } from "./yaml";
 
 const KINDS = [
@@ -25,6 +25,9 @@ const BASE: { [k in Kind]: string } = {
   total: "totals",
   output: "new_output",
 };
+
+/** What to do about a field that expressions cannot name. */
+const PLAIN = "Give it a name of letters, numbers and _ in the fields of its input first. There, source_name can say what the file calls it.";
 
 export function AddStep(props: FormProps) {
   const { pipeline, stage, text, fieldsOf, onEdit } = props;
@@ -56,33 +59,37 @@ export function AddStep(props: FormProps) {
     );
 
   const name = chosen || freeName(pipeline, BASE[kind]);
-  const field = test.field || fields[0].name;
+  // Expressions can only name fields that are written as one word.
+  const known = fields.filter((f) => nameable(f.name));
+  const field = test.field || known[0]?.name;
   const type = fields.find((f) => f.name === field)?.type;
   const lookFrom = other || sources[0]?.name;
-  const theirs = fieldsOf(lookFrom ?? "").filter((f) => !f.name.startsWith("$"));
-  const shared = fields.find((f) => theirs.some((t) => t.name === f.name))?.name;
-  const mine = left || shared || fields[0].name;
+  const theirs = fieldsOf(lookFrom ?? "").filter((f) => !f.name.startsWith("$") && nameable(f.name));
+  const shared = known.find((f) => theirs.some((t) => t.name === f.name))?.name;
+  const mine = left || shared || known[0]?.name;
+  const lost = fields.filter((f) => !nameable(f.name)).map((f) => f.name);
   const its = right || shared || theirs[0]?.name;
-  const fits = /^[A-Za-z_]\w*$/;
 
   let body = "";
   let missing = "";
-  if (!fits.test(name)) missing = "Use letters, numbers and _ in the step name.";
+  if (!nameable(name)) missing = "Use letters, numbers and _ in the step name.";
   else if (pipeline.stages.some((s) => s.name === name)) missing = `Another step is already called ${name}.`;
   else if (kind === "filter") {
-    if (!noValue(test.op) && !test.value.trim()) missing = "Enter a value to compare with.";
+    if (!field) missing = `A condition cannot name ${list(lost)}. ${PLAIN}`;
+    else if (!noValue(test.op) && !test.value.trim()) missing = "Enter a value to compare with.";
     else body = `cxl: |\n  filter ${expression({ tests: [typed({ ...test, field }, type)], join: "and" })}`;
   } else if (kind === "calculate") {
-    if (!fits.test(out)) missing = "Name the new field.";
+    if (!nameable(out)) missing = "Name the new field.";
     else if (!value.trim()) missing = "Enter how it is worked out.";
     else body = `cxl: |\n  emit ${out} = ${value.trim()}`;
   } else if (kind === "total") {
     const key = by || fields[0].name;
-    // Expressions can only name fields that are written as one word.
-    const numbers = fields.filter((f) => isNumber(f.type) && f.name !== key && fits.test(f.name));
+    const numbers = known.filter((f) => isNumber(f.type) && f.name !== key);
     body = `group_by: [${scalar(key)}]\ncxl: |\n  emit record_count = count(*)${numbers.map((f) => `\n  emit total_${f.name} = sum(${f.name})`).join("")}`;
   } else if (kind === "look_up") {
-    if (!its) missing = `Nothing is known about the fields of ${lookFrom} yet.`;
+    // A look-up hands on only the fields that it names.
+    if (lost.length) missing = `A look-up cannot name ${list(lost)}, so ${lost.length === 1 ? "that field" : "those fields"} would be missing after it. ${PLAIN}`;
+    else if (!its) missing = `Nothing is known about the fields of ${lookFrom} yet.`;
     else {
       const extra = theirs.filter((t) => !fields.some((f) => f.name === t.name));
       body = [
@@ -90,8 +97,8 @@ export function AddStep(props: FormProps) {
         "match: first",
         "on_miss: null_fields",
         "cxl: |",
-        ...fields.filter((f) => fits.test(f.name)).map((f) => `  emit ${f.name} = records.${f.name}`),
-        ...extra.filter((f) => fits.test(f.name)).map((f) => `  emit ${f.name} = found.${f.name}`),
+        ...fields.map((f) => `  emit ${f.name} = records.${f.name}`),
+        ...extra.map((f) => `  emit ${f.name} = found.${f.name}`),
         "propagate_ck: driver",
       ].join("\n");
     }
@@ -123,7 +130,7 @@ export function AddStep(props: FormProps) {
         <input className="code" value={name} onChange={(e) => setName(e.target.value)} />
       </label>
       {kind === "filter" && (
-        <TestRow test={{ ...test, field }} fields={fields} settings={pipeline.settings} onChange={setTest} live />
+        <TestRow test={{ ...test, field: field ?? "" }} fields={fields} settings={pipeline.settings} onChange={setTest} live />
       )}
       {kind === "calculate" && (
         <div className="assign">
@@ -153,7 +160,7 @@ export function AddStep(props: FormProps) {
           </label>
           <div className="test">
             <span>where</span>
-            <Pick label={`Field from ${at}`} value={mine} options={fields.map((f) => f.name)} onChange={setLeft} code />
+            <Pick label={`Field from ${at}`} value={mine ?? ""} options={known.map((f) => f.name)} onChange={setLeft} code />
             <span>is the same as</span>
             <Pick label={`Field from ${lookFrom}`} value={its ?? ""} options={theirs.map((f) => f.name)} onChange={setRight} code />
           </div>

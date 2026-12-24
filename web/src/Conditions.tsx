@@ -1,4 +1,4 @@
-import { DATE, besides, condition, expression, isDate, isNumber, typed } from "./pipeline";
+import { DATE, besides, condition, expression, isDate, isNumber, nameable, typed } from "./pipeline";
 import type { Condition, Setting, Test } from "./pipeline";
 import { Entry, Pick } from "./parts";
 import { OPS, noValue } from "./words";
@@ -29,7 +29,7 @@ export function TestRow({
   const typeOf = (name?: string) => fields.find((f) => f.name === name)?.type;
   return (
     <div className="test">
-      <Pick label="Field" value={test.field} options={fields.map((f) => f.name)} onChange={(field) => put({ field })} code />
+      <Pick label="Field" value={test.field} options={fields.map((f) => f.name).filter((f) => f === test.field || nameable(f))} onChange={(field) => put({ field })} code />
       <Pick label="Comparison" value={test.op} options={OPS} onChange={(op) => put({ op })} />
       {noValue(test.op) ? null : shared ? (
         <span className="shared">

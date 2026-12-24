@@ -9,7 +9,7 @@ import type { Host, Opened } from "./host";
 import { Entry, Line, Pager, Pick } from "./parts";
 import type { Pipeline, Stage } from "./pipeline";
 import { useAnswer } from "./useRuns";
-import { again, count, does, doubt, fails, isDigits, isQuiet, list, namesFile, rejection, sayRoute, show } from "./words";
+import { again, count, does, doubt, fails, isDigits, isQuiet, list, namesFile, place, rejection, sayRoute, show } from "./words";
 import { at, stated, string } from "./yaml";
 
 type Props = {
@@ -101,7 +101,7 @@ function ErrorList({ host, opened, pipeline, trial, gone, onFilter, wide, stale 
         {data.kinds.map((k) => (
           <button key={k.id} aria-pressed={kind === k.id} onClick={() => choose(k.id)}>
             <span className="grow">
-              <strong className="code">{k.stage ?? "a split"}</strong> <span>{sayKind(k, reads(k.stage))}</span>
+              <strong className="code">{place(k.stage)}</strong> <span>{sayKind(k, reads(k.stage))}</span>
             </span>
             <span className="code number">{count(k.count)}</span>
           </button>
@@ -153,7 +153,7 @@ function ErrorList({ host, opened, pipeline, trial, gone, onFilter, wide, stale 
                 </td>
                 {mixed && (
                   <td className="why">
-                    {r.stage ?? "a split"}: {sayKind(r, !!r.value)}
+                    {place(r.stage)}: {sayKind(r, !!r.value)}
                   </td>
                 )}
                 {values && <td className={r.value ? "" : "quiet"}>{r.value || "–"}</td>}

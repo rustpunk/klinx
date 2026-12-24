@@ -1527,3 +1527,26 @@ test("a server that is stopped during a test leaves no files behind", async () =
     rmSync(place, { recursive: true, force: true });
   }
 });
+
+test("a look-up is not added where it would lose a field that it cannot name", async ({ page }) => {
+  const source = (name: string, fields: string) => `  - type: source\n    name: ${name}\n    config: { name: ${name}, type: csv, path: ./${name}.csv, options: { has_header: true }, schema: [{ name: k, type: string }, ${fields}] }\n`;
+  await workspace(async (at) => {
+    await signIn(page, at);
+    await row(page, "orders").locator(".stage-name").click();
+    await button(page, "Form").click();
+    await button(page, "Add a step after this one").click();
+    const panel = page.getByRole("region", { name: "New step" });
+    // Conditions offer only fields that an expression can name.
+    await expect(panel.getByRole("combobox", { name: "Field", exact: true }).locator("option")).toHaveText(["k"]);
+    await button(page, "Look up").click();
+    await expect(panel).toContainText("A look-up cannot name unit price, so that field would be missing after it.");
+    await expect(button(page, "Add step")).toBeDisabled();
+    await button(page, "Cancel").click();
+    // The records that are looked up can have such a field. It is not needed.
+    await row(page, "names").locator(".stage-name").click();
+    await button(page, "Add a step after this one").click();
+    await button(page, "Look up").click();
+    await expect(panel.getByLabel("Field from orders").locator("option")).toHaveText(["k"]);
+    await expect(button(page, "Add step")).toBeEnabled();
+  }, `pipeline: { name: t }\nnodes:\n${source("orders", "{ name: unit price, type: int }")}${source("names", "{ name: label, type: string }")}  - type: sink\n    name: out\n    input: orders\n    config: { name: out, type: csv, path: ./out.csv }\n  - type: sink\n    name: rest\n    input: names\n    config: { name: rest, type: csv, path: ./rest.csv }\n`);
+});
