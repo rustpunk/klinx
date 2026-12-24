@@ -21,6 +21,7 @@ This file is lightweight architecture/change memory for future agents. It should
 ## 2026-12-24: Channels Can Be Changed and Added
 
 - **A change for a channel goes to its file for the open pipeline, never to its manifest or a group.** `web/src/overlay.ts` edits the text of that file and keeps the rest of its bytes. A change it cannot make for certain is refused, and the file can be edited as text.
+- **Source settings of a channel are validated after they are applied.** `accepted` in `compile/channels.rs` writes the draft with its schema files to the worker's private folder and lets `load_config_with_vars_and_patches` read it. A draft that is only valid with the settings of a channel is therefore accepted for that channel alone.
 - **An unsaved change is tried before it is saved.** `channel_text` replaces the saved file in a compile and in a test, after the check of `inputs_revision`.
 - **The engine needs a file for every pipeline that a manifest names, even an empty one.** `create` in `service/channels.rs` writes it, and a channel that lacks one is listed with that problem.
 - **Changing channels is a grant of its own, `edit_channels`.** A change to a pipeline is shared by all channels, and a change to a channel shows and sets the values of one customer.
@@ -32,6 +33,7 @@ This file is lightweight architecture/change memory for future agents. It should
 - **A field that the file sometimes leaves out is `{ nullable: T }`.** The engine rejects a record with a missing value in any other typed field of JSON, XML and fixed width.
 - **Conditions on such a field are written `(n > 1 ?? false)`.** The engine refuses a filter whose answer can be empty (E200). `Test.gaps` in `web/src/pipeline.ts` marks these.
 - **Positions in a fixed-width file are bytes, not characters.** `cells` keeps both, so a column cannot start inside a letter.
+- **Clinker makes a number or a boolean of any XML text that looks like one, before it looks at the type of the field.** A field of type `string` then refuses the record. `xmlKinds` in `web/src/formats.ts` follows the same rules, so a column with `A12` and `100` is `any`. The zeros of `007` are lost, which a comment beside the field says.
 - **`line_separator` takes `lf`, `cr_lf` or `none`.** The engine's user guide says `crlf`, which it refuses.
 - **`web/tests/formats.spec.ts` runs the real engine on every format, both read and written.**
 

@@ -16,6 +16,8 @@ export type Column = {
   /** The bytes of a line without separators that it takes up. */
   start?: number;
   width?: number;
+  /** What to know about its values. */
+  note?: string;
 };
 /** How a step reads a file. */
 export type Layout = {
@@ -200,7 +202,7 @@ const fieldLines = (layout: Layout) =>
     parts.push(`type: ${c.empty ? `{ nullable: ${c.type} }` : c.type}`);
     if (c.list) parts.push("multiple: true");
     if (c.width) parts.push(`start: ${c.start}`, `width: ${c.width}`);
-    return `- { ${parts.join(", ")} }`;
+    return `- { ${parts.join(", ")} }${c.note ? ` # ${c.note}` : ""}`;
   });
 
 /** A list of the fields of the file, for pipelines to share. */

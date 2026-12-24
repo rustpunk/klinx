@@ -3,7 +3,7 @@ use super::{Job, launch};
 use clinker_core_types::span::FileId;
 use clinker_plan::config::composition::CompositionFile;
 use clinker_plan::config::{
-    CompileContext, OutputFormat, PipelineConfig, PipelineNode, SourceSchema,
+    CompileContext, NodeInput, OutputFormat, PipelineConfig, PipelineNode, SourceSchema,
 };
 use clinker_plan::plan::CompiledPlan;
 use klinx_core::pipeline_view::{PipelineView, StageView, derive_resolved_pipeline_view};
@@ -222,6 +222,8 @@ struct Listed {
     /// Of each input, the columns that it takes apart, by the names in its
     /// files, and whether its list has them.
     apart: BTreeMap<String, Vec<(String, bool)>>,
+    /// Of each merge, two of its inputs that do not give it the same columns.
+    unlike: BTreeMap<String, Option<[String; 2]>>,
 }
 
 impl Listed {
@@ -232,6 +234,7 @@ impl Listed {
             several: BTreeSet::new(),
             strict: BTreeSet::new(),
             apart: BTreeMap::new(),
+            unlike: BTreeMap::new(),
         };
         for node in &config.nodes {
             match &node.value {
@@ -271,6 +274,22 @@ impl Listed {
                     if matches!(sink.format, OutputFormat::FixedWidth(_)) {
                         listed.strict.insert(header.name.clone());
                     }
+                }
+                PipelineNode::Merge { header, .. } => {
+                    let from = header.inputs.iter().map(|input| match &input.value {
+                        NodeInput::Single(node) | NodeInput::Port { node, .. } => node,
+                    });
+                    let columns = |id: &String| {
+                        let stage = view.stages.iter().find(|s| s.id == *id);
+                        let names = stage.iter().flat_map(|s| &s.fields).map(|f| &f.name);
+                        names.collect::<Vec<_>>()
+                    };
+                    let mut from = from.map(|id| (id, columns(id)));
+                    let odd = from.next().and_then(|(first, has)| {
+                        let (other, _) = from.find(|(_, names)| *names != has)?;
+                        Some([first.clone(), other.clone()])
+                    });
+                    listed.unlike.insert(header.name.clone(), odd);
                 }
                 _ => {}
             }
@@ -325,6 +344,13 @@ impl Listed {
                         "The input {step} splits {name}, which no field in its list is called in the files."
                     ));
                 }
+            }
+        }
+        for (step, now) in &self.unlike {
+            if let (Some([one, other]), Some(None)) = (now, was.unlike.get(step)) {
+                told.push(format!(
+                    "The merge {step} needs the same fields in the same order from each input, and {one} and {other} now differ."
+                ));
             }
         }
         (!told.is_empty()).then(|| told.join(" "))
@@ -671,6 +697,37 @@ mod tests {
         assert_eq!(said(kept, read), "Some(true)");
         assert!(said(to, read).starts_with("The input a splits tags,"));
         assert!(said(kept, &renamed).starts_with("The input a splits label,"));
+    }
+
+    #[test]
+    fn a_merge_stops_when_one_of_its_inputs_alone_changes() {
+        let said = |b: &str, from: &str, to: &str| {
+            let text = format!(
+                "pipeline: {{name: p}}\nnodes:\n  - type: source\n    name: a\n    config: {{name: a, type: csv, path: a.csv, schema: s.schema.yaml}}\n  - type: source\n    name: b\n    config: {{name: b, type: csv, path: b.csv, schema: {b}}}\n  - type: merge\n    name: both\n    inputs: [a, b]\n  - type: sink\n    name: out\n    input: both\n    config: {{name: out, type: csv, path: out.csv}}\n"
+            );
+            let check = SchemaCheck {
+                target: "s.schema.yaml".into(),
+                draft: to.into(),
+                saved: [("s.schema.yaml".to_owned(), from.to_owned())].into(),
+                sources: vec![text],
+                drafts: BTreeMap::new(),
+                renames: vec![("qty".into(), "amount".into())],
+            };
+            let found = check.run(&std::env::temp_dir());
+            let found = found.uses.into_iter().next().unwrap();
+            assert_eq!((found.was, found.unchecked), (None, false));
+            found.now
+        };
+        let list = "[{name: id, type: int}, {name: qty, type: int}]";
+        let renamed = list.replace("qty", "amount");
+        let turned = "[{name: qty, type: int}, {name: id, type: int}]";
+        let differ = "The merge both needs the same fields in the same order from each input, and a and b now differ.";
+        assert_eq!(said(list, list, &renamed).as_deref(), Some(differ));
+        assert_eq!(said(list, list, turned).as_deref(), Some(differ));
+        // Both inputs take the new list, or a run already ended before.
+        assert_eq!(said("s.schema.yaml", list, &renamed), None);
+        assert_eq!(said(turned, list, &renamed), None);
+        assert_eq!(said(list, list, &list.replace("int", "string")), None);
     }
 
     #[test]

@@ -1,13 +1,16 @@
 //! What the files of a channel say, for a list of many channels, and what a
 //! pipeline becomes for one of them. The parent
 //! owns the paths; the worker sees only text.
-use super::{Job, Stop, launch};
+use super::{Job, Schemas, Stop, launch};
 use clinker_channel::{ChannelManifest, ChannelOverlayResult, OverlayFile, OverlayResolution};
 use clinker_core_types::{Diagnostic, Severity};
 use clinker_plan::config::pipeline_node::VarScope;
-use clinker_plan::config::{ClinkerToml, CompileContext, PipelineConfig, PipelineNode};
+use clinker_plan::config::{
+    ClinkerToml, CompileContext, ConfigError, PipelineConfig, PipelineNode,
+};
 use clinker_plan::plan::CompiledPlan;
 use clinker_plan::resources::WorkspaceCatalog;
+use clinker_plan::yaml::Spanned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -311,10 +314,11 @@ impl Selection {
 
     /// Give a draft the steps and sources it has in a run for this channel, as
     /// the command line does. Its variables come later, from `settle`.
-    pub(super) fn apply(
+    fn apply(
         &self,
         root: &Path,
         text: &str,
+        schemas: &Schemas,
         config: &mut PipelineConfig,
     ) -> Result<OverlayResolution, Flaw> {
         let shared = |config: &PipelineConfig| {
@@ -332,7 +336,11 @@ impl Selection {
         let resolution = self.resolve(&folder, text);
         let _ = std::fs::remove_dir_all(&folder);
         let resolution = resolution.map_err(Flaw::sure)?;
-        if let Some(patches) = resolution.source_patches() {
+        if let Some(patches) = resolution.source_patches().filter(|all| !all.is_empty()) {
+            let folder = root.join("patched");
+            accepted(&folder, text, schemas, |draft| {
+                clinker_plan::config::load_config_with_vars_and_patches(draft, &[], patches)
+            })?;
             clinker_plan::config::apply_source_patches(config, patches)
                 .map_err(|error| Flaw::sure(error.to_string()))?;
         }
@@ -394,6 +402,114 @@ impl Selection {
             true,
         )
         .map_err(|error| problem(error.to_string()))
+    }
+}
+
+fn patches_inputs(resolution: &OverlayResolution) -> bool {
+    (resolution.source_patches()).is_some_and(|patches| !patches.is_empty())
+}
+
+/// Let the engine read a draft from a file, only to see whether it accepts it.
+/// The engine checks the settings of a channel while it reads a file and has no
+/// other way to check them.
+fn accepted<T>(
+    folder: &Path,
+    text: &str,
+    schemas: &Schemas,
+    read: impl FnOnce(&Path) -> Result<T, ConfigError>,
+) -> Result<(), Flaw> {
+    let draft = folder.join("draft.yaml");
+    let written = (std::fs::create_dir_all(folder).ok())
+        .and_then(|()| name_schemas(folder, text, schemas))
+        .and_then(|text| std::fs::write(&draft, text).ok());
+    let checked = match written {
+        Some(()) => {
+            (read(&draft).map(|_| ())).map_err(|error| Flaw::sure(clip_problem(error.to_string())))
+        }
+        None => Err(Flaw::unsure(
+            "The settings it gives the inputs could not be checked.",
+        )),
+    };
+    let _ = std::fs::remove_dir_all(folder);
+    checked
+}
+
+/// Write the schema files of a draft to a folder, and name them there. The
+/// engine looks for such a file from where the program runs.
+fn name_schemas(folder: &Path, text: &str, schemas: &Schemas) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Document {
+        nodes: Vec<Node>,
+    }
+    #[derive(Deserialize)]
+    struct Node {
+        config: Option<Fields>,
+    }
+    #[derive(Deserialize)]
+    struct Fields {
+        schema: Option<Spanned<Value>>,
+    }
+    let document: Document = clinker_plan::yaml::from_str(text).ok()?;
+    let mut places = Vec::new();
+    for schema in (document.nodes.into_iter()).filter_map(|node| node.config?.schema) {
+        let Value::String(name) = &schema.value else {
+            continue;
+        };
+        let file = folder.join(format!("{}.schema.yaml", places.len()));
+        std::fs::write(&file, schemas.get(name)?).ok()?;
+        let span = schema.referenced.span();
+        let from = usize::try_from(span.byte_offset()?).ok()?;
+        let to = from + usize::try_from(span.byte_len()?).ok()?;
+        places.push((from..to, serde_json::to_string(file.to_str()?).ok()?));
+    }
+    let mut text = text.to_owned();
+    places.sort_by_key(|(place, _)| std::cmp::Reverse(place.start));
+    for (place, file) in places {
+        text.get(place.clone())?;
+        text.replace_range(place, &file);
+    }
+    Some(text)
+}
+
+/// Why a draft cannot be read for a run.
+pub(super) enum Unread {
+    /// What the engine says of the draft itself.
+    Draft(String),
+    Schema(klinx_core::snapshot::SchemaProblem),
+    Channel(Flaw),
+}
+
+/// Read a draft with its schema files, and then with the steps and sources that
+/// a channel gives it. The command line has the same order, so a channel can
+/// change the fields of a schema file, and correct a setting of an input.
+pub(super) fn open_draft(
+    text: &str,
+    schemas: &Schemas,
+    root: &Path,
+    channel: Option<&Selection>,
+) -> Result<(PipelineConfig, Option<OverlayResolution>), Unread> {
+    use clinker_plan::config::{interpolate_env_vars_with_metadata, parse_config_without_env};
+    let unchecked = || {
+        let text = interpolate_env_vars_with_metadata(text, &[]).ok()?.text;
+        clinker_plan::yaml::from_str(&text).ok()
+    };
+    let (mut config, wrong) = match parse_config_without_env(text) {
+        Ok(config) => (config, None),
+        Err(error) => match channel.and_then(|_| unchecked()) {
+            Some(config) => (config, Some(error.to_string())),
+            None => return Err(Unread::Draft(error.to_string())),
+        },
+    };
+    klinx_core::snapshot::include_schemas(&mut config, schemas).map_err(Unread::Schema)?;
+    let resolution = (channel.map(|one| one.apply(root, text, schemas, &mut config)))
+        .transpose()
+        .map_err(Unread::Channel)?;
+    match wrong {
+        // The settings of the channel were checked together with the draft's.
+        Some(wrong) if !resolution.as_ref().is_some_and(patches_inputs) => {
+            Err(Unread::Draft(wrong))
+        }
+        _ => Ok((config, resolution)),
     }
 }
 
@@ -632,6 +748,26 @@ mod tests {
         assert!(matches!(run("nodes: [")[0], Verdict::Fails(_)));
     }
 
+    /// A channel whose file for the pipeline `t.yaml` has this text.
+    fn north(changes: String) -> Selection {
+        let own = "channel/north/t.channel.yaml";
+        let files = [
+            ("clinker.toml", "[catalog.pipelines]\nt = \"t.yaml\"\n[catalog.channels]\nnorth = \"channel/north\"\n".into()),
+            ("channel/north/channel.cfg.yaml", "channel: { name: north, targets: [t] }\n".into()),
+            (own, changes),
+        ];
+        Selection {
+            id: "north".into(),
+            pipeline: "t".into(),
+            path: "t.yaml".into(),
+            own: Some(own.into()),
+            flaw: None,
+            files: files
+                .map(|(path, text): (&str, String)| (path.to_owned(), text))
+                .into(),
+        }
+    }
+
     /// Every verdict here is what the command line does with the same files,
     /// except where it says that Klinx cannot tell.
     #[test]
@@ -640,23 +776,11 @@ mod tests {
         let apply = |changes: &str| {
             let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
             std::fs::create_dir(&root).unwrap();
-            let own = "channel/north/t.channel.yaml";
-            let channel = Selection {
-                id: "north".into(),
-                pipeline: "t".into(),
-                path: "t.yaml".into(),
-                own: Some(own.into()),
-                flaw: None,
-                files: [
-                    ("clinker.toml", "[catalog.pipelines]\nt = \"t.yaml\"\n[catalog.channels]\nnorth = \"channel/north\"\n".into()),
-                    ("channel/north/channel.cfg.yaml", "channel: { name: north, targets: [t] }\n".into()),
-                    (own, format!("channel: {{ target: t }}\noverrides:\n{changes}")),
-                ]
-                .map(|(path, text): (&str, String)| (path.to_owned(), text))
-                .into(),
-            };
+            let channel = north(format!("channel: {{ target: t }}\noverrides:\n{changes}"));
             let mut config = clinker_plan::config::parse_config_without_env(text).unwrap();
-            let applied = channel.apply(&root, text, &mut config).map(|_| ());
+            let applied = channel
+                .apply(&root, text, &Schemas::new(), &mut config)
+                .map(|_| ());
             std::fs::remove_dir(&root).unwrap();
             applied
         };
@@ -811,5 +935,68 @@ mod tests {
         assert!(unknown(known).is_empty());
         let wrong = format!("static: {{ laest: {int} }}, pipeline: {{ seen: {int} }}");
         assert_eq!(unknown(wrong), ["laest", "seen"]);
+    }
+
+    /// The command line checks the settings of a draft and its channel together.
+    /// A channel can break one that the draft has right, and correct one that it
+    /// has wrong.
+    #[test]
+    fn source_settings_are_checked_with_those_of_the_channel() {
+        let read = |own: &str, schema: &str, changes: &str| {
+            let text = format!(
+                "pipeline: {{ name: t }}\nnodes:\n  - type: source\n    name: a\n    config: {{ name: a, type: csv, path: a.csv, schema: {schema}, options: {{ {own} }} }}\n  - {{ type: sink, name: out, input: a, config: {{ name: out, type: csv, path: ./out.csv }} }}\n"
+            );
+            let schemas = [(
+                "a.schema.yaml".to_owned(),
+                "- { name: x, type: int }\n".into(),
+            )];
+            let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+            std::fs::create_dir(&root).unwrap();
+            let channel = north(format!("channel: {{ target: t }}\n{changes}"));
+            let found = super::open_draft(&text, &schemas.into(), &root, Some(&channel));
+            // It leaves nothing behind.
+            std::fs::remove_dir(&root).unwrap();
+            match found {
+                Ok((config, _)) => Ok(format!("{:?}", config.source_configs().next())),
+                Err(Unread::Draft(message)) => Err((false, message)),
+                Err(Unread::Channel(flaw)) => {
+                    assert!(flaw.sure, "{flaw:?}");
+                    Err((true, flaw.message))
+                }
+                Err(Unread::Schema(problem)) => panic!("{problem:?}"),
+            }
+        };
+        let gives = |options: &str| format!("sources: {{ a: {{ options: {{ {options} }} }} }}\n");
+        for schema in [
+            "[{ name: x, type: int }]",
+            "a.schema.yaml",
+            "'a.schema.yaml'",
+            "\"a.schema.yaml\"",
+            "&fields a.schema.yaml",
+        ] {
+            for bad in [
+                "delimiter: '\\t'",
+                "delimiter: '||'",
+                "delimiter: ''",
+                "quote_char: ab",
+            ] {
+                let (of_channel, message) = read("", schema, &gives(bad)).unwrap_err();
+                assert!(
+                    of_channel && message.contains("one ASCII byte"),
+                    "{bad}: {message}"
+                );
+                assert!(!message.contains("patched"), "{message}");
+            }
+            assert!(read("", schema, &gives("delimiter: ';'")).is_ok());
+            assert!(read("delimiter: ';;'", schema, &gives("delimiter: ';'")).is_ok());
+            // The draft alone is wrong, whatever else the channel says.
+            for changes in ["", "vars: { static: { x: { type: int, default: 1 } } }\n"] {
+                let (of_channel, message) = read("delimiter: ';;'", schema, changes).unwrap_err();
+                assert!(
+                    !of_channel && message.contains("one ASCII byte"),
+                    "{message}"
+                );
+            }
+        }
     }
 }

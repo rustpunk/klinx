@@ -19,8 +19,8 @@ const holdsObjects = (v: unknown): v is unknown[] => Array.isArray(v) && v.some(
 const under = (path: string, name: string) => (path ? `${path}.${name}` : name);
 
 /** Fields that hold the values of all records. */
-function columnsOf(records: Leaves[], forms: (value: unknown) => string[]): Column[] {
-  const seen = new Map<string, { filled: number; empty: boolean; list: boolean; fits?: string[] }>();
+function columnsOf(records: Leaves[], forms: (value: unknown) => string[], noteOn?: (value: unknown) => string | undefined): Column[] {
+  const seen = new Map<string, { filled: number; empty: boolean; list: boolean; fits?: string[]; note?: string }>();
   const nested = new Set(records.flatMap((r) => [...r].flatMap(([path, leaf]) => (leaf.nested ? [path] : []))));
   for (const record of records)
     for (const [path, { values, list, nested: odd }] of record) {
@@ -34,6 +34,7 @@ function columnsOf(records: Leaves[], forms: (value: unknown) => string[]): Colu
         else {
           const all = forms(value);
           field.fits = field.fits ? field.fits.filter((f) => all.includes(f)) : all;
+          field.note ??= noteOn?.(value);
         }
       }
     }
@@ -47,7 +48,7 @@ function columnsOf(records: Leaves[], forms: (value: unknown) => string[]): Colu
     // Values of several kinds, or none to tell the kind from.
     const type = field.fits?.[0] ?? "any";
     const empty = type !== "any" && (field.empty || field.filled < records.length);
-    return { name: names[i], source_name: names[i] === path ? undefined : path, type, empty, list: field.list || undefined };
+    return { name: names[i], source_name: names[i] === path ? undefined : path, type, empty, list: field.list || undefined, note: field.note };
   });
 }
 
@@ -60,7 +61,14 @@ const kindsOf = (v: unknown) =>
       : Number.isInteger(v) && Math.abs(v as number) < 2 ** 63
         ? ["int", "float"]
         : ["float"];
-const textKinds = (v: unknown) => FORMS.filter(([, is]) => is(v as string)).map(([type]) => type).concat("string");
+const formsOf = (v: unknown) => FORMS.filter(([, is]) => is(v as string)).map(([type]) => type);
+const textKinds = (v: unknown) => formsOf(v).concat("string");
+/** Clinker makes a number or a yes or no of any text in XML that looks like one,
+ * and a field for text then refuses it. */
+const whole = (v: string) => /^[+-]?\d+$/.test(v) && BigInt.asIntN(64, BigInt(v.replace("+", ""))) === BigInt(v.replace("+", ""));
+const converted = (v: string) => whole(v) || /^[+-]?(\d+\.\d*|\.\d+|\d+(?=e))(e[+-]?\d+)?$/i.test(v) || v === "true" || v === "false";
+const xmlKinds = (v: unknown) => (converted(v as string) ? formsOf(v) : textKinds(v));
+const zeros = (v: unknown) => (whole(v as string) && /^[+-]?0\d/.test(v as string) ? `Clinker reads ${v} in XML as ${BigInt((v as string).replace("+", ""))}` : undefined);
 
 function jsonLeaves(record: unknown, split: string | undefined, entry: unknown): Leaves {
   const out: Leaves = new Map();
@@ -246,7 +254,7 @@ function readXml(file: string, text: string): Found {
     const reading = (each: string, leaves: () => Leaves[], total: number, split?: string): Reading => ({
       each,
       records: total,
-      layout: () => ({ format: "xml", options, split, columns: columnsOf(leaves(), textKinds) }),
+      layout: () => ({ format: "xml", options, split, columns: columnsOf(leaves(), xmlKinds, zeros) }),
     });
     return [
       reading(last(path, "/"), () => records.map((r) => xmlLeaves(r, undefined, undefined)), records.length),

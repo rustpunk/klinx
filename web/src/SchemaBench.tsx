@@ -71,10 +71,10 @@ type Effect = {
   reasons: string[];
 };
 
-function Verdict({ effect: { use, along, stops, left, reasons }, dirty }: { effect: Effect; dirty: boolean }) {
+function Verdict({ effect: { use, along, stops, left, reasons }, dirty, following }: { effect: Effect; dirty: boolean; following: boolean }) {
   if (along !== undefined) return <span>Changes with the list, and works the same.</span>;
   if (use.unchecked) return <span className="hint">Not checked, because it needs more than this file. Open it to test it.</span>;
-  if (!stops && !use.now) return <span>{use.was ? "Has a problem now, and your draft solves it" : dirty ? "Still works" : "Works"}</span>;
+  if (!stops && !use.now) return <span>{use.was ? "Has a problem now, and your draft solves it" : !dirty ? "Works" : following && use.kept === false ? "Still works, but not with the same fields" : "Still works"}</span>;
   return (
     <span className="problem-text wrap">
       {!use.was ? "Would stop working" : dirty ? "Has a problem with the saved list too" : "Has a problem"}: {reasons.length ? `${list(reasons)}.` : use.now?.split("\n")[0]}
@@ -389,7 +389,7 @@ export function SchemaBench({
                         {e.use.pipeline}
                       </button>
                       <span>
-                        {list(e.use.steps)}. <Verdict effect={e} dirty={dirty} />
+                        {list(e.use.steps)}. <Verdict effect={e} dirty={dirty} following={following} />
                       </span>
                       {e.steps.length > 0 && (
                         <span className="row">

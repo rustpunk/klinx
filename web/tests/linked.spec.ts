@@ -362,6 +362,54 @@ test("a new pipeline is saved in a file set aside for one", async ({ page }) => 
   }
 });
 
+test("a new name in a shared list says what it does where no step uses the name", async ({ page }) => {
+  page.setDefaultTimeout(5_000);
+  const root = mkdtempSync(join(tmpdir(), "klinx-named-"));
+  const local = join(root, "local");
+  mkdirSync(local);
+  mkdirSync(join(root, "remote"));
+  const source = (name: string, schema: string) => `  - type: source\n    name: ${name}\n    config: { name: ${name}, type: csv, path: ./${name}.csv, schema: ${schema} }\n`;
+  const sink = (input: string) => `  - type: sink\n    name: out\n    input: ${input}\n    config: { name: out, type: csv, path: ./out.csv }\n`;
+  const shared = source("a", "s.schema.yaml");
+  const own = source("b", "[{ name: id, type: int }, { name: qty, type: int }]");
+  const list = "- { name: id, type: int }\n- { name: qty, type: int }\n";
+  writeFileSync(join(local, "s.schema.yaml"), list);
+  writeFileSync(join(local, "plain.yaml"), `pipeline:\n  name: plain\nnodes:\n${shared}${sink("a")}`);
+  writeFileSync(join(local, "merged.yaml"), `pipeline:\n  name: merged\nnodes:\n${shared}${own}  - type: merge\n    name: both\n    inputs: [a, b]\n${sink("both")}`);
+  const host = await provider(join(root, "remote"));
+  const account = { subject: "someone", root: local, pipelines: ["merged.yaml", "s.schema.yaml"] };
+  writeFileSync(join(root, "config.json"), JSON.stringify({ issuer: host.origin, client_id: "klinx", port: 0, path: "plain.yaml", accounts: [account] }), { mode: 0o600 });
+  const server = await serve(["--oidc", "dist", join(root, "config.json")]);
+  const press = (name: string) => page.getByRole("button", { name, exact: true }).click();
+  const run = page.locator(".run");
+  try {
+    await page.goto(server.url);
+    await press("Continue with your account");
+    await page.getByLabel("Pipeline", { exact: true }).selectOption("s.schema.yaml");
+    await expect(run).toContainText("2 pipelines use this list.");
+    const name = page.getByLabel("Name of qty", { exact: true });
+    await name.fill("amount");
+    await name.press("Enter");
+    await expect(run).toContainText("2 pipelines use this list. 1 would stop working.");
+    const effect = (path: string) => page.locator(".effects li").filter({ hasText: path });
+    const differ = "Would stop working: The merge both needs the same fields in the same order from each input, and a and b now differ.";
+    await expect(effect("merged.yaml")).toContainText(differ);
+    await expect(effect("plain.yaml")).toContainText("Still works");
+    // No step names the field, so there is nothing to rename along.
+    await press("Rename it in the 2 pipelines too");
+    await expect(effect("merged.yaml")).toContainText(`${differ} With the new name it would not do the same, so change this one yourself.`);
+    await expect(effect("plain.yaml")).toContainText("Still works");
+    await expect(effect("plain.yaml")).not.toContainText("same fields");
+    await page.getByLabel("Type of id").selectOption("string");
+    await expect(effect("plain.yaml")).toContainText("Still works, but not with the same fields");
+    expect(host.failures).toEqual([]);
+  } finally {
+    server.stop();
+    host.stop();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("pipelines share a list of fields, and a change to it is checked on each of them", async ({ page }) => {
   test.setTimeout(45_000);
   page.setDefaultTimeout(5_000);

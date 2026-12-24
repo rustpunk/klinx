@@ -15,6 +15,7 @@
 //! written decides it. A third run lists every rejected record where the others
 //! cannot. The engine measures the memory of its whole process, so each run has
 //! a worker of its own and starts from the same place.
+use super::channels::Unread;
 use super::elsewhere::{at_top, for_rules, inside, outside, outside_json, shown};
 use super::*;
 use clinker_exec::{
@@ -504,14 +505,15 @@ fn run(most: u64, pass: Pass, request: &Request, root: &Path) -> Outcome {
             needs: Needs::Environment,
         });
     }
-    let mut config = clinker_plan::config::parse_config_without_env(&request.text)
-        .map_err(|e| Refusal::Invalid(e.to_string()))?;
-    klinx_core::snapshot::include_schemas(&mut config, &request.schemas)
-        .map_err(Refusal::Schema)?;
-    let resolution = (request.channel.as_ref())
-        .map(|channel| channel.apply(root, &request.text, &mut config))
-        .transpose()
-        .map_err(|flaw| Refusal::Channel(flaw.message))?;
+    let channel = request.channel.as_ref();
+    let (mut config, resolution) =
+        super::channels::open_draft(&request.text, &request.schemas, root, channel).map_err(
+            |problem| match problem {
+                Unread::Draft(message) => Refusal::Invalid(message),
+                Unread::Schema(problem) => Refusal::Schema(problem),
+                Unread::Channel(flaw) => Refusal::Channel(flaw.message),
+            },
+        )?;
     super::elsewhere::move_in(&mut config);
     if let Some((stage, needs)) = klinx_core::snapshot::needs_beside_files(&request.text, &config) {
         return Err(Refusal::External {

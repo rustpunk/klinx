@@ -42,6 +42,10 @@ const direct: [name: string, content: Sent, records: number, lines: string[]][] 
     "record_path: shop/order", '{ name: id, source_name: "@id", type: int }', '{ name: who_vip, source_name: "who.@vip", type: { nullable: string } }', "{ name: total, type: float }", "{ name: tag, type: { nullable: string }, multiple: true }", "path: ./result.xml",
   ]],
   ["single.xml", "<file><order><id>1</id><note>x <b>y</b> z</note></order></file>", 1, ["record_path: file/order", "{ name: note, type: string, multiple: true }"]],
+  // Clinker makes numbers of some of these codes before a field sees them.
+  ["codes.xml", "<all>" + [["A12", "a", "007", "yes", "9223372036854775808"], ["100", "true", "012", "TRUE", "9223372036854775809"], ["1e5", "b", "7", "no", "x"]].map((r) => `<r>${r.map((v, i) => `<c${i}>${v}</c${i}>`).join("")}</r>`).join("") + "</all>", 3, [
+    "{ name: c0, type: any }", "{ name: c1, type: any }", "{ name: c2, type: any } # Clinker reads 007 in XML as 7", "{ name: c3, type: string }", "{ name: c4, type: string }",
+  ]],
   ["old.csv", Buffer.from("city;n\nMalm\xf6;1\n", "latin1"), 1, ["encoding: iso-8859-1", 'delimiter: ";"']],
   ["order.x12", `${ISA}GS*PO*SENDER*RECEIVER*20240101*1200*1*X*004010~ST*850*0001~BEG*00*NE*PO12345**20240101~PO1*1*10*EA*9.99~SE*4*0001~GE*1*1~IEA*1*000000001~`, 3, ["type: x12", "{ name: e05, type: { nullable: string } }", "path: ./result.csv"]],
   ["order.edi", "UNB+UNOA:1+SENDER+RECEIVER+240101:1200+REF1'UNH+M1+ORDERS:D:96A:UN'BGM+220+12?+345'NAD+BY+ACME'UNT+4+M1'UNZ+1+REF1'", 3, ["type: edifact", "{ name: e02, type: { nullable: string } }"]],

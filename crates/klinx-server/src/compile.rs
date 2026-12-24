@@ -563,23 +563,21 @@ enum Stop {
     Unable(String),
 }
 
-/// Reads a draft with its schema files, and then with the steps and sources
-/// that a channel gives it. The command line has the same order, so a channel
-/// can change the fields of a schema file.
+/// Reads a draft as a run does, for the channel that is given.
 fn prepare(
     text: &str,
     schemas: &Schemas,
     root: &Path,
     channel: Option<&channels::Selection>,
 ) -> Result<(PipelineConfig, Option<OverlayResolution>), Stop> {
-    let mut config = klinx_core::sync::parse_yaml(text).map_err(Stop::Wrong)?;
-    klinx_core::snapshot::include_schemas(&mut config, schemas)
-        .map_err(|problem| Stop::Wrong(vec![schema_message(&problem)]))?;
-    let resolution = (channel.map(|one| one.apply(root, text, &mut config)))
-        .transpose()
-        .map_err(|flaw| match flaw.sure {
-            true => Stop::Wrong(vec![flaw.message]),
-            false => Stop::Unable(flaw.message),
+    let (mut config, resolution) =
+        channels::open_draft(text, schemas, root, channel).map_err(|problem| match problem {
+            channels::Unread::Draft(message) => {
+                Stop::Wrong(klinx_core::parse_diagnostics::refine(text, vec![message]))
+            }
+            channels::Unread::Schema(problem) => Stop::Wrong(vec![schema_message(&problem)]),
+            channels::Unread::Channel(flaw) if flaw.sure => Stop::Wrong(vec![flaw.message]),
+            channels::Unread::Channel(flaw) => Stop::Unable(flaw.message),
         })?;
     // The engine looks for the files a pipeline names. It must not find those of
     // this machine.
