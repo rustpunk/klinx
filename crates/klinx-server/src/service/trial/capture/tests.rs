@@ -3402,6 +3402,42 @@ fn a_run_for_a_channel_uses_what_it_changes() {
     );
 }
 
+/// The command line fills in the names of outputs for the channel, so two of
+/// them can be one file for one channel only.
+#[test]
+fn an_output_is_named_for_the_channel() {
+    let run = |channel: Option<&str>, paths: [&str; 2]| {
+        let outputs = ["one", "two"].map(|name| sink(name, "scans"));
+        let outputs = [
+            outputs[0].replace("./one.csv", paths[0]),
+            outputs[1].replace("./two.csv", paths[1]),
+        ];
+        let request = Request {
+            text: pipeline(&format!(
+                "{}{}{}",
+                source("scans", &[("parcel", "string")]),
+                outputs[0],
+                outputs[1]
+            )),
+            inputs: [("scans".to_owned(), vec![upload("scans.csv", "parcel\na\n")])].into(),
+            schemas: Default::default(),
+            channel: channel.map(north),
+        };
+        let (report, records) = conduct(|pass| apart(MAX_RECORDS, pass, &request)).unwrap()?;
+        Ok(Capture::new(report, &records).unwrap().failure)
+    };
+    let plain = Some("channel: { target: t }\n");
+    let told = |result: Result<Option<String>, Refusal>| format!("{result:?}");
+    assert_eq!(
+        run(plain, ["'./{channel}.csv'", "./south.csv"]).unwrap(),
+        None
+    );
+    let same = told(run(plain, ["'./{channel}.csv'", "./north.csv"]));
+    assert!(same.contains("north.csv"), "{same}");
+    // The name of the channel is the name of the file here.
+    assert_eq!(run(plain, ["'./res/{channel}'", "./b.csv"]).unwrap(), None);
+}
+
 #[test]
 fn a_channel_that_does_not_fit_the_draft_says_why() {
     for (overlay, reason) in [

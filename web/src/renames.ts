@@ -8,7 +8,9 @@ import type { Pipeline, Stage } from "./pipeline";
 import { at, insertPair, pair, parse, scalar, setScalar, string } from "./yaml";
 import type { Mapping, Scalar, Yaml } from "./yaml";
 
-export type Rename = { from: string; to: string };
+/** `files` holds what the files call the column before and after, where that is
+ * not the name of the field. */
+export type Rename = { from: string; to: string; files?: { from: string; to: string } };
 /** `stuck` names the steps where it cannot be done without a person. */
 export type Renamed = { text: string; stuck?: undefined } | { text?: undefined; stuck: string[] };
 
@@ -18,8 +20,8 @@ const named = (list: Yaml | null | undefined) =>
 /** Fields that have another name in the draft of a list. A field is the same
  * one if it stands between the same neighbours. */
 export function renames(before: string, after: string): Rename[] {
-  const was = named(parse(before)).map((f) => f.name);
-  const now = named(parse(after)).map((f) => f.name);
+  const [old, next] = [named(parse(before)), named(parse(after))];
+  const [was, now] = [old.map((f) => f.name), next.map((f) => f.name)];
   const found: Rename[] = [];
   let i = 0;
   let j = 0;
@@ -35,7 +37,11 @@ export function renames(before: string, after: string): Rename[] {
       j++;
     }
   }
-  return found;
+  const column = (all: typeof old, name: string) => string(all.find((f) => f.name === name)?.node, "source_name");
+  return found.map((r) => {
+    const [from, to] = [column(old, r.from), column(next, r.to)];
+    return from === undefined && to === undefined ? r : { ...r, files: { from: from ?? r.from, to: to ?? r.to } };
+  });
 }
 
 /** What a list says its column is called in the files, if not by its name. */
@@ -61,6 +67,9 @@ const GROUPS = new Set(["conditions", "header", "footer"]);
 const BY_FIELD = new Set(["set", "overrides"]);
 /** Settings that hold the names of fields. */
 const FIELDS = new Set(["group_by", "partition_by", "order_by", "sort_by", "sort_order", "correlation_key", "field", "fields", "column"]);
+/** Settings of an input that take a value apart. They name columns as the files
+ * do, not as the list does. */
+const APART = new Set(["split_to_rows", "split_values"]);
 /** Settings that never do, whatever they say. */
 const OTHER = new Set(["name", "type", "path", "paths", "glob", "regex", "url", "schema", "description", "default", "removed_to", "drive", "source", "message", "strategy", "order", "null_order", "encoding", "delimiter", "format", "match", "on_miss", "copy_from"]);
 
@@ -138,10 +147,10 @@ function places(text: string, { stage, roles, carries }: Reach, rename: Rename):
     const next = setScalar(text, node, swap(node.value, inner.places));
     found.places.push({ from: node.from, to: node.to, by: next.slice(node.from, next.length - (text.length - node.to)) });
   };
-  const field = (node: Scalar) => {
-    if (node.value === rename.to) found.unsure = true;
-    if (node.value !== rename.from) return;
-    const next = setScalar(text, node, rename.to, true);
+  const field = (node: Scalar, { from, to }: { from: string; to: string } = rename) => {
+    if (node.value === to) found.unsure = true;
+    if (node.value !== from) return;
+    const next = setScalar(text, node, to, true);
     found.places.push({ from: node.from, to: node.to, by: next.slice(node.from, next.length - (text.length - node.to)) });
   };
   const key = (from: number, name: string) => {
@@ -163,6 +172,14 @@ function places(text: string, { stage, roles, carries }: Reach, rename: Rename):
   };
   const settings = (p: Mapping["pairs"][number], sort: Sort) => {
     if (sort === "cxl") return walk(p.value, "cxl");
+    if (stage.kind === "source" && APART.has(p.key)) {
+      const names = rename.files ?? rename;
+      if (names.from === names.to) return;
+      if (p.value?.kind !== "seq") return walk(p.value, "unknown");
+      for (const { value } of p.value.items)
+        for (const one of value?.kind === "map" ? [at(value, "field"), at(value, "position_column")] : [value]) if (one?.kind === "scalar") field(one, names);
+      return;
+    }
     if (p.key === "mapping" && stage.kind === "sink") {
       // On the left is the column that is written. It keeps its name.
       if (p.value?.kind !== "seq") return walk(p.value, "unknown");

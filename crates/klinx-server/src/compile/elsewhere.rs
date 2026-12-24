@@ -55,7 +55,35 @@ fn remember(place: &str, path: &str) {
 #[cfg(any(test, feature = "debugger"))]
 pub(super) fn found(place: &str) {
     if MARKS.iter().any(|mark| place.starts_with(mark)) {
-        remember(place, &outside(place));
+        let (written, below) = known(place);
+        let below = match written.contains('\\') {
+            true => below.replace('/', r"\"),
+            false => below.to_owned(),
+        };
+        remember(place, &(written + &below));
+    }
+}
+
+/// The folder that a text begins with, as it was written, and what follows.
+fn known(place: &str) -> (String, &str) {
+    let folder = MOVED.with_borrow(|moved| {
+        let here = moved.iter().filter(|(known, _)| place.starts_with(known));
+        here.max_by_key(|(known, _)| known.len()).cloned()
+    });
+    if let Some((known, written)) = folder {
+        return (written, &place[known.len()..]);
+    }
+    // Only a folder above the one that was moved.
+    let mark = MARKS.iter().find(|mark| place.starts_with(*mark));
+    let after = &place[mark.map_or(0, |mark| mark.len())..];
+    if place.starts_with(TOP) {
+        ("/".to_owned(), after)
+    } else if place.starts_with(SHARE) {
+        (r"\\".to_owned(), after)
+    } else {
+        let end = after.find('/').map_or(after.len(), |end| end + 1);
+        let letter = after[..end].trim_end_matches('/');
+        (format!(r"{letter}:\"), &after[end..])
     }
 }
 
@@ -113,27 +141,7 @@ fn put_back(text: &str, slash: &str) -> String {
     while let Some(at) = MARKS.iter().filter_map(|mark| rest.find(mark)).min() {
         let (before, place) = rest.split_at(at);
         result.push_str(before.strip_suffix("./").unwrap_or(before));
-        let folder = MOVED.with_borrow(|moved| {
-            let here = moved.iter().filter(|(known, _)| place.starts_with(known));
-            here.max_by_key(|(known, _)| known.len()).cloned()
-        });
-        let (written, after) = match folder {
-            Some((known, written)) => (written, &place[known.len()..]),
-            // Only a folder above the one that was moved.
-            None => {
-                let mark = MARKS.iter().find(|mark| place.starts_with(*mark));
-                let after = &place[mark.map_or(0, |mark| mark.len())..];
-                if place.starts_with(TOP) {
-                    ("/".to_owned(), after)
-                } else if place.starts_with(SHARE) {
-                    (r"\\".to_owned(), after)
-                } else {
-                    let end = after.find('/').map_or(after.len(), |end| end + 1);
-                    let letter = after[..end].trim_end_matches('/');
-                    (format!(r"{letter}:\"), &after[end..])
-                }
-            }
-        };
+        let (written, after) = known(place);
         result.push_str(&written.replace('\\', slash));
         // What a search found below it goes on in the same way, up to where a
         // message does.
@@ -319,7 +327,10 @@ mod tests {
             "/mnt/a (b)/a_1.csv",
         ] {
             let place = inside(path);
-            assert_eq!(outside(&format!("no {place}: b/c")), format!("no {path}: b/c"));
+            assert_eq!(
+                outside(&format!("no {place}: b/c")),
+                format!("no {path}: b/c")
+            );
             assert_eq!(inside(&for_rules(&place)), place);
         }
         // A search goes on below the folder of a pattern.

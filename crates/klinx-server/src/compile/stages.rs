@@ -2,7 +2,9 @@
 use super::{Job, launch};
 use clinker_core_types::span::FileId;
 use clinker_plan::config::composition::CompositionFile;
-use clinker_plan::config::{CompileContext, PipelineConfig, PipelineNode, SourceSchema};
+use clinker_plan::config::{
+    CompileContext, OutputFormat, PipelineConfig, PipelineNode, SourceSchema,
+};
 use clinker_plan::plan::CompiledPlan;
 use klinx_core::pipeline_view::{PipelineView, StageView, derive_resolved_pipeline_view};
 use klinx_core::snapshot::{include_schemas, needs_beside_files, schema_file};
@@ -207,6 +209,128 @@ pub(crate) fn check_schema(check: SchemaCheck) -> io::Result<SchemaEffects> {
     Ok(serde_json::from_slice(&bytes)?)
 }
 
+/// What the steps of a pipeline ask of their lists of columns, which the
+/// engine only finds out while it writes or reads.
+struct Listed {
+    /// Of each output that has a list: what it writes, what its list has, and
+    /// which of that can hold several values.
+    outputs: BTreeMap<String, [BTreeSet<String>; 3]>,
+    /// Columns of the inputs that can hold several values.
+    several: BTreeSet<String>,
+    /// Outputs that write nothing but the columns in their list.
+    strict: BTreeSet<String>,
+    /// Of each input, the columns that it takes apart, by the names in its
+    /// files, and whether its list has them.
+    apart: BTreeMap<String, Vec<(String, bool)>>,
+}
+
+impl Listed {
+    fn new(config: &PipelineConfig, plan: &CompiledPlan) -> Self {
+        let view = derive_resolved_pipeline_view(plan);
+        let mut listed = Self {
+            outputs: BTreeMap::new(),
+            several: BTreeSet::new(),
+            strict: BTreeSet::new(),
+            apart: BTreeMap::new(),
+        };
+        for node in &config.nodes {
+            match &node.value {
+                PipelineNode::Source { header, config } => {
+                    let source = &config.source;
+                    let columns = config.schema.as_columns().unwrap_or_default();
+                    let several = columns.iter().filter(|c| c.is_multiple());
+                    listed.several.extend(several.map(|c| c.name.clone()));
+                    let rows = source.split_to_rows.iter().flatten();
+                    let values = source.split_values.iter().flatten();
+                    let names = rows
+                        .flat_map(|s| [Some(&s.field), s.position_column.as_ref()])
+                        .chain(values.map(|s| Some(&s.field)));
+                    let known = |name: &String| {
+                        let has = columns.iter().any(|c| c.physical_name() == name);
+                        (name.clone(), has)
+                    };
+                    let names = names.flatten().map(known).collect();
+                    listed.apart.insert(header.name.clone(), names);
+                }
+                PipelineNode::Sink { header, config } => {
+                    let sink = &config.sink;
+                    let Some(columns) = sink.schema.as_ref().and_then(|s| s.as_columns()) else {
+                        continue;
+                    };
+                    let stage = view.stages.iter().find(|s| s.id == header.name);
+                    let written = (stage.iter().flat_map(|s| &s.fields))
+                        .map(|f| f.name.clone())
+                        .filter(|name| !name.starts_with('$'));
+                    let several = columns.iter().filter(|c| c.is_multiple());
+                    let of = [
+                        written.collect(),
+                        columns.iter().map(|c| c.name.clone()).collect(),
+                        several.map(|c| c.name.clone()).collect(),
+                    ];
+                    listed.outputs.insert(header.name.clone(), of);
+                    if matches!(sink.format, OutputFormat::FixedWidth(_)) {
+                        listed.strict.insert(header.name.clone());
+                    }
+                }
+                _ => {}
+            }
+        }
+        listed
+    }
+
+    /// Why a run would now end, though it did not before.
+    fn stops(&self, was: &Self, renames: &[(String, String)]) -> Option<String> {
+        let mut told = Vec::new();
+        for (step, [writes, has, _]) in &self.outputs {
+            let Some([wrote, had, several]) = was.outputs.get(step) else {
+                continue;
+            };
+            let named = |old: &String| {
+                let new = renames.iter().find(|(from, _)| from == old);
+                new.map_or(old, |(_, to)| to).clone()
+            };
+            let lost: BTreeSet<_> = if !self.strict.contains(step) {
+                // Several values go in one cell only if the list of the output
+                // or of an input says so.
+                (several.iter().filter(|old| wrote.contains(*old)))
+                    .map(|old| {
+                        if writes.contains(old) {
+                            old.clone()
+                        } else {
+                            named(old)
+                        }
+                    })
+                    .filter(|name| {
+                        writes.contains(name) && !has.contains(name) && !self.several.contains(name)
+                    })
+                    .collect()
+            } else if wrote.is_subset(had) {
+                writes.difference(has).cloned().collect()
+            } else {
+                BTreeSet::new()
+            };
+            if !lost.is_empty() {
+                let lost: Vec<_> = lost.into_iter().collect();
+                told.push(format!(
+                    "The output {step} writes {}, which its list of columns does not have.",
+                    lost.join(", ")
+                ));
+            }
+        }
+        for (step, now) in &self.apart {
+            let before = was.apart.get(step).into_iter().flatten();
+            for ((name, has), (_, had)) in now.iter().zip(before) {
+                if *had && !has {
+                    told.push(format!(
+                        "The input {step} splits {name}, which no field in its list is called in the files."
+                    ));
+                }
+            }
+        }
+        (!told.is_empty()).then(|| told.join(" "))
+    }
+}
+
 /// Whether two plans have the same steps, fields and links between them, when
 /// each step either knows a renamed field by its old name or by its new one.
 fn only_renamed(was: &CompiledPlan, now: &CompiledPlan, renames: &[(String, String)]) -> bool {
@@ -302,7 +426,8 @@ impl SchemaCheck {
             };
             let changed = self.drafts.get(&file);
             // The plan, or what is wrong with the pipeline.
-            let compile = |draft: bool| -> Result<Result<CompiledPlan, String>, ()> {
+            type Tried = Result<(CompiledPlan, Listed), String>;
+            let compile = |draft: bool| -> Result<Tried, ()> {
                 let (text, mut config) = match changed.filter(|_| draft) {
                     Some(text) => match reader(text) {
                         Some(Some(config)) => (text, config),
@@ -318,14 +443,25 @@ impl SchemaCheck {
                     return Err(());
                 }
                 let compiled = config.compile(&CompileContext::new(root));
-                Ok(compiled.map_err(|all| {
-                    let told = all.iter().map(|d| d.message.as_str());
-                    told.collect::<Vec<_>>().join("\n")
-                }))
+                Ok(match compiled {
+                    Ok(plan) => {
+                        let listed = Listed::new(&config, &plan);
+                        Ok((plan, listed))
+                    }
+                    Err(all) => {
+                        let told = all.iter().map(|d| d.message.as_str());
+                        Err(told.collect::<Vec<_>>().join("\n"))
+                    }
+                })
             };
-            let (was, now) = (compile(false), compile(true));
+            let (was, mut now) = (compile(false), compile(true));
+            if let (Ok(Ok((_, before))), Ok(Ok((_, after)))) = (&was, &now)
+                && let Some(why) = after.stops(before, &self.renames)
+            {
+                now = Ok(Err(why));
+            }
             let kept = match (&was, &now) {
-                (Ok(Ok(was)), Ok(Ok(now))) => Some(only_renamed(was, now, &self.renames)),
+                (Ok(Ok((was, _))), Ok(Ok((now, _)))) => Some(only_renamed(was, now, &self.renames)),
                 _ => None,
             };
             result.uses.push(SchemaUse {
@@ -467,6 +603,74 @@ mod tests {
         assert_eq!(kept(file("emit y = id", "id")), (true, Some(false)));
         assert_eq!(kept(file("emit x = a", "id")), (false, None));
         assert_eq!(kept("nodes: [".into()), (false, None));
+    }
+
+    /// What the pipeline of an input and an output comes to when both, or one
+    /// of them, take their columns from a list that changes.
+    fn relisted(input: &str, output: &str, from: &str, to: &str, draft: Option<&str>) -> String {
+        let text = |input: &str| {
+            format!(
+                "pipeline: {{name: p}}\nnodes:\n  - type: source\n    name: a\n    config: {{name: a, {input}}}\n  - type: sink\n    name: out\n    input: a\n    config: {{name: out, {output}}}\n"
+            )
+        };
+        let check = SchemaCheck {
+            target: "a.schema.yaml".into(),
+            draft: to.into(),
+            saved: [("a.schema.yaml".to_owned(), from.to_owned())].into(),
+            sources: vec![text(input)],
+            drafts: draft.map(|input| (0, text(input))).into_iter().collect(),
+            renames: vec![("tags".into(), "label".into())],
+        };
+        let found = check.run(&std::env::temp_dir());
+        let found = found.uses.into_iter().next().expect(output);
+        assert_eq!((found.was, found.unchecked), (None, false));
+        found.now.unwrap_or_else(|| format!("{:?}", found.kept))
+    }
+
+    #[test]
+    fn a_list_that_an_output_no_longer_fits_stops_it() {
+        let said = |input: &str, output: &str, from: &str, to: &str| {
+            relisted(input, output, from, to, None)
+        };
+        let own =
+            "type: csv, path: a.csv, schema: [{name: tags, type: string}, {name: n, type: int}]";
+        let both = "[{name: tags, type: string, width: 5}, {name: n, type: int, width: 5}]";
+        let one = "[{name: label, type: string, width: 5}, {name: n, type: int, width: 5}]";
+        let fixed = "type: fixed_width, path: out.txt, schema: a.schema.yaml";
+        let lost = "The output out writes tags, which its list of columns does not have.";
+        assert_eq!(said(own, fixed, both, one), lost);
+        assert_eq!(said(own, fixed, both, both), "Some(true)");
+        // It is not written, or it is written under the new name.
+        let left = format!("{fixed}, exclude: [tags]");
+        assert_eq!(said(own, &left, both, one), "Some(true)");
+        let mapped = format!("{fixed}, include_unmapped: false, mapping: [{{label: tags}}, \"n\"]");
+        assert_eq!(said(own, &mapped, one, both), lost.replace("tags", "label"));
+        // A run already ended before.
+        assert_eq!(said(own, fixed, one, one), "Some(true)");
+        // CSV writes a column that is in no list, unless it holds several values.
+        let csv = "type: csv, path: out.csv, schema: a.schema.yaml";
+        assert_eq!(said(own, csv, both, one), "Some(true)");
+        let several = both.replace("string", "string, multiple: true");
+        assert_eq!(said(own, csv, &several, one), lost);
+        let known = own
+            .replace("string", "string, multiple: true")
+            .replace("type: csv, path: a.csv", "type: json, path: a.json");
+        assert_eq!(said(&known, csv, &several, one), "Some(true)");
+    }
+
+    #[test]
+    fn a_column_that_an_input_splits_is_the_one_in_its_files() {
+        let read = "type: json, path: a.json, options: {format: array}, schema: a.schema.yaml, split_to_rows: [{field: tags}]";
+        let renamed = read.replace("field: tags", "field: label");
+        let from = "- {name: tags, type: string}\n";
+        let to = "- {name: label, type: string}\n";
+        let kept = "- {name: label, type: string, source_name: tags}\n";
+        let output = "type: json, path: out.json";
+        let said = |to: &str, input: &str| relisted(read, output, from, to, Some(input));
+        assert_eq!(said(to, &renamed), "Some(true)");
+        assert_eq!(said(kept, read), "Some(true)");
+        assert!(said(to, read).starts_with("The input a splits tags,"));
+        assert!(said(kept, &renamed).starts_with("The input a splits label,"));
     }
 
     #[test]

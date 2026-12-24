@@ -1405,6 +1405,14 @@ mod tests {
             ]
         );
         assert!(!chosen.files["clinker.toml"].contains("t00002"));
+        // Of the other pipeline it only counts that it is there, however large
+        // all of them are.
+        assert_eq!(chosen.files["other.yaml"], "");
+        few.write("other.yaml", &"# more\n".repeat(200_000));
+        assert_eq!(
+            select(&few.checkout, "t00001", &read).unwrap().files,
+            chosen.files
+        );
         // The state is that of these files, not of the pipeline.
         few.write("daily.yaml", "saved again");
         few.write("channel/t00002/daily.channel.yaml", "changed");
