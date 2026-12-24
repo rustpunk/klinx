@@ -1,0 +1,425 @@
+// What the browser knows about a pipeline from its text alone. The engine
+// decides what a pipeline means. This only finds its parts, so that a stage
+// can be listed, described and edited before, or without, a test run.
+import { at, contentEnd, lineOf, pair, parse, stated, string, strings } from "./yaml";
+import type { Mapping, Scalar, Sequence, Yaml } from "./yaml";
+
+export type Input = {
+  stage: string;
+  /** The named output it reads, also where the text leaves the name out. */
+  port?: string;
+  /** The name a lookup gives this input in its expressions. */
+  role?: string;
+  /** The reference in the text, for rewiring. */
+  at: Scalar;
+};
+
+export type Stage = {
+  name: string;
+  kind: string;
+  /** Position in the authored list. */
+  index: number;
+  node: Mapping;
+  config?: Mapping;
+  /** It has settings, but in a form that cannot be read. */
+  locked: boolean;
+  inputs: Input[];
+  /** It reads something this module cannot name, such as an alias. */
+  hidden: boolean;
+  /** Named outputs. Empty when the stage has a single unnamed one. */
+  ports: string[];
+  note?: string;
+  from: number;
+  to: number;
+  firstLine: number;
+  lastLine: number;
+};
+
+export type Setting = {
+  name: string;
+  type: string;
+  value?: string;
+  node: Mapping;
+  /** Stages whose text reads it. */
+  uses: string[];
+};
+
+export type Pipeline = {
+  root: Mapping;
+  list: Sequence;
+  /** Every stage after the stages it reads, otherwise as authored. */
+  stages: Stage[];
+  settings: Setting[];
+};
+
+function reference(node: Yaml | null | undefined, role?: string): Input[] {
+  if (node?.kind !== "scalar") return [];
+  const dot = node.value.indexOf(".");
+  return [
+    dot < 0
+      ? { stage: node.value, role, at: node }
+      : { stage: node.value.slice(0, dot), port: node.value.slice(dot + 1), role, at: node },
+  ];
+}
+
+/** Where a step says what it reads. The records of the first go on. */
+const READS = ["input", "body", "inputs", "header", "trailer"];
+
+function inputs(node: Mapping): Input[] {
+  const found: Input[] = [];
+  for (const key of READS) {
+    const value = pair(node, key)?.value;
+    if (value?.kind === "seq") found.push(...value.items.flatMap((i) => reference(i.value)));
+    else if (value?.kind === "map")
+      found.push(...value.pairs.flatMap((p) => reference(p.value, p.key)));
+    else found.push(...reference(value));
+  }
+  return found;
+}
+
+function ports(kind: string, config?: Mapping): string[] {
+  if (kind === "route") {
+    const conditions = pair(config, "conditions")?.value;
+    const names = conditions?.kind === "map" ? conditions.pairs.map((p) => p.key) : [];
+    const rest = string(config, "default");
+    return rest && !names.includes(rest) ? [...names, rest] : names;
+  }
+  if (kind === "cull") {
+    const removed = string(config, "removed_to");
+    return removed ? [removed] : [];
+  }
+  return [];
+}
+
+export function read(text: string): Pipeline | undefined {
+  const root = parse(text);
+  if (root?.kind !== "map") return;
+  const list = at(root, "nodes");
+  if (list?.kind !== "seq") return;
+  const authored: Stage[] = [];
+  for (const [index, item] of list.items.entries()) {
+    const node = item.value;
+    const name = string(node, "name");
+    const kind = string(node, "type");
+    if (node?.kind !== "map" || !name || !kind || authored.some((s) => s.name === name)) return;
+    const config = pair(node, "config")?.value;
+    const map = config?.kind === "map" ? config : undefined;
+    const to = contentEnd(text, item);
+    authored.push({
+      name,
+      kind,
+      index,
+      node,
+      config: map,
+      locked: !!config && !map,
+      inputs: inputs(node),
+      hidden: READS.some((key) => {
+        const value = pair(node, key)?.value;
+        const parts = value?.kind === "seq" ? value.items : value?.kind === "map" ? value.pairs : [{ value }];
+        return parts.some((p) => p.value?.kind === "other");
+      }),
+      ports: ports(kind, map),
+      note: string(node, "description"),
+      from: item.from,
+      to,
+      firstLine: lineOf(text, item.from),
+      lastLine: lineOf(text, to),
+    });
+  }
+  // The engine lets a step read a split by its bare name, and gives it the
+  // branch that has the step's own name. Any other name stands for the rest.
+  for (const s of authored)
+    for (const input of s.inputs) {
+      const from = authored.find((a) => a.name === input.stage);
+      const named = input.port ?? s.name;
+      if (from) input.port = from.ports.includes(named) ? named : undefined;
+    }
+  const stages: Stage[] = [];
+  const waiting = [...authored];
+  while (waiting.length) {
+    const next = waiting.findIndex((s) =>
+      s.inputs.every((i) => !waiting.some((w) => w !== s && w.name === i.stage)),
+    );
+    // A loop is an error the engine reports. Keep listing its stages.
+    stages.push(...waiting.splice(Math.max(next, 0), 1));
+  }
+  const vars = at(root, "pipeline", "vars");
+  const settings = (vars?.kind === "map" ? vars.pairs : []).flatMap((p): Setting[] => {
+    if (p.value?.kind !== "map") return [];
+    const word = new RegExp(`\\$vars\\.${p.key.replace(/\W/g, "\\$&")}(?!\\w)`);
+    return [
+      {
+        name: p.key,
+        type: string(p.value, "type") ?? "",
+        value: string(p.value, "default"),
+        node: p.value,
+        uses: stages.filter((s) => word.test(text.slice(s.from, s.to))).map((s) => s.name),
+      },
+    ];
+  });
+  return { root, list, stages, settings };
+}
+
+/** Whether a text has no steps at all, rather than steps that `read` cannot
+ * make out. */
+export function stepless(text: string) {
+  if (!text.replace(/^\s*#.*$/gm, "").trim()) return true;
+  const root = parse(text);
+  if (root?.kind !== "map") return false;
+  const list = pair(root, "nodes")?.value;
+  return !list || (list.kind === "seq" && !list.items.length);
+}
+
+export function following(pipeline: Pipeline, name: string): Stage[] {
+  const reached = new Set([name]);
+  return pipeline.stages.filter((s) => {
+    if (!s.inputs.some((i) => reached.has(i.stage))) return false;
+    reached.add(s.name);
+    return true;
+  });
+}
+
+/** What a node says, however it is laid out. */
+function said(text: string, node?: Yaml | null): unknown {
+  if (!node) return null;
+  if (node.kind === "map") return { map: node.pairs.map((p) => [p.key, said(text, p.value)]) };
+  if (node.kind === "seq") return { list: node.items.map((i) => said(text, i.value)) };
+  // Without quotes, a value can be a number or a truth value.
+  if (node.kind === "scalar") return [node.value, node.style === "plain" && /^([-+]?\.?\d.*|[-+]?\.(inf|nan)|true|false|null|~)?$/i.test(node.value)];
+  return { other: text.slice(node.from, node.to) };
+}
+
+/** The step that decides what an output writes if it leaves out the fields
+ * that no step sets, and the fields it sets. The engine goes by one step only,
+ * the last one before the output. If that step sets no field, or is of a kind
+ * that hands on a whole new record, every field that arrives is written.
+ * Undefined fields are fields that the text does not tell. */
+export function sets(pipeline: Pipeline, output: Stage): { step?: Stage; fields?: string[] } {
+  let step: Stage | undefined = output;
+  do step = step.hidden || step.inputs.length > 1 ? undefined : pipeline.stages.find((s) => s.name === step?.inputs[0]?.stage);
+  while (step?.kind === "route");
+  if (!step || step.kind === "composition" || (step.kind === "transform" && unread(step))) return { step };
+  const cxl = step.kind === "transform" ? (string(step.config, "cxl") ?? "") : "";
+  const fields = statements(cxl).flatMap((s) => (s.word === "emit" && s.name && !s.name.startsWith("$") ? [s.name] : []));
+  return { step, fields: [...new Set(fields)] };
+}
+
+/** Outputs that can write the same records in another way than before. */
+export function rewritten(before: string, after: string): string[] {
+  const settings = (text: string) => {
+    const pipeline = read(text);
+    const outputs = pipeline?.stages.filter((s) => s.kind === "sink") ?? [];
+    return new Map(
+      outputs.map((s) => {
+        // The step before such an output can change what it writes.
+        const { step, fields } = stated(s.config, "true", "include_unmapped") === "false" && !at(s.config, "mapping") ? sets(pipeline!, s) : {};
+        return [s.name, JSON.stringify([said(text, s.config), (fields && [...fields].sort()) ?? (step && said(text, step.node))])];
+      }),
+    );
+  };
+  const old = settings(before);
+  // What an alias stands for is written somewhere else in the file.
+  return [...settings(after)].filter(([name, now]) => old.has(name) && (old.get(name) !== now || (before !== after && now.includes('{"other":')))).map(([name]) => name);
+}
+
+/** Statements of an expression block, each with the lines it covers. */
+export type Statement = {
+  word: string;
+  name?: string;
+  body: string;
+  from: number;
+  to: number;
+};
+
+const WORDS = /^(emit|filter|distinct|let|trace|use|log|explode)\b/;
+
+/** Whether a line holds more than one statement, or one inside another. The
+ * engine allows it. Changing one of them by its lines would change the other. */
+export function crowded(cxl: string) {
+  const plain = cxl.replace(new RegExp(String.raw`${TEXT}|#\d[^#\n]*#|#[^\n]*`, "g"), (all) => (/^#(?!\d.*#$)/.test(all) ? "" : '""'));
+  let open = 0;
+  return plain.split("\n").some((line) => {
+    if (/\S.*(?<![\w.$])(emit|filter|distinct|let|trace|use)\b|^\s+(emit|filter|distinct|let|trace|use)\b/.test(line)) return true;
+    // A block does not have to be indented.
+    if (open > 0 && WORDS.test(line)) return true;
+    open += (line.match(/[{([]/g)?.length ?? 0) - (line.match(/[})\]]/g)?.length ?? 0);
+    return false;
+  });
+}
+
+/** None when they cannot be told apart by their lines. */
+export function statements(cxl: string): Statement[] {
+  if (crowded(cxl)) return [];
+  const found: Statement[] = [];
+  const lines = cxl.split("\n");
+  for (const [line, raw] of lines.entries()) {
+    const word = raw.match(WORDS)?.[1];
+    if (word) found.push({ word, body: raw.slice(word.length).trim(), from: line, to: line + 1 });
+    else if (raw.trim() && !raw.trimStart().startsWith("#") && found.length) {
+      // Comments between its lines are part of a statement. Later ones are not.
+      const last = found.at(-1)!;
+      last.body += "\n" + lines.slice(last.to, line + 1).join("\n").trimEnd();
+      last.to = line + 1;
+    }
+  }
+  for (const s of found) {
+    const named = s.word === "emit" || s.word === "let" ? s.body.match(/^([\w$.]+)\s*=(?!=)\s*/) : null;
+    if (named) {
+      s.name = named[1];
+      s.body = s.body.slice(named[0].length);
+    }
+  }
+  return found;
+}
+
+/** The input whose records continue through a lookup. */
+export function driver(stage: Stage) {
+  const named = string(stage.config, "drive");
+  return stage.inputs.find((i) => i.role === named) ?? stage.inputs[0];
+}
+
+/** The sources whose files a stage still keeps apart in what it hands on. */
+function origins(pipeline: Pipeline, name: string): Stage[] {
+  const stage = pipeline.stages.find((s) => s.name === name);
+  if (!stage) return [];
+  if (stage.kind === "source") return [stage];
+  // The engine puts the records of all files together here.
+  const mixes = ["aggregate", "reshape", "composition"].includes(stage.kind) || (stage.kind === "envelope" && string(stage.config, "strategy") === "concat");
+  if (mixes) return [];
+  const one = stage.kind === "combine" ? driver(stage) : stage.kind === "envelope" ? stage.inputs[0] : undefined;
+  return (one ? [one] : stage.inputs).flatMap((i) => origins(pipeline, i.stage));
+}
+
+/** Whether a grouping of these inputs makes groups for each file apart, so
+ * that one value can have several. The engine does that unless the grouping
+ * leaves out a field that ties records together. */
+export function apart(pipeline: Pipeline, inputs: { stage: string }[], by: string[]) {
+  const from = [...new Set(inputs.flatMap((i) => origins(pipeline, i.stage)))];
+  const many = from.length > 1 || from.some((s) => ["paths", "glob", "regex"].some((key) => at(s.config, key)));
+  const tied = from.flatMap((s) => string(s.config, "correlation_key") ?? strings(s.config, "correlation_key"));
+  return many && tied.every((field) => by.includes(field));
+}
+
+/** Whether a stage has an expression that `statements` cannot take apart. */
+export function unread(stage: Stage) {
+  const cxl = string(stage.config, "cxl");
+  return stage.locked || (!!at(stage.config, "cxl") && (cxl === undefined || crowded(cxl)));
+}
+
+export function setStatement(cxl: string, s: Statement, next: string | null) {
+  const lines = cxl.split("\n");
+  lines.splice(s.from, s.to - s.from, ...(next === null ? [] : next.split("\n")));
+  return lines.join("\n");
+}
+
+/** Give a statement another name and leave the rest as it is written. */
+export function rename(cxl: string, s: Statement, name: string) {
+  // The name comes first after the word, and can be a part of that word.
+  const lines = cxl.split("\n");
+  const start = lines.slice(0, s.from).join("\n").length + (s.from && 1);
+  const at = cxl.indexOf(s.name!, start + s.word.length);
+  return cxl.slice(0, at) + name + cxl.slice(at + s.name!.length);
+}
+
+/** Whether an expression can name a field. The engine has no way to write
+ * a name with a space or a dot in it. */
+export const nameable = (name: string) => /^[A-Za-z_]\w*$/.test(name);
+
+export type Test = { field: string; op: string; value: string; text: boolean; date?: boolean; decimal?: boolean };
+export type Condition = { tests: Test[]; join: "and" | "or" };
+
+const TEXT = String.raw`"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'`;
+const TEST = new RegExp(
+  String.raw`^\s*([A-Za-z_][\w.]*?)(?:\s*(==|!=|>=|<=|>|<)\s*("-?\d+(?:\.\d+)?"\.to_decimal\(\)|${TEXT}|-?\d+(?:\.\d+)?|#\d{4}-\d{2}-\d{2}#|true|false|\$vars\.\w+)|\.(contains|starts_with)\((${TEXT})\)|\.(is_null|is_empty)\(\))\s*(and\b|or\b|$)`,
+);
+
+// The engine knows these escapes and keeps the backslash of any other.
+const ESCAPES: { [c: string]: string } = { n: "\n", t: "\t", r: "\r", "\\": "\\", '"': '"', "'": "'" };
+const bare = (raw: string) => raw.slice(1, -1).replace(/\\(.)/g, (all, c) => ESCAPES[c] ?? all);
+const quoted = (value: string) =>
+  `"${value.replace(/[\\"\n\t\r]/g, (c) => ({ "\n": "\\n", "\t": "\\t", "\r": "\\r" })[c] ?? `\\${c}`)}"`;
+
+/** A condition made only of comparisons, or undefined for anything else. */
+export function condition(source: string): Condition | undefined {
+  const tests: Test[] = [];
+  const joins = new Set<string>();
+  let rest = source.trim();
+  while (rest) {
+    const m = TEST.exec(rest);
+    if (!m) return;
+    const raw = m[3] ?? m[5] ?? "";
+    const decimal = raw.endsWith(".to_decimal()");
+    const text = /^["']/.test(raw) && !decimal;
+    const date = raw.startsWith("#");
+    tests.push({
+      field: m[1],
+      op: m[2] ?? m[4] ?? m[6],
+      value: text ? bare(raw) : date ? raw.slice(1, -1) : decimal ? raw.split('"')[1] : raw,
+      text,
+      ...(date && { date }),
+      ...(decimal && { decimal }),
+    });
+    rest = rest.slice(m[0].length);
+    if (m[7]) joins.add(m[7]);
+    // A trailing "and" has nothing after it.
+    if (m[7] && !rest.trim()) return;
+  }
+  if (!tests.length || joins.size > 1) return;
+  return { tests, join: joins.has("or") ? "or" : "and" };
+}
+
+export function expression({ tests, join }: Condition) {
+  return tests
+    .map(({ field, op, value, text, date, decimal }) => {
+      if (op === "is_null" || op === "is_empty") return `${field}.${op}()`;
+      const written = text ? quoted(value) : date ? `#${value}#` : decimal ? `"${value}".to_decimal()` : value;
+      return op === "contains" || op === "starts_with"
+        ? `${field}.${op}(${written})`
+        : `${field} ${op} ${written}`;
+    })
+    .join(` ${join} `);
+}
+
+const NUMERIC = /^(int|integer|float|number|numeric|decimal)$/i;
+export const isNumber = (type?: string) => !!type && NUMERIC.test(type.replace(/\?$/, ""));
+
+export const isDate = (type?: string) => /^date\??$/i.test(type ?? "");
+export const DATE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
+
+const NUMBER = /^-?\d+(\.\d+)?$/;
+const TRUTH = /^(true|false)$/;
+
+/** What a value could be besides text, where its field's type does not settle it. */
+export function besides(value: string, type?: string) {
+  if (isNumber(type) || isDate(type) || /^(string|bool)/i.test(type ?? "")) return;
+  value = value.trim();
+  return NUMBER.test(value) ? "a number" : TRUTH.test(value) ? "true or false" : DATE.test(value) ? "a date" : undefined;
+}
+
+/** Write a value the way its field's type needs it. */
+export function typed({ date: _, decimal, ...test }: Test, type?: string): Test {
+  const value = test.value.trim();
+  if (test.op === "contains" || test.op === "starts_with") return { ...test, text: true };
+  if (value.startsWith("$vars.")) return { ...test, value, text: false };
+  // Without a type that settles it, text stays text and anything else does not become it.
+  const loose = !test.text && !!besides(value, type);
+  if (DATE.test(value) && (isDate(type) || loose)) return { ...test, value, text: false, date: true };
+  if (NUMBER.test(value) && (isNumber(type) || loose)) {
+    // The engine does not compare a decimal with a plain number that has a fraction.
+    const exact = value.includes(".") && (type ? /^decimal\??$/i.test(type) : decimal);
+    return { ...test, value, text: false, ...(exact && { decimal: true }) };
+  }
+  if (TRUTH.test(value) && (/^bool/i.test(type ?? "") || loose)) return { ...test, value, text: false };
+  return { ...test, text: true };
+}
+
+/** `a.x == b.x` pairs of a lookup, or undefined for any other rule. */
+export function matches(where: string) {
+  const found: [string, string][] = [];
+  for (const part of where.split(/\s+and\s+/)) {
+    const m = /^\s*([A-Za-z_]\w*\.\w+)\s*==\s*([A-Za-z_]\w*\.\w+)\s*$/.exec(part);
+    if (!m) return;
+    found.push([m[1], m[2]]);
+  }
+  return found;
+}

@@ -10,6 +10,8 @@ mod roles;
 mod starters;
 pub(crate) mod tangled;
 #[cfg(feature = "debugger")]
+mod trial;
+#[cfg(feature = "debugger")]
 mod visitor;
 #[cfg(feature = "debugger")]
 mod workspace_preview;
@@ -77,7 +79,13 @@ pub(crate) struct Host {
     sessions: Mutex<HashMap<blake3::Hash, Session>>,
     searches: Arc<Semaphore>,
     compilers: Arc<Semaphore>,
+    #[cfg(feature = "debugger")]
+    testers: Arc<Semaphore>,
+    #[cfg(feature = "debugger")]
+    waiting: Arc<Semaphore>,
     polls: Arc<Semaphore>,
+    #[cfg(feature = "debugger")]
+    trials: trial::Trials,
 }
 
 type App = Arc<Host>;
@@ -123,7 +131,13 @@ impl Host {
             sessions: Mutex::default(),
             searches: Arc::new(Semaphore::new(2)),
             compilers: Arc::new(Semaphore::new(2)),
+            #[cfg(feature = "debugger")]
+            testers: Arc::new(Semaphore::new(2)),
+            #[cfg(feature = "debugger")]
+            waiting: Arc::new(Semaphore::new(10)),
             polls: Arc::new(Semaphore::new(64)),
+            #[cfg(feature = "debugger")]
+            trials: Default::default(),
         }
     }
     // Forwarded headers never participate in origin or cookie decisions.
@@ -161,6 +175,12 @@ impl Host {
 
     pub(crate) fn into_server(self) -> (Router, impl FnOnce()) {
         let app = Arc::new(self);
+        #[cfg(feature = "debugger")]
+        tokio::spawn(trial::sweep(
+            Arc::downgrade(&app),
+            trial::SWEEP,
+            trial::LIFETIME,
+        ));
         let routes = if app.provider.is_some() {
             Router::new().route("/oidc/start", post(oidc::start))
         } else {
@@ -193,7 +213,7 @@ impl Host {
             writes
         };
         #[cfg(feature = "debugger")]
-        let writes = workspace_preview::routes(writes);
+        let writes = trial::routes(workspace_preview::routes(writes));
         let guarded = routes
             .merge(writes.route_layer(middleware::from_fn_with_state(app.clone(), require_editor)))
             .route("/logout", post(logout))
@@ -246,6 +266,7 @@ impl Host {
             .route("/git/history", post(history::list))
             .route("/git/attribution", post(history::attribution))
             .route("/git/compare", post(history::compare))
+            .route("/git/version", post(history::version))
             .route("/compile", post(build))
             .layer(DefaultBodyLimit::max(7 * 1024 * 1024))
             .layer(middleware::from_fn_with_state(app.clone(), guard));
@@ -383,6 +404,8 @@ fn issue(
     sessions.retain(|_, s| s.expires > now);
     if let Some(key) = host.key(headers) {
         sessions.remove(&key);
+        #[cfg(feature = "debugger")]
+        host.trials.end(key);
     }
     if sessions.len() >= 256 {
         return Err(Error::Unavailable.into());
@@ -418,6 +441,8 @@ async fn logout(State(host): State<App>, headers: HeaderMap) -> Result<impl Into
             .lock()
             .map_err(|_| Error::Unavailable)?
             .remove(&key);
+        #[cfg(feature = "debugger")]
+        host.trials.end(key);
     }
     Ok((
         [(
@@ -488,6 +513,10 @@ fn opened_locked(
         data["repository_did"] = json!(remote.repository.id);
         data["clone"] = json!(false);
         data["github"] = json!(false);
+    }
+    #[cfg(feature = "debugger")]
+    if role == Role::Editor {
+        data["tests"] = json!(true);
     }
     #[cfg(feature = "debugger")]
     if role == Role::Editor && host.preview_allowed(checkout) {

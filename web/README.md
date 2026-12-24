@@ -1,0 +1,48 @@
+# Klinx browser client
+
+Shows what a Clinker pipeline does to its records, stage by stage, and edits the pipeline through forms or its YAML. `klinx-server` serves it and does all the work that needs the engine, files or Git.
+
+## Run it
+
+```bash
+cargo build --locked -p klinx-server --features debugger
+cd web
+npm ci
+npm run build
+../target/debug/klinx-server --demo dist
+```
+
+Open the address it prints. To work on your own pipeline, use `--local` instead of `--demo`. [docs/server.md](../docs/server.md) describes each mode.
+
+## Check it
+
+```bash
+npm run build   # type check and bundle
+npm test        # editing rules, then every screen against the real server
+```
+
+`KLINX_SERVER` names another server binary. `KLINX_CHROMIUM` names an installed Chromium, otherwise run `npx playwright install chromium` once.
+
+## How it fits together
+
+| File | Purpose |
+|---|---|
+| `Workbench.tsx` | The screen: stages on the left, records, fields or changes on the right |
+| `Steps.tsx`, `lanes.ts` | The list of stages, with a rail for branches and joins |
+| `StageForm.tsx`, `AddStep.tsx` | Forms for one stage and for a new one |
+| `YamlPane.tsx` | The YAML, with each stage's counts above it |
+| `Details.tsx` | Records, one record, fields and the effect of a change |
+| `Git.tsx`, `Versions.tsx`, `Repositories.tsx` | Commit and push, earlier versions, linked accounts |
+| `useRuns.ts` | Tests the saved version and the draft, and compares them |
+| `yaml.ts`, `edits.ts` | Edits that replace only the characters that change |
+| `words.ts` | Every sentence about stages and records |
+
+## Rules
+
+- The YAML text is the pipeline. A form edits the text in place and leaves every other character alone. If an edit would need guessing, refuse it and point to the YAML.
+- Some valid YAML cannot be shown as steps, such as a step under an anchor on a line of its own, a tagged step name or a `%YAML` directive. Say that and leave it to the YAML view. Only the engine can call a file incomplete.
+- The engine decides what a pipeline means. Counts, records, types and errors come from the server.
+- Name nothing after one kind of data. Stage and field names come from the pipeline.
+- Say what happened to records in plain words. Say so when something is not known.
+- Colors are OKLCH values in `tokens.css`. Color never carries a meaning alone.
+- Meet WCAG 2.2 AA in light and dark, down to 320 pixels wide.

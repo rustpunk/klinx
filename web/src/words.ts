@@ -1,0 +1,238 @@
+// Every sentence about stages and records. Only the built-in words appear
+// here. Any other noun comes from the pipeline itself.
+import type { Cell, Counted, Outcome, Varies } from "./api";
+import { apart, condition, driver, matches, statements, unread } from "./pipeline";
+import type { Condition, Pipeline, Stage } from "./pipeline";
+import { at, string, strings } from "./yaml";
+
+export const count = (n: number) => n.toLocaleString("en-US");
+
+/** Whether a path ends in the name of a file. */
+export function namesFile(path: string) {
+  return !/(^|\/)\.{0,2}$/.test(path.trim());
+}
+
+export function list(names: string[]) {
+  if (names.length < 2) return names.join("");
+  return `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+}
+
+export const KINDS: { [kind: string]: string } = {
+  source: "Source",
+  transform: "Calculate or filter",
+  aggregate: "Group",
+  route: "Split",
+  merge: "Join lists",
+  combine: "Look up",
+  sink: "Output",
+  reshape: "Reshape",
+  cull: "Remove groups",
+  envelope: "Envelope",
+  composition: "Shared steps",
+};
+
+export const OPS: [string, string][] = [
+  ["==", "is"],
+  ["!=", "is not"],
+  [">=", "is at least"],
+  [">", "is more than"],
+  ["<=", "is at most"],
+  ["<", "is less than"],
+  ["contains", "contains"],
+  ["starts_with", "starts with"],
+  ["is_empty", "is empty"],
+  ["is_null", "has no value"],
+];
+
+export const noValue = (op: string) => op === "is_empty" || op === "is_null";
+
+export function sayCondition(c: Condition) {
+  return c.tests
+    .map((t) => {
+      const op = OPS.find((o) => o[0] === t.op)?.[1] ?? t.op;
+      const value = t.value.replace(/^\$vars\./, "");
+      return `${t.field} ${op}${noValue(t.op) ? "" : ` ${value || "blank"}`}`;
+    })
+    .join(` ${c.join} `);
+}
+
+const file = (path?: string) => path?.split("/").filter(Boolean).at(-1);
+
+export function does(stage: Stage, pipeline: Pipeline): string {
+  if (stage.locked) return "Has settings that only the YAML shows";
+  const cxl = statements(string(stage.config, "cxl") ?? "");
+  switch (stage.kind) {
+    case "source":
+      return `Reads ${file(string(stage.config, "path")) ?? string(stage.config, "glob") ?? "records"}`;
+    case "sink":
+      return `Writes ${file(string(stage.config, "path")) ?? "records"}`;
+    case "route":
+      return `Splits in ${stage.ports.length}`;
+    case "merge":
+      return `Joins ${list(stage.inputs.map((i) => i.stage))} into one list`;
+    case "aggregate": {
+      const by = strings(stage.config, "group_by");
+      const groups = at(stage.config, "time_window") ? [...by, "time"] : by;
+      if (at(stage.config, "group_by")?.kind === "other") return "Groups records";
+      if (!at(stage.config, "time_window") && apart(pipeline, stage.inputs, by)) return groups.length ? `Groups by ${list(groups)}, each file on its own` : "Totals each file on its own";
+      return groups.length ? `Groups by ${list(groups)}` : "Totals every record";
+    }
+    case "combine": {
+      const others = stage.inputs.filter((i) => i !== driver(stage));
+      const rule = matches(string(stage.config, "where") ?? "");
+      const by = rule?.map(([a]) => a.split(".")[1]);
+      return `Looks up ${list(others.map((i) => i.stage))}${by?.length ? ` by ${list(by)}` : ""}`;
+    }
+    case "reshape":
+      return `Changes or adds records in each ${list(strings(stage.config, "partition_by")) || "group"}`;
+    case "cull":
+      return `Can remove every record of one ${list(strings(stage.config, "partition_by")) || "group"}`;
+    case "envelope":
+      return stage.inputs[1] ? `Wraps the records with the header from ${stage.inputs[1].stage}` : "Wraps the records with a header and footer";
+    case "composition":
+      return `Runs the shared steps in ${file(string(stage.node, "use")) ?? "another file"}`;
+  }
+  const filters = cxl.filter((s) => s.word === "filter").map((s) => condition(s.body));
+  if (filters.length) {
+    // One after the other, filters keep what fits all of them.
+    const plain = filters.every((c) => c && (filters.length === 1 || c.join === "and"));
+    return plain ? `Keeps records where ${filters.map((c) => sayCondition(c!)).join(" and ")}` : "Keeps some of the records";
+  }
+  if (cxl.some((s) => s.word === "distinct")) return "Leaves out repeats";
+  if (unread(stage)) return "Runs an expression";
+  const made = cxl.filter((s) => s.word === "emit" && s.name && s.name !== s.body);
+  if (!made.length) return cxl.length ? `Passes on ${cxl.length} fields` : "Passes records on";
+  return `Sets ${made.length > 2 ? `${made.length} fields` : list(made.map((s) => s.name!))}`;
+}
+
+const CATEGORIES: { [key: string]: string } = {
+  missing_required_field: "has no value",
+  type_coercion_failure: "could not be worked out",
+  required_field_conversion_failure: "could not be converted",
+  nan_in_output_field: "is not a number",
+  aggregate_type_error: "could not be totalled",
+  aggregate_finalize: "could not be totalled",
+  validation_failure: "did not pass its check",
+  correlated: "belongs to a record that was rejected",
+  group_size_exceeded: "belongs to a group that is too large",
+  document_rejected: "belongs to a file that was rejected",
+  late_record: "arrived too late",
+  expansion_limit_exceeded: "made too many records",
+  combine_output_row: "could not be worked out",
+  mutation_conflict: "was changed by two rules at once",
+  structural_validation: "does not fit the structure of its file",
+  multi_value_join_collision: "contains the character that separates its values",
+};
+
+/**
+ * Why the engine rejected a record, naming the field when it did. It has one
+ * reason for a value that a source cannot convert and any fault in a rule.
+ */
+export function rejection(category?: string, field?: string, converted = false) {
+  const why = converted && category === "type_coercion_failure" ? "could not be converted" : (CATEGORIES[category ?? ""] ?? category?.replaceAll("_", " ") ?? "error");
+  return field ? `${field} ${why}` : why;
+}
+
+export function outcome(o: Outcome, kind: string): string {
+  switch (o.kind) {
+    case "read":
+      return "read";
+    case "to":
+      return `to ${o.port}`;
+    case "matched":
+      return "matched";
+    case "unmatched":
+      return "no match found";
+    case "groups":
+      return o.total === 1 ? "group" : "groups";
+    case "written":
+      return "would be written";
+    case "left_out":
+      return o.reason === "filter"
+        ? "left out by the filter"
+        : o.reason === "repeat"
+          ? "left out as repeats"
+          : o.reason === "no_match"
+            ? "left out, no match"
+            : o.reason === "unsorted"
+              ? "left out, no value to sort by"
+              : "left out";
+    case "stopped":
+      return `stopped: ${rejection(o.category, o.field, kind === "source")}`;
+  }
+  return kind === "cull" ? "kept" : "passed";
+}
+
+/** Why the counts of a stage are not the whole story, if they are not. */
+export const doubt = (c: Pick<Counted, "seen" | "varies" | "by_time">) =>
+  c.varies === "order"
+    ? "A real run can keep other records here. This goes by the order of the records, and a step before it passes them on in no fixed order."
+    : c.varies
+      ? "These counts can differ in a real run, because a total could not be worked out."
+      : !c.seen
+        ? "Some records could not be counted here."
+        : c.by_time
+          ? "This goes by a value that is new in every run, such as the time, so a later run can give other records here."
+          : undefined;
+
+/** That a grouping hands on its groups and not the records behind them. */
+export const became = ({ received, out }: Counted) =>
+  `${count(received)} ${received === 1 ? "record" : "records"} came in. ${out === 1 ? "1 row goes" : `${count(out)} rows go`} on, one for each group.`;
+
+/** Why another run could end differently, to add after what this one did. */
+export const again = (varies: Varies) =>
+  varies === "order"
+    ? "Another run can end differently, because something here goes by the order of the records, and that order is not fixed."
+    : varies === "time"
+      ? "A later run can end differently, because something here goes by a value that is new in every run, such as the time."
+      : varies
+        ? "Another run can end differently, because a total could not be worked out."
+        : "";
+
+/** That a draft fails, said no more firmly than is known. */
+export const fails = (varies: Varies) => (varies ? "This run failed" : "This run would fail");
+
+/** Outcomes that mean something went wrong, not that a rule was applied. */
+export const isProblem = (o: Outcome) =>
+  o.total > 0 && (o.kind === "stopped" || o.kind === "unmatched");
+
+export const hasProblem = (s?: Counted) => !!s?.outcomes.some(isProblem);
+
+/** Where a record failed. The engine does not say which of several splits it
+ * was, and a check of whole groups is no step of the pipeline. */
+export const place = (stage: string | null) => (stage === null ? "a split" : /^(__)?correlation_commit/.test(stage) ? "the check of whole groups" : stage);
+
+export const unit = (kind: string, n: number) =>
+  kind === "aggregate" ? (n === 1 ? "group" : "groups") : n === 1 ? "record" : "records";
+
+export function share(n: number, of: number) {
+  const p = (n / of) * 100;
+  if (n && p < 0.1) return "less than 0.1%";
+  if (n < of && p > 99.9) return "more than 99.9%";
+  // A part never reads as all of them.
+  const whole = p >= 10 && (n === of || p < 99.5);
+  return whole || Number.isInteger(p) ? `${Math.round(p)}%` : `${p.toFixed(1)}%`;
+}
+
+export function show(cell: Cell): string {
+  if (cell === null) return "empty";
+  if (typeof cell === "string") return cell === "" ? "blank" : cell;
+  if ("n" in cell) return cell.n;
+  if ("b" in cell) return String(cell.b);
+  if ("j" in cell) return cell.j;
+  return "not set";
+}
+
+export const isQuiet = (cell: Cell) =>
+  cell === null || cell === "" || (typeof cell === "object" && "missing" in cell);
+
+export const isDigits = (cell: Cell) => cell !== null && typeof cell === "object" && "n" in cell;
+
+/** Every condition of a split, for its heading. */
+export function sayRoute(stage: Stage, port: string) {
+  const conditions = at(stage.config, "conditions");
+  const source = string(conditions, port);
+  if (!source) return "everything else";
+  const rule = condition(source);
+  return rule ? sayCondition(rule) : source;
+}

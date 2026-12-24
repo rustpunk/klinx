@@ -51,6 +51,25 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
         run: cargo test --workspace
+      # Record inspection is compiled out of the default build above.
+      - name: Record inspection
+        run: |
+          cargo clippy --locked -p klinx-server --features debugger --all-targets -- -D warnings
+          cargo test --locked -p klinx-server --features debugger
+          cargo build --locked -p klinx-server --features debugger
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Browser client
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+          npx playwright install --with-deps --only-shell chromium
+          npm test
 
   # Desktop app coverage on every platform plus the dx bundle, on manual runs
   # only. Building dx from source costs ~18 minutes per platform on a cold

@@ -1,0 +1,327 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Failed, post } from "./api";
+import type { Id } from "./api";
+import { explain, host as connect } from "./host";
+import type { Opened } from "./host";
+import { Git } from "./Git";
+import { Repositories } from "./Repositories";
+import { Workbench } from "./Workbench";
+
+const auth = document.documentElement.dataset.auth ?? "local";
+
+function Shell({ title, children }: { title: string; children?: React.ReactNode }) {
+  return (
+    <main className="alone">
+      <h1>{title}</h1>
+      {children}
+    </main>
+  );
+}
+
+function FilePick({ files, value, dirty, onPick }: { files: string[]; value: string; dirty: boolean; onPick: (path: string) => void }) {
+  if (files.length < 2) return <h1 className="code">{value}</h1>;
+  return (
+    <h1>
+      <select
+        aria-label="Pipeline"
+        className="code"
+        value={value}
+        onChange={(e) => {
+          if (!dirty || confirm("Open another pipeline? Your unsaved draft will be lost.")) onPick(e.target.value);
+        }}
+      >
+        {files.map((f) => (
+          <option key={f}>{f}</option>
+        ))}
+      </select>
+    </h1>
+  );
+}
+
+function download(name: string, text: string) {
+  const url = URL.createObjectURL(new Blob([text], { type: "application/yaml" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function Demo() {
+  const [all, setAll] = useState<Opened[]>();
+  const [path, setPath] = useState("");
+  const [problem, setProblem] = useState("");
+  const [dirty, setDirty] = useState(false);
+  const host = useMemo(() => connect(true), []);
+  useEffect(() => {
+    post<Opened[]>("demo/examples")
+      .then((examples) => {
+        // Shared steps are parts of a pipeline, not pipelines to open.
+        const whole = examples.filter((e) => /^nodes:/m.test(e.document.text) && !e.document.id.path.startsWith("compositions/"));
+        const asked = new URLSearchParams(location.search).get("pipeline");
+        setAll(whole);
+        setPath(whole.find((e) => e.document.id.path === asked)?.document.id.path ?? whole[0].document.id.path);
+      })
+      .catch((e) => setProblem(explain(e)));
+  }, []);
+  if (problem) return <Shell title="Klinx">{problem}</Shell>;
+  const opened = all?.find((e) => e.document.id.path === path);
+  if (!opened) return <Shell title="Opening…" />;
+  return (
+    <Workbench
+      key={path}
+      host={host}
+      opened={opened}
+      onDirty={setDirty}
+      file={<FilePick files={all!.map((e) => e.document.id.path)} value={path} dirty={dirty} onPick={setPath} />}
+      save={{
+        label: "Download the changed file",
+        act: (text) => download(path.split("/").at(-1)!, text),
+        note: <p className="hint">This demo does not keep files. In your own workspace this saves to the pipeline's file.</p>,
+      }}
+    />
+  );
+}
+
+function SignIn({ onDone }: { onDone: () => void }) {
+  const [token, setToken] = useState("");
+  const [problem, setProblem] = useState("");
+  if (auth === "oidc")
+    return (
+      <Shell title="Sign in to Klinx">
+        <button
+          className="primary"
+          onClick={() =>
+            post<{ url: string }>("oidc/start")
+              .then((r) => location.assign(r.url))
+              .catch((e) => setProblem(explain(e)))
+          }
+        >
+          Continue with your account
+        </button>
+        {problem && <p role="alert">{problem}</p>}
+      </Shell>
+    );
+  return (
+    <Shell title="Open your workspace">
+      <form
+        className="stack"
+        onSubmit={(e) => {
+          e.preventDefault();
+          post("session", { token: token.trim() })
+            .then(onDone)
+            .catch((x) => setProblem(x instanceof Failed && x.status === 401 ? "That token was not accepted." : explain(x)));
+        }}
+      >
+        <label htmlFor="token">Token from the file the server named when it started</label>
+        <input id="token" type="password" autoComplete="off" value={token} onChange={(e) => setToken(e.target.value)} />
+        <div className="row">
+          <button className="primary" disabled={!token.trim()}>
+            Open
+          </button>
+        </div>
+        {problem && <p role="alert">{problem}</p>}
+      </form>
+    </Shell>
+  );
+}
+
+const UNKNOWN = new Error("the outcome of a save is not known");
+
+function Workspace() {
+  const [opened, setOpened] = useState<Opened>();
+  const [files, setFiles] = useState<string[]>([]);
+  const [signIn, setSignIn] = useState(false);
+  const [problem, setProblem] = useState("");
+  const [saving, setSaving] = useState<React.ReactNode>();
+  // Counts openings, so that saving keeps the screen and reopening resets it.
+  const [visit, setVisit] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [dirty, setDirty] = useState(false);
+  const [linking, setLinking] = useState(false);
+  const host = useMemo(() => connect(false), []);
+  const open = useCallback(async () => {
+    setProblem("");
+    try {
+      const next = await post<Opened>("open");
+      setSignIn(false);
+      setOpened(next);
+      setVisit((n) => n + 1);
+      setSaving(undefined);
+      if (next.browse)
+        // The opened pipeline is usable without this list. Never close it.
+        post<{ paths: string[] }>("pipelines", { workspace: next.document.id.workspace, git_ref: next.git_ref ?? undefined })
+          .then(({ paths }) => setFiles(paths))
+          .catch((e) => setProblem(`The other pipelines could not be listed. ${explain(e)}`));
+    } catch (e) {
+      if (e instanceof Failed && e.status === 401) setSignIn(true);
+      else setProblem(explain(e));
+    }
+  }, []);
+  useEffect(() => void open(), [open]);
+  if (signIn) return <SignIn onDone={() => void open()} />;
+  if (problem && !opened)
+    return (
+      <Shell title="Klinx">
+        <p>{problem}</p>
+        <button onClick={() => void open()}>Try again</button>
+      </Shell>
+    );
+  if (!opened) return <Shell title="Opening…" />;
+  const id: Id = opened.document.id;
+  const ref = opened.git_ref;
+  const providers = [...(opened.github && opened.clone ? (["github"] as const) : []), ...(opened.tangled_clone ? (["tangled"] as const) : [])];
+  return (
+    <Workbench
+      key={visit}
+      host={host}
+      opened={opened}
+      onDirty={setDirty}
+      file={
+        <FilePick
+          files={files}
+          value={id.path}
+          dirty={dirty}
+          onPick={(path) =>
+            void post("select", { document: id, git_ref: opened.git_ref ?? undefined, path })
+              .then(open)
+              .catch((e) => setProblem(explain(e)))
+          }
+        />
+      }
+      notice={
+        problem && (
+          <>
+            <span className="grow">{problem}</span>
+            <button onClick={() => setProblem("")}>Dismiss</button>
+          </>
+        )
+      }
+      git={
+        ref && opened.role === "editor"
+          ? (unsaved) => (
+              <Git
+                document={id}
+                hash={opened.document.hash}
+                gitRef={ref}
+                dirty={unsaved}
+                onRef={(git_ref) => setOpened({ ...opened, git_ref })}
+                onReload={() => void open()}
+              />
+            )
+          : undefined
+      }
+      account={
+        <>
+        {opened.repository ? (
+          <button
+            onClick={() => {
+              if (!dirty || confirm(`Leave ${opened.repository}? Your unsaved draft will be lost.`))
+                void post(`${opened.provider === "tangled" ? "tangled" : "github"}/home`, { document: id })
+                  .then(open)
+                  .catch((e) => setProblem(explain(e)));
+            }}
+          >
+            Leave {opened.repository}
+          </button>
+        ) : (
+          providers.length > 0 && <button onClick={() => setLinking(true)}>Open from a repository</button>
+        )}
+        {linking && (
+          <Repositories
+            document={id}
+            providers={providers}
+            dirty={dirty}
+            onClose={() => setLinking(false)}
+            onOpened={() => {
+              setLinking(false);
+              void open();
+            }}
+          />
+        )}
+        <button
+          onClick={() => {
+            if (!dirty || confirm("Sign out? Your unsaved draft will be lost.")) void post("logout").then(() => setSignIn(true));
+          }}
+        >
+          Sign out
+        </button>
+        </>
+      }
+      save={{
+        label: busy ? "Saving…" : "Save to the file",
+        busy,
+        act: (text) => {
+          setBusy(true);
+          setSaving(undefined);
+          post<{ hash: string }>("save", {
+            document: id,
+            expected: { match: opened.document.hash },
+            text,
+            git_ref: opened.git_ref ?? undefined,
+          })
+            .then((reply) => {
+              // A reply that was cut short says nothing about the file.
+              if (!reply?.hash) throw new Error("unreadable reply");
+              return reply;
+            })
+            // A reply can be lost, or report a problem, after the file was
+            // written. The file itself says whether that happened.
+            .catch(async (e) => {
+              if (e instanceof Failed && e.status !== 409 && e.status < 500) throw e;
+              const now = await post<Opened>("open").catch(() => undefined);
+              if (now?.document.hash && now.document.id.path === id.path) {
+                if (now.document.text === text) return { hash: now.document.hash };
+                if (now.document.hash !== opened.document.hash) throw new Failed(409, undefined);
+                throw e;
+              }
+              if (e instanceof Failed && e.status === 409) throw e;
+              throw UNKNOWN;
+            })
+            .then(({ hash }) =>
+              // Another pipeline may have been opened while this was saving.
+              setOpened((now) => (now?.document.id.path === id.path ? { ...now, document: { id, text, hash } } : now)),
+            )
+            .catch((e) =>
+              setSaving(
+                e === UNKNOWN
+                  ? "The server did not answer, so the file may or may not have been saved. Your draft is still here. Save again when the connection is back."
+                  : e instanceof Failed && e.status === 409
+                  ? (
+                    <>
+                      Someone else changed this file after you opened it. Nothing was saved.{" "}
+                      <button className="link" onClick={() => download(id.path.split("/").at(-1)!, text)}>
+                        Download your version
+                      </button>{" "}
+                      <button className="link" onClick={() => confirm("Open the newer version? Your draft on this screen will be replaced.") && void open()}>
+                        Open the newer version
+                      </button>
+                    </>
+                  )
+                  : e instanceof Failed && e.status === 401 ? (
+                    <>
+                      Your session has ended. Nothing was saved, and your draft is still here.{" "}
+                      <a href="/" target="_blank" rel="noopener">
+                        Sign in on a new tab
+                      </a>
+                      , then save again.
+                    </>
+                  )
+                  : `${explain(e)} Nothing was saved.`,
+              ),
+            )
+            .finally(() => setBusy(false));
+        },
+        note: saving && (
+          <div role="alert" className="notice">
+            <span>{saving}</span>
+          </div>
+        ),
+      }}
+    />
+  );
+}
+
+export function App() {
+  return auth === "demo" ? <Demo /> : <Workspace />;
+}

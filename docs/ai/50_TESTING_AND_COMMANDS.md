@@ -81,7 +81,8 @@ The close gate is owned by the Definition Of Done in root `AGENTS.md`. While ite
 
 - Documentation-only changes: `git diff --check`, `git diff --stat`, and markdown/path sanity searches.
 - Rust source changes: focused module tests (`cargo test -p klinx <filter>`) and `cargo fmt --all --check`; the full gate runs before the change is claimed done.
-- UI/layout changes: render with `scripts/shot.sh` and inspect the screenshot as you go.
+- Browser client changes: `npm run build` and `npm test` in `web`, and a look at the changed screens.
+- Desktop UI/layout changes: render with `scripts/shot.sh` and inspect the screenshot as you go.
 - Dependency changes: ask first.
 
 ## Expensive, Flaky, Or Environment-Dependent Commands
@@ -96,7 +97,8 @@ The close gate is owned by the Definition Of Done in root `AGENTS.md`. While ite
 
 - `cargo check --locked -p klinx-core -p klinx-api --target wasm32-unknown-unknown`: the shared crates must stay portable. CI runs this.
 - `cargo test --locked -p klinx-server`: Linux only.
-- `cargo test --locked -p klinx-server --features debugger`: includes the optional record preview.
+- `cargo test --locked -p klinx-server --features debugger`: includes record inspection and test runs. CI runs this.
+- In `web`: `npm ci`, `npm run build`, then `npm test`. The tests start `target/debug/klinx-server`, so build it first with `--features debugger`. `KLINX_SERVER` names another binary and `KLINX_CHROMIUM` an installed Chromium.
 - `cargo test -p klinx browser_fixture_matches_native`: compares the compile response with the saved JSON. After reviewing an intended model change, regenerate it with `KLINX_UPDATE_BROWSER_FIXTURE=1`.
 
 ## Troubleshooting Notes

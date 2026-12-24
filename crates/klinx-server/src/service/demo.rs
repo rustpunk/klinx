@@ -19,6 +19,9 @@ const EXAMPLES: &[(&str, &str)] = examples![
     "customer_etl.yaml",
     "invoice_daily_rollup.yaml",
     "audit_join.yaml",
+    "long_field_support.yaml",
+    "multi_source_session.yaml",
+    "tumbling_clicks.yaml",
     "layout_benchmark_order_lifecycle.yaml",
     "customer_clean.yaml",
     "compositions/clean_names.comp.yaml",
@@ -28,11 +31,45 @@ const EXAMPLES: &[(&str, &str)] = examples![
     "compositions/fiscal_date.comp.yaml",
 ];
 
+/// Default test data for the bundled examples, by pipeline and source stage.
+#[cfg(feature = "debugger")]
+pub(super) fn data(path: &str, stage: &str) -> Option<(&'static str, &'static str)> {
+    macro_rules! file {
+        ($name:literal) => {
+            (
+                $name,
+                include_str!(concat!("../../../../examples/pipelines/data/", $name)),
+            )
+        };
+    }
+    Some(match (path, stage) {
+        ("order_fulfillment.yaml" | "layout_benchmark_order_lifecycle.yaml", "orders") => {
+            file!("orders.csv")
+        }
+        ("order_fulfillment.yaml" | "layout_benchmark_order_lifecycle.yaml", "products") => {
+            file!("products.csv")
+        }
+        ("layout_benchmark_order_lifecycle.yaml", "audit_events")
+        | ("audit_join.yaml", "events") => {
+            file!("audit_events.csv")
+        }
+        ("audit_join.yaml", "orders") => file!("audit_orders.csv"),
+        ("customer_etl.yaml", "customers") => file!("customers.csv"),
+        ("invoice_daily_rollup.yaml", "invoices") => file!("invoices.csv"),
+        ("long_field_support.yaml", "tickets") => file!("support_tickets.csv"),
+        ("long_field_support.yaml", "agents") => file!("support_agents.csv"),
+        ("multi_source_session.yaml", "src_web") => file!("session_logins.csv"),
+        ("multi_source_session.yaml", "src_mobile") => file!("session_mobile.csv"),
+        ("tumbling_clicks.yaml", "clicks") => file!("tumbling_clicks.csv"),
+        _ => return None,
+    })
+}
+
 pub(crate) fn router(origin: String) -> Router {
     let host = Arc::new(Host::new(origin));
     let routes = Router::new();
     #[cfg(feature = "debugger")]
-    let routes = routes.route("/demo/preview", post(preview));
+    let routes = trial::demo_routes(routes.route("/demo/preview", post(preview)));
     let routes = routes
         .route("/demo/examples", post(examples))
         .route("/demo/compile", post(project))
@@ -67,6 +104,7 @@ async fn examples() -> Result<impl IntoResponse> {
                     "inputs_revision": compile::INPUTS,
                     "engine_revision": engine,
                     "role": "editor",
+                    "tests": cfg!(feature = "debugger"),
                 })
             })
             .collect::<Vec<_>>(),

@@ -196,6 +196,34 @@ pub(super) async fn compare(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+pub(super) struct Version {
+    document: DocumentId,
+    revision: String,
+}
+
+/// The text of one listed version, for comparing with or returning to it.
+pub(super) async fn version(
+    State(host): State<App>,
+    headers: HeaderMap,
+    Json(request): Json<Version>,
+) -> Result<impl IntoResponse> {
+    reviewed(host, headers, &request.document, move |_, _, checkout| {
+        if !revisions(checkout)?.contains(&request.revision) {
+            return Err(Error::StaleInputs);
+        }
+        let git = checkout.git.as_ref().ok_or(Error::Forbidden)?;
+        let path = Path::new(checkout.document.path.as_str());
+        let text = git
+            .yaml_at_commit(&request.revision, path, 1024 * 1024)
+            .map_err(|_| Error::InvalidRequest)?;
+        Ok(json!({"revision": request.revision, "text": text}))
+    })
+    .await
+    .map(Json)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct CompositionHistory {
     document: DocumentId,
     git_ref: Option<klinx_api::v1::Reference>,

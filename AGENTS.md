@@ -2,7 +2,7 @@
 
 ## Project Summary
 
-Klinx is a Rust 2024 workspace for a Dioxus 0.7 desktop IDE that authors Clinker YAML pipeline configurations. It contains the `klinx` desktop app, the `klinx-server` workspace host and the libraries both share: `klinx-core`, `klinx-api` and `klinx-git`.
+Klinx shows what Clinker YAML pipelines do to their records and edits them, in a browser or in an older Dioxus 0.7 desktop IDE. It is a Rust 2024 workspace with a React client. It contains the `klinx` desktop app, the `klinx-server` workspace host, the browser client in `web` and the libraries they share: `klinx-core`, `klinx-api` and `klinx-git`.
 
 Detailed architecture, commands, rules, and open questions live under [docs/ai/](docs/ai/). Treat `Cargo.toml`, source, and tests as authoritative when prose disagrees.
 
@@ -29,6 +29,7 @@ Read what the task needs, when it needs it:
 - `crates/klinx-core`: portable pipeline views, diagnostics, lineage and YAML editing. Must compile for `wasm32-unknown-unknown`.
 - `crates/klinx-api`: compile messages and workspace contracts shared by clients.
 - `crates/klinx-server`: Linux workspace host. See [docs/server.md](docs/server.md).
+- `web`: React browser client for the server. See [web/README.md](web/README.md) for its checks and rules.
 - `examples/pipelines`: sample Clinker workspace and fixtures.
 - `docs/perf.md`: performance measurement guide.
 - `.github/workflows/ci.yml`: CI command source of truth.
@@ -48,13 +49,14 @@ Read what the task needs, when it needs it:
 - Lint all targets: `cargo clippy --workspace --all-targets -- -D warnings`
 - Test: `cargo test --workspace`
 - Dependency policy: `cargo deny check`
+- Browser client: `npm run build` and `npm test` in `web`, which need a server built with `cargo build --locked -p klinx-server --features debugger`
 - Run desktop app: `dx serve --package klinx --platform desktop`
 - Desktop bundle: `dx build --package klinx --platform desktop`
-- Headless UI screenshot (no physical display needed): `cargo build --package klinx` then
+- Headless desktop app screenshot (no physical display needed): `cargo build --package klinx` then
   `scripts/shot.sh <out.png> <workspace-dir>` (e.g. `scripts/shot.sh /tmp/shot.png ./examples/pipelines`).
   Renders the real wry/WebKitGTK app under Xvfb with software GL and grabs the root window via
   ImageMagick `import`; drive interaction (hover/click/pan) with `xdotool` against the Xvfb display,
-  then re-shot/crop. There is no Playwright/web target — this is the visual-verification path.
+  then re-shot/crop. Playwright cannot drive this app, so this is its visual-verification path. The browser client has Playwright tests.
   Requires `xvfb-run`, ImageMagick, and mesa software GL. See `scripts/shot.sh`.
 
 ## Safety Rules For AI Agents
@@ -90,7 +92,8 @@ This section is the single owner of the close gate; other docs point here.
 
 - While iterating, run the smallest meaningful check for the touched area (a focused `cargo test -p <crate> <filter>`).
 - Before claiming a Rust change is done, the closing commit passes locally: `cargo fmt --all --check`, both clippy passes, `cargo test --workspace`, and `cargo deny check`. Add `dx build --package klinx --platform desktop` when bundle, asset, or Dioxus config changes.
-- UI-affecting changes render through `scripts/shot.sh` and the screenshot is inspected before the change counts as verified.
+- Changes to the browser client pass `npm run build` and `npm test` in `web`, and the changed screens are looked at in light and dark.
+- Desktop UI changes render through `scripts/shot.sh` and the screenshot is inspected before the change counts as verified.
 - The closing state carries none of the signatures in [35_SHORTCUT_SIGNATURES](docs/ai/35_SHORTCUT_SIGNATURES.md).
 - Documentation-only changes: `git diff --check` and path sanity.
 - Document commands that were not run, keep docs and local agent guidance consistent, and leave no unsupported confident claims.

@@ -1,0 +1,328 @@
+// Every record a run would not carry through: the ones that failed, as the
+// engine lists them, and the ones held back by the pipeline's own rules.
+import { useState } from "react";
+import type { Counted, Errors, Outcome, Totals } from "./api";
+import type { Filter } from "./Details";
+import type { Edit } from "./edits";
+import { onError } from "./edits";
+import type { Host, Opened } from "./host";
+import { Entry, Line, Pager, Pick } from "./parts";
+import type { Pipeline, Stage } from "./pipeline";
+import { useAnswer } from "./useRuns";
+import { again, count, does, doubt, fails, isDigits, isQuiet, list, namesFile, place, rejection, sayRoute, show } from "./words";
+import { at, stated, string } from "./yaml";
+
+type Props = {
+  host: Host;
+  opened: Opened;
+  pipeline: Pipeline;
+  text: string;
+  /** The run whose errors are listed. It can be one that has no totals. */
+  trial?: string;
+  totals?: Totals;
+  editable: boolean;
+  stale: boolean;
+  following: boolean;
+  wide: boolean;
+  gone: () => void;
+  onFilter: (filter: Filter) => void;
+  onStage: (stage: string) => void;
+  onEdit: (next: Edit) => void;
+};
+
+const file = (path: string) => path.split("/").filter(Boolean).at(-1) ?? path;
+const records = (n: number) => `${count(n)} ${n === 1 ? "record" : "records"}`;
+
+export function Rejected(props: Props) {
+  const { pipeline, trial, totals, following, stale } = props;
+  const unapplied = pipeline.stages.flatMap((s) => {
+    const checks = at(s.config, "validations");
+    return checks?.kind === "seq" && checks.items.length ? [{ stage: s.name, checks: checks.items.length }] : [];
+  });
+  return (
+    <>
+      {following && <p className="hint">This covers every record in the test, not only the ones you are following.</p>}
+      <ErrorList {...props} key={trial} />
+      <Handling {...props} />
+      {totals && <Rules {...props} totals={totals} dim={stale} />}
+      {unapplied.map(({ stage, checks }) => (
+        <div className="notice" key={stage}>
+          <span>
+            <strong>{checks === 1 ? "The check" : `The ${count(checks)} checks`} under validations in {stage} {checks === 1 ? "does" : "do"} not run yet.</strong> Clinker accepts {checks === 1 ? "it" : "them"} but does not apply {checks === 1 ? "it" : "them"}, so records that break {checks === 1 ? "it" : "them"} are neither rejected nor listed. A filter or a split does the same job today.
+          </span>
+        </div>
+      ))}
+    </>
+  );
+}
+
+function ErrorList({ host, opened, pipeline, trial, gone, onFilter, wide, stale }: Props) {
+  const [kind, setKind] = useState<number | null>(null);
+  // The first record shown, which stays in view when the size changes.
+  const [from, setFrom] = useState(0);
+  const [read, setRead] = useState<number>();
+  const size = wide ? 50 : 10;
+  const page = Math.floor(from / size);
+  const answer = useAnswer<Errors>(host, opened, trial, { errors: { kind, offset: page * size, limit: size } }, [], gone);
+  const data = answer.value;
+  const stops = strategy(pipeline) === "fail_fast";
+  if (!trial) return <Heading title="Errors">Errors appear here after a test run.</Heading>;
+  if (!data) return <Heading title="Errors">{answer.current ? "The errors could not be loaded." : "Loading…"}</Heading>;
+  const choose = (id: number) => {
+    setKind(kind === id ? null : id);
+    setFrom(0);
+  };
+  const along = data.all - data.own;
+  const named = data.files.filter((f) => f.path && f.rows);
+  const unlisted = data.files.filter((f) => !f.path).reduce((n, f) => n + f.rows, 0);
+  const sources = new Set(data.rows.map((r) => r.origin)).size > 1 || pipeline.stages.filter((s) => s.kind === "source").length > 1;
+  const mixed = kind === null && data.kinds.length > 1;
+  const values = data.rows.some((r) => r.value);
+  const reads = (name: string | null) => pipeline.stages.some((s) => s.name === name && s.kind === "source");
+  if (!data.all)
+    return (
+      <Heading title={data.failure ? "No errors listed" : "No errors"}>
+        {data.failure
+          ? `${stops ? "This pipeline stops at the first record that fails, so it lists no errors." : `${fails(data.varies)} before it lists any record.`} ${data.failure.split("\n")[0]}`
+          : "No record failed with this test data."}{" "}
+        {again(data.varies)}
+      </Heading>
+    );
+  return (
+    <>
+      <Heading title={`${count(data.all)} ${data.all === 1 ? "error" : "errors"}`}>
+        {data.failure && `${fails(data.varies)}, so it would finish no output and no errors file. ${data.failure.split("\n")[0]} `}
+        {!data.failure && named.length > 0 && `${data.varies ? "This test listed" : "A real run would list"} ${list(named.map((f) => `${count(f.rows)} in ${file(f.path!)}`))}. `}
+        {!data.failure && unlisted > 0 && `${named.length ? count(unlisted) : unlisted === 1 ? "It" : "They"} would be left out without being listed, because no file is named for ${unlisted === 1 ? "it" : "them"}. `}
+        {along > 0 && `${count(along)} did not fail but ${along === 1 ? "is" : "are"} rejected along with a record that did. `}
+        {again(data.varies)}
+      </Heading>
+      <div className="breakdown kinds">
+        {data.kinds.map((k) => (
+          <button key={k.id} aria-pressed={kind === k.id} onClick={() => choose(k.id)}>
+            <span className="grow">
+              <strong className="code">{place(k.stage)}</strong> <span>{sayKind(k, reads(k.stage))}</span>
+            </span>
+            <span className="code number">{count(k.count)}</span>
+          </button>
+        ))}
+      </div>
+      {data.rows.some((r) => r.reason === "aggregate_finalize") && (
+        <p className="hint">When a total cannot be worked out, Clinker does not say for which group. The record listed for it can belong to another group, and other groups can be missing as well.</p>
+      )}
+      <div className={`table ${stale || !answer.current ? "stale" : ""}`} tabIndex={0} role="region" aria-label="Records with errors">
+        <table>
+          <thead>
+            <tr>
+              {sources && <th scope="col">read from</th>}
+              <th scope="col" className="digits">
+                row
+              </th>
+              {mixed && <th scope="col">what went wrong</th>}
+              {values && <th scope="col">bad value</th>}
+              {data.fields.map((f) => (
+                <th key={f} scope="col">
+                  {f}
+                </th>
+              ))}
+              <th scope="col">message from Clinker</th>
+            </tr>
+          </thead>
+          <tbody>
+            {data.rows.map((r) => (
+              <tr key={r.id} className={r.own ? "bad" : "ended"}>
+                {sources && <td>{r.origin}</td>}
+                <td className="digits">
+                  {r.at ? (
+                    <button
+                      className="link"
+                      aria-label={`Follow row ${r.row} of ${r.origin}`}
+                      onClick={() =>
+                        onFilter({
+                          id: `${r.at!.stage} #${r.at!.record}`,
+                          label: `${r.origin}: row ${count(r.row)}`,
+                          clause: { stage: r.at!.stage, record: r.at!.record },
+                        })
+                      }
+                    >
+                      {r.row}
+                    </button>
+                  ) : (
+                    r.row
+                  )}
+                </td>
+                {mixed && (
+                  <td className="why">
+                    {place(r.stage)}: {sayKind(r, !!r.value)}
+                  </td>
+                )}
+                {values && <td className={r.value ? "" : "quiet"}>{r.value || "–"}</td>}
+                {r.cells.map((c, i) => (
+                  <td key={i} className={`${isDigits(c) ? "digits" : ""} ${isQuiet(c) ? "quiet" : ""}`}>
+                    {typeof c === "object" && c && "missing" in c ? "–" : show(c)}
+                  </td>
+                ))}
+                <td className="message">
+                  {r.detail && (
+                    <button className="link" aria-expanded={read === r.id} onClick={() => setRead(read === r.id ? undefined : r.id)}>
+                      {r.detail}
+                    </button>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <Pager at={page} size={size} total={data.total} onPage={(p) => setFrom(p * size)} />
+    </>
+  );
+}
+
+function Heading({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <div className="stack tight">
+      <h2>{title}</h2>
+      <p className="hint">{children}</p>
+    </div>
+  );
+}
+
+const sayKind = (k: { reason: string; field: string; own: boolean }, converted: boolean) =>
+  k.own || k.reason === "correlated" || k.reason === "document_rejected" ? rejection(k.reason, k.field, converted) : "was used by a record that failed";
+
+const strategy = (pipeline: Pipeline) => stated(pipeline.root, "fail_fast", "error_handling", "strategy");
+
+/** What the pipeline does with a record that fails. */
+function Handling({ pipeline, text, editable, onEdit }: Props) {
+  const now = strategy(pipeline);
+  const path = stated(pipeline.root, "", "error_handling", "dlq", "path");
+  if (!editable) return null;
+  return (
+    <div className="handling">
+      <Line label="When a record fails">
+        <Pick
+          label="When a record fails"
+          value={now}
+          options={[
+            ["continue", "Leave it out and carry on"],
+            ["fail_fast", "Stop the run"],
+          ]}
+          onChange={(v) => onEdit(onError(text, pipeline.root, "strategy", v))}
+        />
+      </Line>
+      {now === "continue" && (
+        <Line label="List it in">
+          {path === undefined ? (
+            <span className="hint">Set in the YAML</span>
+          ) : (
+            <Entry
+              label="File that lists errors"
+              code
+              value={path}
+              placeholder="./output/errors.csv"
+              check={(v) => (namesFile(v) ? undefined : "Name a file, not only a folder.")}
+              onApply={(v) => onEdit(onError(text, pipeline.root, "path", v.trim()))}
+            />
+          )}
+        </Line>
+      )}
+    </div>
+  );
+}
+
+function Rules({ pipeline, totals, onFilter, onStage, dim }: Props & { totals: Totals; dim: boolean }) {
+  const counted = new Map(totals.stages.map((s) => [s.name, s]));
+  const held: { stage: Stage; outcome: Outcome }[] = [];
+  const splits: { stage: Stage; counted: Counted }[] = [];
+  const unknown: string[] = [];
+  for (const stage of pipeline.stages) {
+    const c = counted.get(stage.name);
+    if (!c) continue;
+    if (stage.kind === "route") splits.push({ stage, counted: c });
+    for (const outcome of c.outcomes)
+      if (outcome.total && (outcome.kind === "left_out" || (stage.kind === "cull" && outcome.kind === "to"))) held.push({ stage, outcome });
+    const rule = c.selects || (stage.kind === "combine" && ["skip", undefined].includes(stated(stage.node, "null_fields", "config", "on_miss")));
+    // The engine groups what a filter keeps, without saying what it left out.
+    const inside = stage.kind === "aggregate" && rule;
+    if (inside || (rule && (!c.traced || !c.seen || totals.failure))) unknown.push(stage.name);
+  }
+  const unsure = [...held, ...splits].map((h) => counted.get(h.stage.name)!).find((c) => c.varies || c.by_time || !c.seen);
+  const total = held.reduce((n, h) => n + h.outcome.total, 0);
+  if (!held.length && !splits.length && !unknown.length) return null;
+  const follow = (stage: Stage, o: Outcome, label: string) => onFilter({ id: `${stage.name} ${o.key}`, label, clause: { stage: stage.name, outcome: o.key } });
+  const goes = (stage: Stage, port?: string) => {
+    const readers = pipeline.stages.filter((s) => s.inputs.some((i) => i.stage === stage.name && i.port === port));
+    if (!port || !readers.length) return "Not passed on.";
+    const names = readers.map((s) => (s.kind === "sink" ? file(string(s.config, "path") ?? s.name) : s.name));
+    return readers.every((s) => s.kind === "sink") ? `Written to ${list(names)}.` : `Passed to ${list(names)}.`;
+  };
+  return (
+    <div className={`stack rules ${dim ? "stale" : ""}`}>
+      <Heading title={total ? `${records(total)} held back by rules` : unknown.length || totals.failure ? "Held back by rules" : "No records held back by rules"}>
+        These did not fail. The pipeline's own rules left them out, so they are not in the errors file.
+      </Heading>
+      {unsure && <p className="hint">{doubt(unsure)}</p>}
+      {held.length > 0 && (
+        <ul className="ruled">
+          {held.map(({ stage, outcome }) => (
+            <li key={`${stage.name} ${outcome.key}`}>
+              <span className="grow">
+                <strong className="code">{stage.name}</strong> {why(stage, outcome, pipeline)} <span className="hint">{goes(stage, outcome.port)}</span>
+              </span>
+              <span className="row">
+                <button className="link" onClick={() => follow(stage, outcome, `held back by ${stage.name}`)}>
+                  Show {records(outcome.total)}
+                </button>
+                <button className="link" onClick={() => onStage(stage.name)}>
+                  Change the rule
+                </button>
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {unknown.length > 0 && (
+        <p>
+          What {list(unknown)} left out could not be counted{totals.failure ? ", because this run fails" : ""}.
+        </p>
+      )}
+      {splits.map(({ stage, counted: c }) => (
+        <div className="stack tight" key={stage.name}>
+          <h3>
+            Where <span className="code">{stage.name}</span> sent records
+          </h3>
+          <ul className="ruled">
+            {c.outcomes
+              .filter((o) => o.kind === "to")
+              .map((o) => (
+                <li key={o.key}>
+                  <span className="grow">
+                    <strong className="code">{o.port}</strong>: {sayRoute(stage, o.port!)}. <span className="hint">{goes(stage, o.port)}</span>
+                  </span>
+                  {o.total ? (
+                    <button className="link" onClick={() => follow(stage, o, `${stage.name}: to ${o.port}`)}>
+                      Show {records(o.total)}
+                    </button>
+                  ) : (
+                    <span className="hint">{totals.failure ? "Not known, because this run fails" : "No records"}</span>
+                  )}
+                </li>
+              ))}
+          </ul>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function why(stage: Stage, o: Outcome, pipeline: Pipeline) {
+  if (o.reason === "repeat") return "leaves out repeats.";
+  if (o.reason === "no_match") return "leaves out records without a match.";
+  if (o.reason === "unsorted") return "leaves out records without a value to sort by.";
+  if (stage.kind === "combine") return o.reason === "filter" ? "leaves out records that do not fit its filter." : "leaves out records without a match, or that do not fit its own rules.";
+  if (o.reason === "unstated") return "leaves out records by its own rules.";
+  const says = does(stage, pipeline);
+  if (o.reason === "filter" && !says.startsWith("Keeps")) return "leaves out records that do not fit its filter.";
+  return `${says[0].toLowerCase()}${says.slice(1)}.`;
+}

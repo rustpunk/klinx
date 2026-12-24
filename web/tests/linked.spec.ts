@@ -1,0 +1,254 @@
+// One whole visit to a repository on a hosting service: sign in, link the
+// account, open a file, test it, commit and push. The provider is a stand-in
+// on this machine. The server, Git and the browser are the real ones.
+import { execFileSync, spawn } from "node:child_process";
+import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
+import { once } from "node:events";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, serve, test } from "./server";
+
+const repository = "team/pipelines";
+const environment = { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
+const pipeline = `pipeline:
+  name: readings
+nodes:
+  - type: source
+    name: readings
+    config:
+      name: readings
+      type: csv
+      path: ./readings.csv
+      schema:
+        - { name: sensor, type: string }
+        - { name: level, type: int }
+  - type: transform
+    name: high
+    input: readings
+    config:
+      cxl: |
+        filter level > 10
+  - type: sink
+    name: kept
+    input: high
+    config:
+      name: kept
+      type: csv
+      path: ./kept.csv
+`;
+
+async function body(request: IncomingMessage) {
+  const parts: Buffer[] = [];
+  for await (const part of request) parts.push(part);
+  return Buffer.concat(parts);
+}
+
+/** Answers for the sign-in service, the hosting service and its Git server. */
+async function provider(root: string) {
+  const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString("base64url");
+  const asked = new Map<string, URLSearchParams>();
+  const token = `gho_${randomUUID().replaceAll("-", "")}`;
+  let origin = "";
+
+  const approve = (query: URLSearchParams, response: ServerResponse) => {
+    const code = randomUUID();
+    asked.set(code, query);
+    const to = new URL(query.get("redirect_uri")!);
+    to.searchParams.set("code", code);
+    to.searchParams.set("state", query.get("state")!);
+    response.writeHead(302, { location: to.href }).end();
+  };
+  const redeem = async (request: IncomingMessage) => {
+    const form = new URLSearchParams((await body(request)).toString());
+    const query = asked.get(form.get("code")!)!;
+    asked.delete(form.get("code")!);
+    expect(createHash("sha256").update(form.get("code_verifier")!).digest("base64url")).toBe(query.get("code_challenge"));
+    return query;
+  };
+
+  const git = async (url: URL, request: IncomingMessage, response: ServerResponse) => {
+    expect(request.headers.authorization).toBe(`Basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`);
+    const input = await body(request);
+    const child = spawn("git", ["http-backend"], {
+      env: {
+        ...environment,
+        GIT_PROJECT_ROOT: root,
+        GIT_HTTP_EXPORT_ALL: "1",
+        REQUEST_METHOD: request.method,
+        PATH_INFO: url.pathname,
+        QUERY_STRING: url.search.slice(1),
+        CONTENT_TYPE: request.headers["content-type"] ?? "",
+        CONTENT_LENGTH: String(input.length),
+        HTTP_CONTENT_ENCODING: String(request.headers["content-encoding"] ?? ""),
+        HTTP_GIT_PROTOCOL: String(request.headers["git-protocol"] ?? ""),
+        REMOTE_USER: "someone",
+        REMOTE_ADDR: "127.0.0.1",
+      },
+      stdio: ["pipe", "pipe", "ignore"],
+    });
+    child.stdin.end(input);
+    const out: Buffer[] = [];
+    for await (const part of child.stdout) out.push(part);
+    const reply = Buffer.concat(out);
+    const end = reply.indexOf("\r\n\r\n");
+    const head = reply.subarray(0, end).toString();
+    response.writeHead(Number(/^Status: (\d+)/m.exec(head)?.[1] ?? 200), { "content-type": /^Content-Type: (.+)$/im.exec(head)![1].trim() });
+    response.end(reply.subarray(end + 4));
+  };
+
+  const respond = async (request: IncomingMessage, response: ServerResponse) => {
+    const url = new URL(request.url!, origin);
+    const json = (value: object) => response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(value));
+    const known = { id: 7, full_name: repository, default_branch: "main", private: true, permissions: { pull: true, push: true } };
+    if (url.pathname.startsWith(`/${repository}.git/`)) return git(url, request, response);
+    switch (url.pathname) {
+      case "/.well-known/openid-configuration":
+        return json({
+          issuer: origin,
+          authorization_endpoint: `${origin}/authorize`,
+          token_endpoint: `${origin}/token`,
+          jwks_uri: `${origin}/keys`,
+          scopes_supported: ["openid"],
+          response_types_supported: ["code"],
+          subject_types_supported: ["public"],
+          id_token_signing_alg_values_supported: ["RS256"],
+          token_endpoint_auth_methods_supported: ["none"],
+          code_challenge_methods_supported: ["S256"],
+        });
+      case "/keys":
+        return json({ keys: [{ ...publicKey.export({ format: "jwk" }), alg: "RS256", kid: "one", use: "sig" }] });
+      case "/authorize":
+      case "/login/oauth/authorize":
+        return approve(url.searchParams, response);
+      case "/token": {
+        const nonce = (await redeem(request)).get("nonce");
+        const now = Math.floor(Date.now() / 1000);
+        const claims = `${encode({ alg: "RS256", kid: "one", typ: "JWT" })}.${encode({ iss: origin, sub: "someone", aud: "klinx", iat: now, exp: now + 300, nonce })}`;
+        const id_token = `${claims}.${sign("RSA-SHA256", Buffer.from(claims), privateKey).toString("base64url")}`;
+        return json({ token_type: "Bearer", access_token: randomUUID(), expires_in: 300, id_token });
+      }
+      case "/login/oauth/access_token":
+        await redeem(request);
+        return json({ access_token: token, token_type: "bearer", scope: "repo", expires_in: 3600 });
+      case "/user":
+        return json({ id: 5, login: "someone" });
+      case "/user/repos":
+        return json([known]);
+      case `/repos/${repository}`:
+        return json(known);
+      default:
+        response.writeHead(404).end();
+    }
+  };
+  const failures: unknown[] = [];
+  const server = createServer((request, response) => {
+    respond(request, response).catch((error) => {
+      failures.push(error);
+      response.writeHead(500).end();
+    });
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  return { origin, failures, stop: () => server.close() };
+}
+
+test("a pipeline in a linked repository is tested, committed and pushed", async ({ page }) => {
+  test.setTimeout(30_000);
+  page.setDefaultTimeout(5_000);
+  const root = mkdtempSync(join(tmpdir(), "klinx-linked-"));
+  const remote = join(root, "remote", `${repository}.git`);
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: remote, env: environment, encoding: "utf8" }).trim();
+  for (const at of [remote, join(root, "local"), join(root, "data")]) mkdirSync(at, { recursive: true });
+  mkdirSync(join(root, "checkouts"), { mode: 0o700 });
+  git("init", "-q", "-b", "main");
+  git("config", "http.receivepack", "true");
+  writeFileSync(join(remote, "daily.yaml"), pipeline);
+  git("add", "daily.yaml");
+  git("-c", "user.name=Someone", "-c", "user.email=someone@example.invalid", "commit", "-qm", "Add readings");
+  writeFileSync(join(root, "local", "daily.yaml"), pipeline);
+  // The operator assigned this file to the local pipeline.
+  writeFileSync(join(root, "data", "private.csv"), "sensor,level\nsecret,99\n");
+  const host = await provider(join(root, "remote"));
+  writeFileSync(
+    join(root, "config.json"),
+    JSON.stringify({
+      issuer: host.origin,
+      client_id: "klinx",
+      port: 0,
+      path: "daily.yaml",
+      accounts: [
+        {
+          subject: "someone",
+          root: join(root, "local"),
+          data_locations: [{ id: "assigned", root: join(root, "data"), roles: ["editor"], paths: ["private.csv"], debug_input: { node: "readings", path: "private.csv", fields: ["sensor", "level"] } }],
+        },
+      ],
+      github: { client_id: "fixture-client", test_origin: host.origin, checkout_root: join(root, "checkouts") },
+    }),
+    { mode: 0o600 },
+  );
+  const server = await serve(["--oidc", "dist", join(root, "config.json")]);
+  const press = (name: string) => page.getByRole("button", { name, exact: true }).click();
+  const run = page.locator(".run");
+  try {
+    await page.goto(server.url);
+    await press("Continue with your account");
+    await expect(run).toContainText("1 from readings");
+
+    await press("Open from a repository");
+    await press("Connect GitHub");
+    const approval = page.context().waitForEvent("page");
+    await page.getByRole("link", { name: "Approve on GitHub" }).click();
+    const tab = await approval;
+    await expect(tab).toHaveURL(`${server.url}/github/complete`);
+    await tab.close();
+    await page.getByRole("combobox", { name: /^Repository/ }).selectOption({ label: repository });
+    await page.getByLabel("Pipeline file").fill("daily.yaml");
+    await page.getByRole("dialog").getByRole("button", { name: "Open", exact: true }).click();
+
+    // The same source has data on the server. A linked pipeline cannot use it.
+    await expect(run).toContainText("Choose a file to test readings with.");
+    const { document, debug_inputs } = await page.evaluate(async () => (await fetch("/api/v1/open", { method: "POST", headers: { "x-klinx": "1" } })).json());
+    expect(debug_inputs).toBeUndefined();
+    const refused = await page.evaluate(
+      async (body) => (await fetch("/api/v1/trial/start", { method: "POST", headers: { "x-klinx": "1", "content-type": "application/json" }, body: JSON.stringify(body) })).status,
+      { document: document.id, text: pipeline, inputs: { readings: { assigned: "assigned" } } },
+    );
+    expect(refused).toBe(403);
+
+    await press("Choose a file");
+    await page.locator("input[type=file]").setInputFiles({ name: "mine.csv", mimeType: "text/csv", buffer: Buffer.from("sensor,level\na,5\nb,20\nc,30\n") });
+    await expect(run).toContainText("3 from readings");
+    await expect(page.locator("body")).not.toContainText("secret");
+
+    await press("YAML");
+    await page.locator(".cm-line", { hasText: "filter level" }).click();
+    await page.keyboard.press("End");
+    await page.keyboard.type("0");
+    await expect(run).toContainText("Your unsaved draft.");
+    await press("Review 1 line and save");
+    await press("Save to the file");
+    await expect(page.locator("header")).toContainText("Saved");
+    const panel = page.getByRole("region", { name: "Git" });
+    await panel.getByLabel("New branch name").fill("fix/level");
+    await press("Create branch");
+    await panel.getByLabel("Commit message").fill("Raise the level");
+    await press("Commit");
+    await press("Push 1 commit");
+    await expect(panel).toContainText(`Pushed 1 commit to ${repository}.`);
+    expect(git("show", "fix/level:daily.yaml")).toBe(pipeline.replace("level > 10", "level > 100").trim());
+    expect(git("log", "-1", "--format=%s", "fix/level")).toBe("Raise the level");
+    expect(git("show", "main:daily.yaml")).toBe(pipeline.trim());
+    expect(host.failures).toEqual([]);
+  } finally {
+    server.stop();
+    host.stop();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

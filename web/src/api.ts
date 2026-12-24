@@ -1,0 +1,173 @@
+// The server's JSON interface. Every request names the document it is about,
+// and the server checks access to it again each time.
+export type Id = { workspace: string; path: string };
+export type Ref = { branch: string; head: string };
+export type Document = { id: Id; text: string; hash?: string; content_hash?: string };
+
+export class Failed extends Error {
+  constructor(public status: number, public body: unknown) {
+    super(`request failed (${status})`);
+  }
+}
+
+export async function post<T>(path: string, body: unknown = {}, signal?: AbortSignal): Promise<T> {
+  const response = await fetch(`/api/v1/${path}`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-klinx": "1" },
+    body: JSON.stringify(body),
+    credentials: "same-origin",
+    signal,
+  });
+  if (!response.ok) throw new Failed(response.status, await response.json().catch(() => undefined));
+  // Some replies are empty. One that is cancelled or cut short is not: it throws.
+  const answer = await response.text();
+  return (answer ? JSON.parse(answer) : undefined) as T;
+}
+
+/** A value as the engine produced it. Numbers keep all their digits. */
+export type Cell =
+  | null
+  | string
+  | { n: string }
+  | { b: boolean }
+  | { j: string }
+  | { missing: true };
+
+export type Outcome = {
+  key: string;
+  kind:
+    | "read"
+    | "passed"
+    | "to"
+    | "matched"
+    | "unmatched"
+    | "left_out"
+    | "stopped"
+    | "groups"
+    | "written";
+  port?: string;
+  reason?: "filter" | "repeat" | "no_match" | "unsorted" | "unstated";
+  category?: string;
+  field?: string;
+  ends: boolean;
+  /** Of stopped records, how many a run would write to an errors file. */
+  listed?: number;
+  total: number;
+  shown: number;
+};
+
+export type Counted = {
+  name: string;
+  kind: string;
+  inputs: { stage: string; port: string | null; lookup: boolean }[];
+  group_by: string[];
+  received: number;
+  out: number;
+  outcomes: Outcome[];
+  fields: { name: string; new: boolean }[];
+  /** Its expression has rules that can leave records out. */
+  selects: boolean;
+  /** Records can be followed from the stage before. */
+  traced: boolean;
+  /** Everything this stage does could be counted. */
+  seen: boolean;
+  /** Why another run over the same data can give other records here. */
+  varies: Varies;
+  /** It goes by the time or an id of the run, so a later run can give other records. */
+  by_time: boolean;
+  /** False when the conditions asked for cannot be answered at this stage. */
+  followed?: boolean;
+};
+
+/** Why two runs over the same data can differ, if they can. */
+export type Varies = "total" | "order" | "time" | null;
+export type Totals = {
+  stages: Counted[];
+  failure: string | null;
+  /** Why another run can reject other records, or fail where this one did not. */
+  varies: Varies;
+  errors: number;
+};
+export type Stop = {
+  /** Absent when the engine does not say which of several splits failed. */
+  stage: string | null;
+  origin: string;
+  row: number;
+  reason: string;
+  field: string;
+  value: string;
+  detail: string;
+  /** False for a record rejected along with one that failed. */
+  own: boolean;
+};
+/** The rows a run would write to its error files. */
+export type Errors = {
+  all: number;
+  own: number;
+  /** A file without a path stands for errors that would not be listed. */
+  files: { path: string | null; rows: number }[];
+  kinds: { id: number; stage: string | null; reason: string; field: string; own: boolean; count: number }[];
+  total: number;
+  /** Why a real run would fail, which leaves its error files unfinished. */
+  failure: string | null;
+  varies: Varies;
+  fields: string[];
+  rows: (Stop & { id: number; at: { stage: string; record: number } | null; cells: Cell[] })[];
+};
+export type Used = { stage: string; kind: "yours" | "assigned"; name?: string };
+export type Trial = Totals & { trial: string; inputs: Used[] };
+export type Refused = {
+  refused: "file_names" | "limit" | "engine" | "unwritable" | "varies" | "too_large" | { source_count: string } | { names: string } | { invalid: string } | { missing_input: string } | { external: { stage: string | null; needs: "shared_steps" | "other_data" | "path" | "schema" | "rules" | "environment" } } | { together: { first: Stop; rejected: number; failure: string | null; varies: Varies } };
+  /** Kept when the rejected records can still be listed. */
+  trial?: string;
+};
+
+export type Test =
+  | { outcome: string }
+  | { record: number }
+  | { field: { name: string; op: "is" | "same" | "contains" | "above" | "below" | "empty"; value: string } };
+export type Clause = { stage: string } & Test;
+
+export type Row = { id: number; outcome: string; cells: Cell[]; value?: string; detail?: string; listed?: boolean };
+export type Rows = { total: number; of: number; fields: string[]; rows: Row[] };
+export type Groups = { field: string | null; total: number; distinct: number; top: { value: Cell; count: number }[] };
+export type Record_ = {
+  fields: string[];
+  after: Row;
+  members?: number;
+  from?: string;
+  before_fields?: string[];
+  before?: Row;
+};
+export type Effect = {
+  stage: string;
+  /** `time` when nothing but the fields in `timed` could differ. */
+  change: "added" | "removed" | "count" | "values" | "unknown" | "uncounted" | "failed" | "time";
+  /** Fields set here from the time or an id of the run, which are not compared. */
+  timed?: string[];
+  before?: number;
+  after?: number;
+  differ?: number;
+};
+
+export type Diagnostic = {
+  message: string;
+  severity: string;
+  range?: { start: number; end: number } | null;
+};
+export type FieldEdge = {
+  from_node: number;
+  from_field: string;
+  to_node: number;
+  to_field: string;
+  kind: string;
+};
+export type Compiled = {
+  outcome: {
+    state: string;
+    view?: {
+      stages: { id: string; label: string; fields?: { name: string; ty: string }[] }[];
+      field_edges: FieldEdge[] };
+  };
+  diagnostics: Diagnostic[];
+};

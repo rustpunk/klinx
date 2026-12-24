@@ -260,6 +260,31 @@ async fn yaml_attribution_returns_only_assigned_history_and_rejects_stale_bytes(
 }
 
 #[tokio::test]
+async fn version_returns_only_text_listed_in_the_open_documents_history() {
+    let host = TestHost::with_history(true);
+    let (cookie, _) = host
+        .post("/api/v1/session", json!({"token":"first"}), "", 200)
+        .await;
+    let (_, opened) = host.post("/api/v1/open", json!({}), &cookie, 200).await;
+    let id = &opened["document"]["id"];
+    let (_, history) = host
+        .post("/api/v1/git/history", json!({"document":id}), &cookie, 200)
+        .await;
+    let endpoint = "/api/v1/git/version";
+    let request = json!({"document":id,"revision":history["revisions"][0]});
+    let (_, version) = host.post(endpoint, request.clone(), &cookie, 200).await;
+    assert_eq!(version["revision"], history["revisions"][0]);
+    assert_eq!(version["text"], opened["document"]["text"]);
+    let mut other = request.clone();
+    other["document"]["path"] = json!("extra.yml");
+    host.post(endpoint, other, &cookie, 403).await;
+    for revision in ["a".repeat(40), "HEAD".into()] {
+        let request = json!({"document":id,"revision":revision});
+        host.post(endpoint, request, &cookie, 409).await;
+    }
+}
+
+#[tokio::test]
 async fn history_requires_session_document_and_operator_grant() {
     let host = TestHost::start();
     let (cookie, _) = host
@@ -272,6 +297,7 @@ async fn history_requires_session_document_and_operator_grant() {
         "/api/v1/git/history",
         "/api/v1/git/attribution",
         "/api/v1/git/compare",
+        "/api/v1/git/version",
     ] {
         if route.ends_with("attribution") {
             request["hash"] = opened["document"]["hash"].clone();
@@ -281,6 +307,9 @@ async fn history_requires_session_document_and_operator_grant() {
         if route.ends_with("compare") {
             request["base"] = json!("a".repeat(40));
             request["draft"] = json!("b".repeat(40));
+        }
+        if route.ends_with("version") {
+            request = json!({"document":request["document"],"revision":"a".repeat(40)});
         }
         host.post(route, request.clone(), "", 401).await;
         host.post(route, request.clone(), &cookie, 403).await;

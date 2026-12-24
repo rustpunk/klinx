@@ -1,0 +1,211 @@
+import { useEffect, useRef } from "react";
+import { defaultKeymap, indentWithTab } from "@codemirror/commands";
+import { yaml } from "@codemirror/lang-yaml";
+import { HighlightStyle, bracketMatching, indentOnInput, syntaxHighlighting } from "@codemirror/language";
+import { highlightSelectionMatches, search, searchKeymap } from "@codemirror/search";
+import { Compartment, EditorState, RangeSetBuilder, StateEffect, StateField, Text, Transaction } from "@codemirror/state";
+import { Decoration, EditorView, WidgetType, drawSelection, highlightActiveLine, keymap, lineNumbers } from "@codemirror/view";
+import type { DecorationSet } from "@codemirror/view";
+import { tags } from "@lezer/highlight";
+import type { Counted } from "./api";
+import type { Pipeline } from "./pipeline";
+import { count, doubt, isProblem, outcome } from "./words";
+
+export type Problem = { from: number; to: number; message: string };
+type Notes = { selected: string; pipeline?: Pipeline; counted: Map<string, Counted>; stale: boolean; problems: Problem[] };
+
+/** The same counts as in Steps, above each stage of the file. */
+class CountsWidget extends WidgetType {
+  constructor(private stage: Counted, private stale: boolean) {
+    super();
+  }
+  private get key() {
+    return `${this.stale}${doubt(this.stage)}${this.stage.outcomes.map((o) => `${o.key}${o.shown}/${o.total}`).join()}`;
+  }
+  eq(other: CountsWidget) {
+    return other.key === this.key;
+  }
+  toDOM() {
+    const row = document.createElement("div");
+    row.className = `cm-counts ${this.stale ? "stale" : ""}`;
+    for (const o of this.stage.outcomes) {
+      const part = document.createElement("span");
+      if (isProblem(o)) part.className = "bad";
+      const n = document.createElement("strong");
+      n.textContent = o.shown === o.total ? count(o.total) : `${count(o.shown)} of ${count(o.total)}`;
+      part.append(n, ` ${outcome(o, this.stage.kind)}`);
+      row.append(part);
+    }
+    const why = doubt(this.stage);
+    if (why) row.append(why);
+    return row;
+  }
+}
+
+/** Convert a position in the file to one in the editor. */
+export const units = (text: string, at: number) => at - (text.slice(0, at).match(/\r\n/g)?.length ?? 0);
+
+// The editor keeps the file's own line endings when its text is read back.
+const endings = new Compartment();
+const ending = (text: string) => (text.includes("\r\n") ? "\r\n" : "\n");
+
+const setNotes = StateEffect.define<Notes>();
+const marks = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(value, tr) {
+    let next = value.map(tr.changes);
+    for (const e of tr.effects) if (e.is(setNotes)) next = decorate(tr.state, e.value);
+    return next;
+  },
+  provide: (f) => EditorView.decorations.from(f),
+});
+
+function decorate(state: EditorState, { selected, pipeline, counted, stale, problems }: Notes) {
+  const found: { from: number; to: number; deco: Decoration }[] = [];
+  const doc = state.doc;
+  for (const s of pipeline?.stages ?? []) {
+    // Lines, because the editor counts a Windows line ending as one unit.
+    if (s.lastLine > doc.lines) continue;
+    const c = counted.get(s.name);
+    const first = doc.line(s.firstLine);
+    if (c) found.push({ from: first.from, to: first.from, deco: Decoration.widget({ widget: new CountsWidget(c, stale), block: true, side: -1 }) });
+    if (s.name === selected)
+      for (let n = first.number; n <= s.lastLine; n++)
+        found.push({ from: doc.line(n).from, to: doc.line(n).from, deco: Decoration.line({ class: "cm-selected-stage" }) });
+  }
+  for (const p of problems)
+    if (p.to <= doc.length && p.to > p.from)
+      found.push({ from: p.from, to: p.to, deco: Decoration.mark({ class: "cm-problem", attributes: { title: p.message } }) });
+  found.sort((a, b) => a.from - b.from || a.deco.startSide - b.deco.startSide);
+  const builder = new RangeSetBuilder<Decoration>();
+  for (const f of found) builder.add(f.from, f.to, f.deco);
+  return builder.finish();
+}
+
+const colours = HighlightStyle.define([
+  { tag: [tags.propertyName, tags.definition(tags.propertyName)], color: "var(--text)", fontWeight: "600" },
+  { tag: tags.comment, color: "var(--text-3)", fontStyle: "italic" },
+  { tag: [tags.string, tags.special(tags.string), tags.content], color: "var(--text-2)" },
+  { tag: [tags.number, tags.bool, tags.null], color: "var(--draft-text)" },
+  { tag: [tags.separator, tags.punctuation, tags.brace, tags.squareBracket], color: "var(--text-3)" },
+]);
+
+export function YamlPane({
+  text,
+  onChange,
+  onSelect,
+  onUndo,
+  onRedo,
+  readOnly,
+  jump,
+  ...notes
+}: Notes & {
+  text: string;
+  onChange: (text: string) => void;
+  onSelect: (stage: string) => void;
+  onUndo: () => void;
+  onRedo: () => void;
+  readOnly: boolean;
+  /** Changes when the selection was made elsewhere and should come into view. */
+  jump: number;
+}) {
+  const place = useRef<HTMLDivElement>(null);
+  const view = useRef<EditorView>(undefined);
+  const latest = useRef({ onChange, onSelect, onUndo, onRedo, notes, text });
+  latest.current = { onChange, onSelect, onUndo, onRedo, notes, text };
+
+  useEffect(() => {
+    const now = () => latest.current;
+    const editor = new EditorView({
+      parent: place.current!,
+      state: EditorState.create({
+        doc: now().text,
+        extensions: [
+          endings.of(EditorState.lineSeparator.of(ending(now().text))),
+          EditorView.clipboardInputFilter.of((pasted, state) => pasted.replace(/\r\n?|\n/g, state.lineBreak)),
+          EditorState.readOnly.of(readOnly),
+          EditorView.contentAttributes.of({ tabindex: "0", "aria-label": "Pipeline YAML", "aria-describedby": "yaml-keys" }),
+          lineNumbers(),
+          drawSelection(),
+          highlightActiveLine(),
+          bracketMatching(),
+          indentOnInput(),
+          highlightSelectionMatches(),
+          search({ top: true }),
+          yaml(),
+          syntaxHighlighting(colours),
+          marks,
+          // Undo belongs to the whole workspace, so a form change and a typed
+          // one are undone in the order they were made.
+          keymap.of([
+            { key: "Mod-z", run: () => (now().onUndo(), true), preventDefault: true },
+            { key: "Mod-Shift-z", run: () => (now().onRedo(), true), preventDefault: true },
+            { key: "Mod-y", run: () => (now().onRedo(), true), preventDefault: true },
+            indentWithTab,
+            ...searchKeymap,
+            ...defaultKeymap,
+          ]),
+          EditorView.updateListener.of((u) => {
+            const outside = u.transactions.some((t) => t.annotation(Transaction.userEvent) === "klinx");
+            if (u.docChanged && !outside) now().onChange(u.state.sliceDoc());
+            if (u.selectionSet && !outside && u.view.hasFocus) {
+              const at = u.state.doc.lineAt(u.state.selection.main.head).number;
+              const { pipeline, selected } = now().notes;
+              const stage = pipeline?.stages.find((s) => at >= s.firstLine && at <= s.lastLine);
+              if (stage && stage.name !== selected) now().onSelect(stage.name);
+            }
+          }),
+        ],
+      }),
+    });
+    view.current = editor;
+    return () => editor.destroy();
+  }, [readOnly]);
+
+  useEffect(() => {
+    const editor = view.current!;
+    const old = editor.state.sliceDoc();
+    if (old === text) return;
+    const outside = Transaction.userEvent.of("klinx");
+    // An earlier version can have other line endings than the saved one.
+    const lines = ending(text);
+    if (lines !== editor.state.lineBreak)
+      return editor.dispatch({
+        changes: { from: 0, to: editor.state.doc.length, insert: Text.of(text.split(lines)) },
+        effects: endings.reconfigure(EditorState.lineSeparator.of(lines)),
+        annotations: outside,
+      });
+    // Replace only what differs, so the cursor and scroll position stay.
+    let from = 0;
+    while (from < old.length && from < text.length && old[from] === text[from]) from++;
+    let end = 0;
+    while (end < Math.min(old.length, text.length) - from && old[old.length - 1 - end] === text[text.length - 1 - end]) end++;
+    if (old[from - 1] === "\r") from--;
+    if (end && old[old.length - end] === "\n") end--;
+    editor.dispatch({
+      changes: { from: units(old, from), to: units(old, old.length - end), insert: editor.state.toText(text.slice(from, text.length - end)) },
+      annotations: outside,
+    });
+  }, [text]);
+
+  const { selected, pipeline, counted, stale, problems } = notes;
+  useEffect(() => {
+    view.current!.dispatch({ effects: setNotes.of({ selected, pipeline, counted, stale, problems }) });
+  }, [text, selected, pipeline, counted, stale, problems]);
+
+  useEffect(() => {
+    const editor = view.current!;
+    const stage = latest.current.notes.pipeline?.stages.find((s) => s.name === latest.current.notes.selected);
+    if (!stage || editor.hasFocus || stage.firstLine > editor.state.doc.lines) return;
+    editor.dispatch({ effects: EditorView.scrollIntoView(editor.state.doc.line(stage.firstLine).from, { y: "start", yMargin: 48 }) });
+  }, [jump]);
+
+  return (
+    <>
+      <div ref={place} className="yaml" />
+      <p id="yaml-keys" className="yaml-keys">
+        Tab indents. To leave the editor with the keyboard, press Escape and then Tab.
+      </p>
+    </>
+  );
+}

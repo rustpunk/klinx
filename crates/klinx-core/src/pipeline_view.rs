@@ -21,9 +21,10 @@ pub mod layout_model;
 mod reshape;
 
 pub use field_lineage::{
-    EdgeNature, FieldEdge, FieldEdgeKind, FieldKind, FieldRow, Precision, compact_type,
-    field_lineage_full, field_lineage_full_capped, group_endpoints_by_node, lineage_closure,
-    lineage_keep_nodes,
+    EdgeNature, FieldEdge, FieldEdgeKind, FieldKind, FieldRow, Precision, Selection, Timed,
+    compact_type, field_lineage_full, field_lineage_full_capped, group_endpoints_by_node,
+    lineage_closure, lineage_keep_nodes, reads_source_count, relies_on_order, selections,
+    shared_reads, timed,
 };
 /// Composition input-boundary marker grammar (#155), re-exported so
 /// the Inspector's scope-aware trace builds/parses the marker through the SAME

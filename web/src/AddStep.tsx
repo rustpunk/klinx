@@ -1,0 +1,189 @@
+import { useState } from "react";
+import { TestRow } from "./Conditions";
+import { freeName, insert, insertBefore } from "./edits";
+import { APART } from "./StageForm";
+import type { FormProps } from "./StageForm";
+import { Pick, Tabs } from "./parts";
+import { apart, expression, following, isNumber, nameable, typed } from "./pipeline";
+import type { Test } from "./pipeline";
+import { list, noValue } from "./words";
+import { scalar } from "./yaml";
+
+const KINDS = [
+  ["filter", "Keep some records"],
+  ["calculate", "Calculate a field"],
+  ["look_up", "Look up"],
+  ["total", "Group and total"],
+  ["output", "Write an output"],
+] as const;
+type Kind = (typeof KINDS)[number][0];
+
+const BASE: { [k in Kind]: string } = {
+  filter: "keep_some",
+  calculate: "calculate",
+  look_up: "look_up",
+  total: "totals",
+  output: "new_output",
+};
+
+/** What to do about a field that expressions cannot name. */
+const PLAIN = "Give it a name of letters, numbers and _ in the fields of its input first. There, source_name can say what the file calls it.";
+
+export function AddStep(props: FormProps) {
+  const { pipeline, stage, text, fieldsOf, onEdit } = props;
+  const [open, setOpen] = useState(false);
+  const [kind, setKind] = useState<Kind>("filter");
+  const [chosen, setName] = useState("");
+  const [port, setPort] = useState(stage.ports[0] ?? "");
+  const [test, setTest] = useState<Test>({ field: "", op: "==", value: "", text: true });
+  const [out, setOut] = useState("");
+  const [value, setValue] = useState("");
+  const [by, setBy] = useState("");
+  const [other, setOther] = useState("");
+  const [left, setLeft] = useState("");
+  const [right, setRight] = useState("");
+
+  const before = stage.kind === "sink";
+  const at = before ? stage.inputs[0]?.stage : stage.name;
+  const fields = fieldsOf(at ?? "").filter((f) => !f.name.startsWith("$"));
+  const later = new Set(following(pipeline, stage.name).map((s) => s.name));
+  // A step cannot read from one that comes after it.
+  const sources = pipeline.stages.filter((s) => s !== stage && !later.has(s.name) && !s.ports.length && s.kind !== "sink");
+  const kinds = KINDS.filter(([k]) => (k !== "output" || !before) && (k !== "look_up" || sources.length > 0));
+  if (!at || !fields.length) return null;
+  if (!open)
+    return (
+      <div className="row">
+        <button onClick={() => setOpen(true)}>{before ? "Add a step before this one" : "Add a step after this one"}</button>
+      </div>
+    );
+
+  const name = chosen || freeName(pipeline, BASE[kind]);
+  // Expressions can only name fields that are written as one word.
+  const known = fields.filter((f) => nameable(f.name));
+  const field = test.field || known[0]?.name;
+  const type = fields.find((f) => f.name === field)?.type;
+  const lookFrom = other || sources[0]?.name;
+  const theirs = fieldsOf(lookFrom ?? "").filter((f) => !f.name.startsWith("$") && nameable(f.name));
+  const shared = known.find((f) => theirs.some((t) => t.name === f.name))?.name;
+  const mine = left || shared || known[0]?.name;
+  const lost = fields.filter((f) => !nameable(f.name)).map((f) => f.name);
+  const its = right || shared || theirs[0]?.name;
+
+  let body = "";
+  let missing = "";
+  if (!nameable(name)) missing = "Use letters, numbers and _ in the step name.";
+  else if (pipeline.stages.some((s) => s.name === name)) missing = `Another step is already called ${name}.`;
+  else if (kind === "filter") {
+    if (!field) missing = `A condition cannot name ${list(lost)}. ${PLAIN}`;
+    else if (!noValue(test.op) && !test.value.trim()) missing = "Enter a value to compare with.";
+    else body = `cxl: |\n  filter ${expression({ tests: [typed({ ...test, field }, type)], join: "and" })}`;
+  } else if (kind === "calculate") {
+    if (!nameable(out)) missing = "Name the new field.";
+    else if (!value.trim()) missing = "Enter how it is worked out.";
+    else body = `cxl: |\n  emit ${out} = ${value.trim()}`;
+  } else if (kind === "total") {
+    const key = by || fields[0].name;
+    const numbers = known.filter((f) => isNumber(f.type) && f.name !== key);
+    body = `group_by: [${scalar(key)}]\ncxl: |\n  emit record_count = count(*)${numbers.map((f) => `\n  emit total_${f.name} = sum(${f.name})`).join("")}`;
+  } else if (kind === "look_up") {
+    // A look-up hands on only the fields that it names.
+    if (lost.length) missing = `A look-up cannot name ${list(lost)}, so ${lost.length === 1 ? "that field" : "those fields"} would be missing after it. ${PLAIN}`;
+    else if (!its) missing = `Nothing is known about the fields of ${lookFrom} yet.`;
+    else {
+      const extra = theirs.filter((t) => !fields.some((f) => f.name === t.name));
+      body = [
+        `where: "records.${mine} == found.${its}"`,
+        "match: first",
+        "on_miss: null_fields",
+        "cxl: |",
+        ...fields.map((f) => `  emit ${f.name} = records.${f.name}`),
+        ...extra.map((f) => `  emit ${f.name} = found.${f.name}`),
+        "propagate_ck: driver",
+      ].join("\n");
+    }
+  } else body = `name: ${scalar(name, true)}\ntype: csv\npath: ./output/${name}.csv`;
+
+  const apply = () => {
+    const engine = { filter: "transform", calculate: "transform", look_up: "combine", total: "aggregate", output: "sink" }[kind];
+    const step = { name, kind: engine, body, lookup: kind === "look_up" ? lookFrom : undefined };
+    onEdit(before ? insertBefore(text, pipeline, stage, step) : insert(text, pipeline, stage, port || undefined, step), name);
+    setOpen(false);
+  };
+
+  return (
+    <section className="panel" aria-label="New step">
+      <Tabs label="Kind of step" options={kinds} value={kind} onChange={setKind} />
+      {stage.ports.length > 0 && (
+        <label className="row">
+          <span className="line-label">After</span>
+          <Pick
+            label="Which records"
+            value={port}
+            options={[...(stage.kind === "cull" ? [["", "the records it keeps"] as const] : []), ...stage.ports.map((p) => [p, `records sent to ${p}`] as const)]}
+            onChange={setPort}
+          />
+        </label>
+      )}
+      <label className="row">
+        <span className="line-label">Step name</span>
+        <input className="code" value={name} onChange={(e) => setName(e.target.value)} />
+      </label>
+      {kind === "filter" && (
+        <TestRow test={{ ...test, field: field ?? "" }} fields={fields} settings={pipeline.settings} onChange={setTest} live />
+      )}
+      {kind === "calculate" && (
+        <div className="assign">
+          <input aria-label="New field" className="code" placeholder="new field" value={out} onChange={(e) => setOut(e.target.value)} />
+          <span aria-hidden="true">=</span>
+          <input
+            aria-label="How it is worked out"
+            className="code"
+            placeholder={`${fields.find((f) => isNumber(f.type))?.name ?? "amount"} * 2`}
+            value={value}
+            onChange={(e) => setValue(e.target.value)}
+          />
+        </div>
+      )}
+      {kind === "total" && (
+        <label className="row">
+          <span className="line-label">One group for each</span>
+          <Pick label="One group for each" value={by || fields[0].name} options={fields.map((f) => f.name)} onChange={setBy} code />
+        </label>
+      )}
+      {kind === "total" && apart(pipeline, [{ stage: at }], [by || fields[0].name]) && <p className="hint">{APART}</p>}
+      {kind === "look_up" && (
+        <>
+          <label className="row">
+            <span className="line-label">Look up in</span>
+            <Pick label="Look up in" value={lookFrom} options={sources.map((s) => s.name)} onChange={(v) => { setOther(v); setRight(""); }} code />
+          </label>
+          <div className="test">
+            <span>where</span>
+            <Pick label={`Field from ${at}`} value={mine ?? ""} options={known.map((f) => f.name)} onChange={setLeft} code />
+            <span>is the same as</span>
+            <Pick label={`Field from ${lookFrom}`} value={its ?? ""} options={theirs.map((f) => f.name)} onChange={setRight} code />
+          </div>
+        </>
+      )}
+      {(kind === "total" || kind === "output") && !before && (
+        <p className="hint">
+          {kind === "output"
+            ? "It writes a copy. The steps that follow stay as they are."
+            : later.size > 0
+              ? "Later steps will receive the groups instead of single records."
+              : "You can choose the totals after adding it."}
+        </p>
+      )}
+      <p role="status" className="hint">
+        {missing || "The test runs again as soon as you add it."}
+      </p>
+      <div className="row">
+        <button className="primary" disabled={!!missing} onClick={apply}>
+          Add step
+        </button>
+        <button onClick={() => setOpen(false)}>Cancel</button>
+      </div>
+    </section>
+  );
+}

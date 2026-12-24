@@ -7,6 +7,8 @@ mod input_ranges;
 pub(crate) mod preview;
 mod rule_expressions;
 pub(crate) mod stages;
+#[cfg(feature = "debugger")]
+pub(crate) mod trial;
 mod variable_projection;
 
 pub(crate) mod channel_fixture;
@@ -35,6 +37,9 @@ use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 pub(crate) const INPUTS: &str = "isolated-v1";
 const MIB: u64 = 1024 * 1024;
 const MAX_OUTPUT: u64 = 8 * MIB;
+/// Records plus the header describing them.
+#[cfg(feature = "debugger")]
+const TRIAL_OUTPUT: u64 = trial::MAX_RECORDS + 64 * MIB;
 type Response = Result<CompileResponse<AuthoringView<PipelineView>>, WorkspaceError>;
 type WorkerResponse = Result<CompileResponse<WorkerView>, WorkspaceError>;
 
@@ -240,6 +245,33 @@ fn launch(request: &Job) -> io::Result<Vec<u8>> {
 }
 
 fn launch_until(request: &Job, deadline: Instant) -> io::Result<Vec<u8>> {
+    launch_as("--klinx-compile-stdin", request, deadline, MAX_OUTPUT)
+}
+
+/// A test run reads whole inputs and returns the records of every stage, so
+/// it has its own worker entry with larger limits than a compile. All the
+/// workers one test needs share its deadline.
+#[cfg(feature = "debugger")]
+pub(crate) fn run_trial(
+    request: &trial::Request,
+) -> io::Result<Result<(trial::Report, Vec<u8>), trial::Refusal>> {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    trial::conduct(|pass| {
+        launch_as(
+            "--klinx-trial-stdin",
+            &(pass, request),
+            deadline,
+            TRIAL_OUTPUT,
+        )
+    })
+}
+
+fn launch_as(
+    entry: &str,
+    request: &impl serde::Serialize,
+    deadline: Instant,
+    limit: u64,
+) -> io::Result<Vec<u8>> {
     if Instant::now() >= deadline {
         return Err(io::Error::other("compiler unavailable"));
     }
@@ -254,7 +286,7 @@ fn launch_until(request: &Job, deadline: Instant) -> io::Result<Vec<u8>> {
     // Keep workers on this server image across atomic binary replacements.
     // Reopening the resolved path can fail or run a different engine revision.
     let mut child = Command::new("/proc/self/exe")
-        .arg("--klinx-compile-stdin")
+        .arg(entry)
         .env_clear()
         .current_dir(&scratch.0)
         .stdin(input)
@@ -275,7 +307,7 @@ fn launch_until(request: &Job, deadline: Instant) -> io::Result<Vec<u8>> {
     }
     output.rewind()?;
     let mut bytes = Vec::new();
-    output.take(MAX_OUTPUT).read_to_end(&mut bytes)?;
+    output.take(limit).read_to_end(&mut bytes)?;
     Ok(bytes)
 }
 
@@ -288,12 +320,38 @@ pub(crate) fn worker() -> ExitCode {
     }
 }
 
-fn run_worker() -> io::Result<()> {
+#[cfg(feature = "debugger")]
+pub(crate) fn trial_worker() -> ExitCode {
+    let run = || {
+        limit(60, 3072 * MIB, TRIAL_OUTPUT)?;
+        // JSON escaping can lengthen the inputs, which the service bounds.
+        let mut bytes = Vec::new();
+        io::stdin()
+            .lock()
+            .take(4 * trial::MAX_INPUT)
+            .read_to_end(&mut bytes)?;
+        let (pass, request): (trial::Pass, trial::Request) = serde_json::from_slice(&bytes)?;
+        drop(bytes);
+        trial::evaluate(
+            pass,
+            &request,
+            &std::env::current_dir()?,
+            File::from(std::os::fd::AsFd::as_fd(&io::stdout()).try_clone_to_owned()?),
+        )
+    };
+    if run().is_ok() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+fn limit(cpu_seconds: u64, memory: u64, output: u64) -> io::Result<()> {
     for (resource, bound) in [
         (Resource::Core, 0),
-        (Resource::Cpu, 5),
-        (Resource::As, 512 * MIB),
-        (Resource::Fsize, MAX_OUTPUT),
+        (Resource::Cpu, cpu_seconds),
+        (Resource::As, memory),
+        (Resource::Fsize, output),
     ] {
         let previous = getrlimit(resource);
         let cap = Some(previous.current.unwrap_or(bound).min(bound));
@@ -305,6 +363,11 @@ fn run_worker() -> io::Result<()> {
             },
         )?;
     }
+    Ok(())
+}
+
+fn run_worker() -> io::Result<()> {
+    limit(5, 512 * MIB, MAX_OUTPUT)?;
     let mut bytes = Vec::new();
     io::stdin().lock().take(8 * MIB).read_to_end(&mut bytes)?;
     match serde_json::from_slice(&bytes)? {

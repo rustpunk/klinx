@@ -59,12 +59,12 @@
 - **Verified:** The visible canvas requests `CanvasLayoutEngine::PortAwareSugiyama` and falls back to the current barycenter view when stage, branch, or field anchors cannot be validated. The port-aware ranker keeps every edge left-to-right while placing sources immediately before their earliest consumers instead of forcing a source-only column; same-rank ordering uses bounded predecessor/successor sweeps with semantic port scores.
 - **Verified:** `PipelineView::connection_paths`, `PipelineView::field_edge_paths`, and `PipelineView::role_edge_paths` are optional, renderer-ready routes parallel to the edge vectors. They are empty for barycenter fallback views and populated by the port-aware layout path; individual empty entries fall back to endpoint-derived routing. The visible canvas intentionally repopulates lane X positions from the currently visible connector set so filtered/active subsets stay centered and do not reserve lanes for hidden edges.
 - **Verified:** Visible connector channels are populated from the connector set currently being rendered, not every possible field edge. A one-connector set occupies the clean channel center; larger visible sets fan outward from that center. Node-level connector pipes use the uniform transform-orange stroke, then reserve independent visible lanes across overlapping connector groups so unrelated pipes do not visually stack. Skip-rank connectors must route every segment around rendered node rectangles; when the preferred lane would send a horizontal leg through an intermediate card, the connector adds a bounded orthogonal detour above or below that card. Unrelated independent connectors must not reuse full polyline segments; shared segments are reserved for connectors with a real shared endpoint/trunk. Connector overlays stay pointer-passive and below opaque node cards so nodes remain readable and clickable.
-- **Strong inference:** UI changes need manual/headless desktop visual review when layout or interaction changes.
+- **Strong inference:** Desktop UI changes need manual/headless visual review when layout or interaction changes.
 
 ## Testing Rules
 
 - **Verified:** Run both clippy passes when claiming CI parity. The first omits `--all-targets` intentionally for dead-code coverage.
-- **Verified:** There is no automated Playwright/web UI test target documented.
+- **Verified:** The browser client has Playwright tests in `web/tests`, which CI runs. The desktop app has no automated UI tests.
 - **Verified:** Use focused cargo tests for changed modules when possible, then broader workspace tests for higher-risk changes.
 - **Strong inference:** Example pipelines are regression fixtures for engine compatibility.
 
