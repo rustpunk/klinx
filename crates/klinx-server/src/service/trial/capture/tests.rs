@@ -2311,6 +2311,93 @@ fn values_from_the_time_of_the_run_are_not_called_an_effect_of_a_change() {
     assert_eq!(by_time, [false, false, true, true]);
 }
 
+/// A step can read a variable that an init step set, without being behind it.
+#[test]
+fn what_an_init_step_sets_is_followed_to_every_reader() {
+    let text = |before: &str, set: &str, read: &str| {
+        let early = step("early", if before.is_empty() { "b" } else { "sums" }, set).replace(
+            "config:\n",
+            "config:\n      phase: init\n      declares: [{ name: last, scope: pipeline, type: int }]\n",
+        );
+        pipeline(
+            &[
+                source("a", &[("id", "string"), ("v", "int")]),
+                source("b", &[("k", "string"), ("w", "int")]),
+                before.to_owned(),
+                early,
+                step("next", "a", read),
+                step("other", "a", "emit y = v"),
+                sink("out", "next"),
+                sink("rest", "other"),
+            ]
+            .concat(),
+        )
+    };
+    let inputs = [("a", "id,v\n1,5\n2,6\n"), ("b", "k,w\nx,1\ny,1\n")];
+    let sums = "  - type: aggregate
+    name: sums
+    input: b
+    config:
+      group_by: [k]
+      cxl: |
+        emit k = k
+        emit w = sum(w)
+";
+    // Zero in every run, so that the test does not vary.
+    let clock = "emit $pipeline.last = now.year() - now.year()";
+    let plain = "emit $pipeline.last = w";
+    let marks = |text: &str| {
+        let capture = attempt(text, &inputs).unwrap();
+        let summary = capture.summary(&[]).unwrap();
+        let of = |name: &str| {
+            let stages = summary["stages"].as_array().unwrap();
+            let at = stages.iter().position(|s| s["name"] == name).unwrap();
+            let timed = &capture.levels[at].stage.timed;
+            json!([stages[at]["varies"], stages[at]["by_time"], timed])
+        };
+        let all = json!([of("next"), of("out")]);
+        assert_eq!(of("other"), json!([null, false, []]), "{text}");
+        (all, summary["varies"].clone())
+    };
+    let sure = json!([null, false, []]);
+    let copy = "emit q = $pipeline.last";
+    let keep = "filter v > $pipeline.last";
+    let same = |mark: Value| json!([mark.clone(), mark]);
+    assert_eq!(marks(&text("", plain, keep)), (same(sure), Value::Null));
+    assert_eq!(
+        marks(&text("", clock, copy)),
+        (same(json!([null, false, ["q"]])), Value::Null)
+    );
+    assert_eq!(
+        marks(&text("", clock, keep)),
+        (same(json!([null, true, []])), json!("time"))
+    );
+    // The last group decides it, and groups come in no fixed order.
+    assert_eq!(
+        marks(&text(sums, plain, keep)),
+        (same(json!(["order", false, []])), json!("order"))
+    );
+}
+
+/// The planner takes no output on an init step. The others keep theirs, with
+/// everything they can write.
+#[test]
+fn an_init_step_does_not_cost_the_others_their_infinity() {
+    let nodes = [
+        source("a", &[("v", "float"), ("n", "int")]),
+        source("b", &[("w", "int")]),
+        step("early", "b", "emit $pipeline.last = w").replace(
+            "config:\n",
+            "config:\n      phase: init\n      declares: [{ name: last, scope: pipeline, type: int }]\n",
+        ),
+        "  - type: aggregate\n    name: means\n    input: a\n    config:\n      group_by: []\n      cxl: |\n        emit mean = sum(v) / sum(n)\n".into(),
+        sink("out", "means"),
+    ];
+    let inputs = [("a", "v,n\n1.5,0\n"), ("b", "w\n1\n")];
+    let page = run(&pipeline(&nodes.concat()), &inputs).rows("means", &[], None, 0, 10);
+    assert!(page.unwrap().to_string().contains("\"inf\""));
+}
+
 /// Which records fail, and whether the run does, can go by the time as well.
 #[test]
 fn failures_that_go_by_the_time_of_the_run_are_not_certain() {

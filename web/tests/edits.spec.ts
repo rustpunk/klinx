@@ -488,3 +488,38 @@ test("an output that writes its records in another way is found", () => {
   if (read(alias)) expect(rewritten(alias, alias.replace("[a]", "[b]"))).toEqual(["out"]);
   expect(rewritten(plain, plain.replace("name: out\n", "name: new\n"))).toEqual([]);
 });
+
+// Two spaces at the end of a line, and a longer line of nothing but spaces,
+// are part of a text.
+for (const eol of ["\n", "\r\n"])
+  for (const end of ["emit b = 2  ", "emit b = 2\n          ", "emit b = 2\n\n          "])
+    test(`an addition after a text leaves the end of it alone (${JSON.stringify([end, eol])})`, () => {
+      const lines = (...all: string[]) => all.join("\n").replaceAll("\n", eol);
+      const before = `nodes:
+  - type: source
+    name: a
+    config: { name: a, type: csv, path: ./a.csv }
+  - type: transform
+    name: t
+    input: a
+    config:
+      cxl: |
+        emit a = 1
+        ${end}`;
+      const after = `  - type: sink
+    name: out
+    input: t
+    config: { name: out, type: csv, path: ./o.csv }`;
+      const text = lines(before, after);
+      const pipeline = read(text)!;
+      const stage = pipeline.stages[1];
+      expect(option(text, stage, "zz", "1")).toBe(lines(before, "      zz: 1", after));
+      expect(note(text, stage, "why")).toBe(lines(before, "    description: why", after));
+      const added = insert(text, pipeline, stage, undefined, { name: "more", kind: "transform", body: "cxl: |\n  emit n = 1" })!;
+      expect(added.startsWith(lines(before, ""))).toBe(true);
+      const cxl = (all: string) => (at(read(all)!.stages[1].config!, "cxl") as Scalar).value;
+      expect(cxl(added)).toBe(cxl(text));
+      expect(remove(text, pipeline, stage)).toBe(
+        text.replace(text.slice(stage.from - 2, text.indexOf("  - type: sink")), "").replace("input: t", "input: a"),
+      );
+    });

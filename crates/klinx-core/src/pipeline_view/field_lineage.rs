@@ -640,20 +640,31 @@ pub fn relies_on_order(cxl: &str) -> bool {
 
 /// Whether a stage reads `$source.count`. The engine has no value for it while
 /// a source is still being read and gives the total afterwards, so the same
-/// record can get either. What only checks or logs a record is left out.
+/// record can get either.
 pub fn reads_source_count(node: &Spanned<PipelineNode>) -> bool {
-    struct Search(bool);
+    shared_reads(node).contains("$source.count")
+}
+
+/// The variables of the pipeline and of its sources that a stage reads, named
+/// with their scope, as in `$pipeline.last`. What only checks or logs a record
+/// is left out.
+pub fn shared_reads(node: &Spanned<PipelineNode>) -> HashSet<String> {
+    struct Search(HashSet<String>);
     impl Visitor for Search {
         fn visit_expr(&mut self, expr: &Expr) {
-            self.0 |= matches!(
-                expr,
-                Expr::SourceAccess { field, .. } | Expr::QualifiedSourceAccess { field, .. }
-                    if &**field == "count"
-            );
+            match expr {
+                Expr::PipelineAccess { field, .. } => {
+                    self.0.insert(format!("$pipeline.{field}"));
+                }
+                Expr::SourceAccess { field, .. } | Expr::QualifiedSourceAccess { field, .. } => {
+                    self.0.insert(format!("$source.{field}"));
+                }
+                _ => {}
+            }
             walk_expr(self, expr);
         }
     }
-    let mut search = Search(false);
+    let mut search = Search(HashSet::new());
     let span = node.referenced.span();
     (node.value).visit_cxl_fields(CxlFieldScope::TopLevel, span, &mut |field| {
         if ["config.validations", "config.log"]
@@ -1762,6 +1773,39 @@ mod tests {
         ] {
             assert!(!relies_on_order(free), "{free}");
         }
+    }
+
+    #[test]
+    fn variables_that_a_stage_reads_are_found_in_every_setting() {
+        let config = clinker_plan::config::parse_config(
+            r#"
+pipeline: { name: t }
+nodes:
+  - type: transform
+    name: t
+    input: a
+    config:
+      cxl: |
+        emit x = v + $pipeline.last.abs()
+        emit $pipeline.mine = $source.b.first
+        emit y = $record.own
+  - type: route
+    name: r
+    input: t
+    config:
+      mode: exclusive
+      conditions: { high: 'x > $pipeline.limit' }
+      default: low
+"#,
+        )
+        .expect("the pipeline parses");
+        let of = |at: usize| {
+            let mut names: Vec<_> = shared_reads(&config.nodes[at]).into_iter().collect();
+            names.sort();
+            names
+        };
+        assert_eq!(of(0), ["$pipeline.last", "$source.first"]);
+        assert_eq!(of(1), ["$pipeline.limit"]);
     }
 
     #[test]

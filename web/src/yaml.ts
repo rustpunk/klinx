@@ -7,9 +7,9 @@ const parser = yaml().language.parser;
 type Syntax = ReturnType<typeof parser.parse>["topNode"];
 
 type Span = { from: number; to: number };
-/** Where a block of text says how it ends, as in "|+", and whether it keeps
- * the blank lines after it as a part of it. */
-type Block = { mark: Span; keeps: boolean };
+/** Where a block of text says how it ends, as in "|+", whether it keeps the
+ * blank lines after it as a part of it, and how far it is indented. */
+type Block = { mark: Span; keeps: boolean; depth: number };
 export type Scalar = Span & {
   kind: "scalar";
   value: string;
@@ -63,7 +63,10 @@ export function parse(text: string): Yaml | undefined {
   const block = (node: Syntax): Block | undefined => {
     if (node.name !== "BlockLiteral") return;
     const mark = /^[|>][\d+-]*/.exec(text.slice(node.from))![0];
-    return { mark: { from: node.from, to: node.from + mark.length }, keeps: mark.includes("+") };
+    const stated = /\d/.exec(mark)?.[0];
+    const first = /\n([ \t]*)[^\s]/.exec(text.slice(node.from))?.[1].length ?? 0;
+    const depth = stated ? (base(text, node.from) ?? 0) + Number(stated) : first;
+    return { mark: { from: node.from, to: node.from + mark.length }, keeps: mark.includes("+"), depth };
   };
   const other = (node: Syntax): Other => {
     const last = ending(node);
@@ -430,9 +433,18 @@ export function contentEnd(text: string, node: Yaml | Pair | Item) {
     lines.pop();
   const end = node.from + lines.join("\n").trimEnd().length;
   const note = /^[ \t]+#[^\r\n]*/.exec(text.slice(end));
-  const stop = end + (note?.[0].trimEnd().length ?? 0);
+  let longer = 0;
+  let stop = end + (note?.[0].trimEnd().length ?? 0);
+  // Spaces at the end of the line stay on it. In a text they are part of it.
+  stop += /^[ \t]*(?=\r?\n|$)/.exec(text.slice(stop))?.[0].length ?? 0;
+  const block = ends(value);
+  // A line of spaces belongs to the text if it is longer than its indentation.
+  if (block)
+    for (const line of text.slice(stop).matchAll(/\r?\n([ \t]*)(?=\r?\n|$)/gy))
+      if (line[1].length > block.depth) longer = line.index + line[0].length;
+  stop += longer;
   // All but the last of the line breaks that follow, which ends the text.
-  const blank = ends(value)?.keeps && /^[ \t]*(\r?\n[ \t]*(?=\r?\n))*/.exec(text.slice(stop));
+  const blank = block?.keeps && /^[ \t]*(\r?\n[ \t]*(?=\r?\n))*/.exec(text.slice(stop));
   return stop + (blank ? blank[0].length : 0);
 }
 

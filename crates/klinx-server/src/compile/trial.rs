@@ -30,7 +30,7 @@ use clinker_exec::{
 use clinker_plan::{
     config::{
         ConfigError, DlqConfig, DlqGranularity, IfExistsPolicy, MergeMode, NodeInput, NullOrder,
-        SinkConfig, SortFieldSpec, SourceConfig, SplitOversizeGroupPolicy,
+        Phase, SinkConfig, SortFieldSpec, SourceConfig, SplitOversizeGroupPolicy,
         path_template::{TemplateContext, resolve_output_path_templates_in_place},
         pipeline_node::{MatchMode, OnMiss},
     },
@@ -39,7 +39,7 @@ use clinker_plan::{
     security::validate_path,
 };
 use klinx_core::{
-    pipeline_view::{Timed, reads_source_count, relies_on_order, timed},
+    pipeline_view::{Timed, reads_source_count, relies_on_order, shared_reads, timed},
     snapshot::Needs,
 };
 use serde::{Deserialize, Serialize};
@@ -516,12 +516,15 @@ fn run(most: u64, pass: Pass, request: &Request, root: &Path) -> Outcome {
                 .and_then(|c| c.compile(&context).ok())
                 .is_none()
             {
-                for tap in &mut taps {
-                    tap.decimals.clear();
-                }
-                taps.retain(|tap| {
-                    attach(&request.text, &config, &stages, std::slice::from_ref(tap))
+                let fits = |taps: &[Tap]| {
+                    attach(&request.text, &config, &stages, taps)
                         .is_some_and(|c| c.compile(&context).is_ok())
+                };
+                taps.retain_mut(|tap| {
+                    fits(std::slice::from_ref(tap)) || {
+                        tap.decimals.clear();
+                        fits(std::slice::from_ref(tap))
+                    }
                 });
             }
             for (index, tap) in taps.iter().enumerate() {
@@ -1113,15 +1116,41 @@ fn stage(node: &PipelineNode) -> Stage {
     result
 }
 
+/// What can differ between two runs in the variables that a step sets before
+/// the others start (`phase: init`). Any step can read those, wherever it is.
+#[derive(Default)]
+struct Early {
+    /// Set by the order of records, or by a step that varies itself.
+    varies: HashSet<String>,
+    /// Set from what is new in every run, or by records that it decides.
+    timed: HashSet<String>,
+}
+
 /// Mark the stages whose records or values can differ between two runs over
 /// the same data, by the order the engine gives them or by what is new in every run.
 fn trace(config: &PipelineConfig, stages: &mut [Stage]) {
+    let mut early = Early::default();
+    // A step that sets such a variable can read another one.
+    loop {
+        let found = trace_with(config, stages, &early);
+        if found.varies.is_subset(&early.varies) && found.timed.is_subset(&early.timed) {
+            return;
+        }
+        early.varies.extend(found.varies);
+        early.timed.extend(found.timed);
+    }
+}
+
+/// As `trace`, with what is known of the variables set early. Returns what
+/// the steps that set them then make of them.
+fn trace_with(config: &PipelineConfig, stages: &mut [Stage], early: &Early) -> Early {
     struct Leaving {
         loose: bool,
         varies: bool,
         by_time: bool,
         timed: HashSet<String>,
     }
+    let mut found = Early::default();
     let mut known: HashMap<String, Leaving> = HashMap::new();
     // Stages may be declared in any order. Each is read after its inputs.
     for _ in 0..stages.len() {
@@ -1138,17 +1167,38 @@ fn trace(config: &PipelineConfig, stages: &mut [Stage]) {
             let framed = |i: &Input| stage.kind == Kind::Envelope && i.lookup;
             let loose = stage.inputs.iter().any(|i| !framed(i) && before(i).loose);
             let picks = stage.picks && stage.inputs.iter().any(|i| i.lookup && before(i).loose);
-            stage.varies = any(|l| l.varies) || (loose && stage.relies) || picks;
+            let variables = shared_reads(node);
+            stage.varies = any(|l| l.varies)
+                || (loose && stage.relies)
+                || picks
+                || !variables.is_disjoint(&early.varies);
             // Of a header record, only what it says of its document goes on.
             let arriving = stage.inputs.iter().flat_map(|i| {
                 let fields = before(i).timed.iter();
                 fields.filter(move |f| !framed(i) || f.starts_with("$doc."))
             });
             let arriving: HashSet<String> = arriving.cloned().collect();
-            let own = by_time(&node.value, &arriving, |name| {
+            // Known to this stage alone: a later one that reads it says so.
+            let read = variables.intersection(&early.timed).cloned();
+            let given: HashSet<String> = read.chain(arriving.iter().cloned()).collect();
+            let own = by_time(&node.value, &given, |name| {
                 known.get(name).map(|l| &l.timed)
             });
             stage.by_time = any(|l| l.by_time) || own.decides;
+            if let PipelineNode::Transform { config, .. } = &node.value
+                && config.phase == Phase::Init
+            {
+                let set = |all: &HashSet<String>, or: bool| {
+                    let names = own.sets.iter().chain(&own.clears);
+                    names
+                        .filter(|n| n.starts_with("$pipeline.") || n.starts_with("$source."))
+                        .filter(|n| or || all.contains(*n))
+                        .cloned()
+                        .collect::<Vec<_>>()
+                };
+                found.varies.extend(set(&HashSet::new(), stage.varies));
+                found.timed.extend(set(&own.sets, stage.by_time));
+            }
             let kept = arriving.into_iter().filter(|f| !own.clears.contains(f));
             let timed: HashSet<String> = kept.chain(own.sets.iter().cloned()).collect();
             let fields = |all: &HashSet<String>| {
@@ -1171,6 +1221,7 @@ fn trace(config: &PipelineConfig, stages: &mut [Stage]) {
             known.insert(stage.name.clone(), leaving);
         }
     }
+    found
 }
 
 /// What a stage makes of the time and the ids of the run, when these fields of
