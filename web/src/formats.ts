@@ -58,9 +58,13 @@ const kindsOf = (v: unknown) =>
     ? FORMS.filter(([type, is]) => type === "date" && is(v)).map(([type]) => type).concat("string")
     : typeof v === "boolean"
       ? ["bool"]
-      : Number.isInteger(v) && Math.abs(v as number) < 2 ** 63
-        ? ["int", "float"]
-        : ["float"];
+      : !Number.isInteger(v) || Math.abs(v as number) > 2 ** 64
+        ? ["float"]
+        // The browser rounds larger ones, so nobody can tell here whether
+        // Clinker takes them for whole numbers.
+        : Number.isSafeInteger(v)
+          ? ["int", "float"]
+          : ["any"];
 const formsOf = (v: unknown) => FORMS.filter(([, is]) => is(v as string)).map(([type]) => type);
 const textKinds = (v: unknown) => formsOf(v).concat("string");
 /** Clinker makes a number or a yes or no of any text in XML that looks like one,

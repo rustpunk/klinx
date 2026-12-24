@@ -218,7 +218,8 @@ export function scalar(value: string, text = false): string {
     !value.endsWith(" ") &&
     // The engine reads "_2024" as the number 2024.
     !/^[._]*\d/.test(value) &&
-    !/^\.(inf|nan)$/i.test(value) &&
+    // It also reads these as numbers without the dot that YAML asks for.
+    !/^\.?(inf|infinity|nan)$/i.test(value) &&
     !/^(true|false|null|yes|no|on|off|y|n|~)$/i.test(value);
   if (plain) return value;
   const typed = /^-?(\d+(\.\d+)?|\.\d+)$/.test(value) || /^(true|false)$/.test(value);

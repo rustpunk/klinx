@@ -37,6 +37,10 @@ const direct: [name: string, content: Sent, records: number, lines: string[]][] 
   ]],
   ["lined.jsonl", '{"id":1,"mixed":"a"}\n\n{"id":2,"mixed":7}\n', 2, ["format: ndjson", "{ name: mixed, type: any }"]],
   ["one.json", '{"id":1}', 1, ["format: ndjson"]],
+  // The browser rounds the large ones. The names are numbers to Clinker unless quoted.
+  ["inf.jsonl", '{"id":9223372036854775807,"nan":9007199254740993,"small":9007199254740991,"huge":1e300}\n', 1, [
+    'name: "inf"', "{ name: id, type: any }", '{ name: "nan", type: any }', "{ name: small, type: int }", "{ name: huge, type: float }",
+  ]],
   ["wrapped.json", '{"meta":{"n":1},"data":{"rows":[{"id":1,"day":"2026-01-31"}]}}', 1, ["format: object", "record_path: data.rows", "{ name: day, type: date }"]],
   ["shop.xml", '<?xml version="1.0"?><shop xmlns:p="u"><p:order id="7"><who vip="yes">Ann &amp; Co</who><total cur="EUR">12.5</total><tag>a</tag><tag>b</tag></p:order><p:order id="8"><who><![CDATA[Bo]]></who><total>3</total><e/></p:order></shop>', 2, [
     "record_path: shop/order", '{ name: id, source_name: "@id", type: int }', '{ name: who_vip, source_name: "who.@vip", type: { nullable: string } }', "{ name: total, type: float }", "{ name: tag, type: { nullable: string }, multiple: true }", "path: ./result.xml",

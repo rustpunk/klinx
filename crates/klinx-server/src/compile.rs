@@ -613,7 +613,7 @@ fn outputs(config: &mut PipelineConfig, channel: Option<&str>) -> Result<(), Str
         return Err("The pipeline has no output. A real run needs at least one.".into());
     }
     name_outputs(config, channel)?;
-    match (config.sink_configs()).find(|output| names_folder(Path::new(&output.path))) {
+    match (config.sink_configs()).find(|output| elsewhere::names_folder(&output.path)) {
         Some(output) => Err(format!(
             "The path of output {:?} names a folder and not a file.",
             output.name
@@ -641,11 +641,6 @@ fn unwritable(config: &PipelineConfig, root: &Path, channel: Option<&str>) -> Ve
         .filter(|one| one.severity == clinker_core_types::Severity::Error)
         .map(|one| format!("{} {}", one.code, one.message))
         .collect()
-}
-
-/// The engine takes the last part of a path for the file, also before a `/`.
-fn names_folder(path: &Path) -> bool {
-    path.file_name().is_none()
 }
 
 fn evaluate_with(

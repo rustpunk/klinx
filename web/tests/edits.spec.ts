@@ -440,7 +440,7 @@ test("a new step reads from a step whose name needs quotes", () => {
 });
 
 test("text that looks like a number is quoted", () => {
-  for (const value of [".5", ".inf", ".NaN"]) expect(scalar(value, true)).toBe(`"${value}"`);
+  for (const value of [".5", ".inf", ".NaN", "inf", "Infinity", "nan", "-inf"]) expect(scalar(value, true)).toBe(`"${value}"`);
   expect(scalar(".5")).toBe(".5");
   expect(scalar("./file.csv", true)).toBe("./file.csv");
 });

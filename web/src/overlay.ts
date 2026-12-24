@@ -5,6 +5,7 @@ import type { Setting } from "./pipeline";
 import { at, insertPair, onOneLine, pair, parse, removePair, scalar, setKey, string } from "./yaml";
 
 const KEYS = ["vars", "static"];
+const TABS = /^ *\t/m;
 
 /** The file of a channel that changes nothing yet. */
 export const blank = (target: string) => `channel:\n  target: ${scalar(target, true)}\n`;
@@ -14,6 +15,8 @@ export const own = (text: string, name: string) => string(parse(text), ...KEYS, 
 
 /** Give a variable another value. Its type has to be that of the pipeline. */
 export function give(text: string, { name, type }: Setting, value: string): Edit {
+  // YAML has no tabs before a line, so what the file says is not known.
+  if (TABS.test(text)) return;
   const isText = type === "string";
   const given = isText ? value : value.trim();
   let node = parse(text);
@@ -37,6 +40,7 @@ export function give(text: string, { name, type }: Setting, value: string): Edit
 
 /** Leave a variable to the pipeline and the groups again. */
 export function release(text: string, name: string): Edit {
+  if (TABS.test(text)) return;
   const root = parse(text);
   const path = [...KEYS, name];
   // Nothing may be left empty, so the outermost part that holds only this goes.

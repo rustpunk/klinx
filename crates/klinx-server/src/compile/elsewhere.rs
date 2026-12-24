@@ -156,16 +156,36 @@ fn put_back(text: &str, slash: &str) -> String {
     result + rest
 }
 
+/// Whether a path leaves no name for a file, as `Z:\` and `in/..` do. The engine
+/// takes the last part for the file, also before a `/`.
+pub(super) fn names_folder(place: &str) -> bool {
+    let place = place.trim_start_matches("./");
+    // The letter of a drive is no folder, nor are the two names of a share.
+    let below = if let Some(drive) = place.strip_prefix(DRIVE) {
+        drive.split_once('/').map_or("", |(_, below)| below)
+    } else if let Some(share) = place.strip_prefix(SHARE) {
+        share.splitn(3, '/').nth(2).unwrap_or("")
+    } else {
+        place.strip_prefix(TOP).unwrap_or(place)
+    };
+    let below = below.trim_start_matches(ABOVE);
+    std::path::Path::new(below).file_name().is_none()
+}
+
 /// The name of a file for the rules of a test. The functions that take a path
-/// apart go by `/` on this machine, so the last part of a Windows path follows
-/// one. `shown` writes it as Windows does.
+/// apart go by `/` on this machine, so the last two parts of a Windows path
+/// follow one: its file and the folder of that. `shown` writes it as Windows
+/// does.
 #[cfg(any(test, feature = "debugger"))]
 pub(super) fn for_rules(place: &str) -> String {
     let mut name = outside(place);
-    if (place.contains(DRIVE) || place.contains(SHARE))
-        && let Some(at) = name.rfind('\\')
-    {
-        name.replace_range(at..=at, "/");
+    if place.contains(DRIVE) || place.contains(SHARE) {
+        let ends: Vec<_> = name.rmatch_indices('\\').map(|(at, _)| at).collect();
+        // The first two belong to the name of a share.
+        let within = |at: &&usize| **at > 1;
+        for &at in ends.iter().filter(within).take(2) {
+            name.replace_range(at..=at, "/");
+        }
     }
     name
 }
@@ -173,11 +193,22 @@ pub(super) fn for_rules(place: &str) -> String {
 /// JSON with the names that `for_rules` gave these places written as they are.
 #[cfg(any(test, feature = "debugger"))]
 pub(super) fn shown(json: Vec<u8>, places: &[String]) -> Vec<u8> {
-    let names = places.iter().filter_map(|place| {
-        let (used, real) = (for_rules(place), outside(place));
-        (used != real).then(|| [used, real].map(|name| name.replace('\\', r"\\")))
-    });
-    let names: Vec<_> = names.collect();
+    let mut names = Vec::new();
+    for place in places {
+        let pair = [for_rules(place), outside(place)];
+        if pair[0] == pair[1] {
+            continue;
+        }
+        let cut = |name: &String| name.rfind(['/', '\\']).unwrap_or(0);
+        let folder = [0, 1].map(|i| pair[i][..cut(&pair[i])].to_owned());
+        names.push(pair.map(|name| name.replace('\\', r"\\")));
+        // The folder alone is only taken for one if it is all of a value,
+        // because it can be the beginning of others.
+        let folder = folder.map(|name| format!("\"{}\"", name.replace('\\', r"\\")));
+        if folder[0] != folder[1] && !names.contains(&folder) {
+            names.push(folder);
+        }
+    }
     if names.is_empty() {
         return json;
     }
@@ -274,6 +305,43 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_path_without_a_name_for_a_file_is_told_in_any_place() {
+        for path in [
+            "/",
+            "//",
+            "/.",
+            ".",
+            "..",
+            "in/..",
+            "../",
+            "",
+            r"..\",
+            r"z:\.",
+            r"Z:\",
+            "Z:/",
+            r"\\srv\share",
+            r"\\srv\share\",
+            r"\\srv\share\.",
+            r"\\srv",
+        ] {
+            assert!(names_folder(&inside(path)), "{path}");
+        }
+        for path in [
+            "/a",
+            "/a/",
+            "a.csv",
+            "./a",
+            "../a",
+            r"..\a",
+            r"Z:\a",
+            r"Z:\in\",
+            r"\\srv\share\a",
+        ] {
+            assert!(!names_folder(&inside(path)), "{path}");
+        }
+    }
+
+    #[test]
     fn a_path_elsewhere_has_a_place_and_gets_its_name_back() {
         for (path, place) in [
             (
@@ -312,11 +380,20 @@ mod tests {
             let used = for_rules(&place);
             assert_eq!(inside(&used), place);
             let (folder, name) = path.rsplit_once('\\').unwrap();
-            assert_eq!(used, format!("{folder}/{name}"));
-            let record = serde_json::json!({ "from": used }).to_string().into_bytes();
+            let (used_folder, used_name) = used.rsplit_once('/').unwrap();
+            assert_eq!(used_name, name);
             assert_eq!(
-                shown(record, &[place.into_owned()]),
-                serde_json::json!({ "from": path }).to_string().into_bytes()
+                std::path::Path::new(used_folder).file_name().unwrap(),
+                folder.rsplit_once('\\').map_or(folder, |(_, last)| last)
+            );
+            let record = |name: &str, folder: &str| {
+                serde_json::json!({ "from": name, "in": folder, "note": format!("{used_folder}/x") })
+                    .to_string()
+                    .into_bytes()
+            };
+            assert_eq!(
+                shown(record(&used, used_folder), &[place.into_owned()]),
+                record(path, folder)
             );
         }
         for path in [

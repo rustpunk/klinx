@@ -276,6 +276,8 @@ export function ChooseChannel({ host, opened, chosen, onChoose, onCheck, onClose
 }
 
 const NAME = /^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$/;
+/** Windows keeps these for devices, also with an ending. */
+const KEPT = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i;
 
 /** Name a new channel for this pipeline, and say what is known about it. */
 function NewChannel({ host, opened, onBack, onMade }: { host: Host; opened: Opened; onBack: () => void; onMade: (id: string) => void }) {
@@ -285,7 +287,7 @@ function NewChannel({ host, opened, onBack, onMade }: { host: Host; opened: Open
   const [problem, setProblem] = useState("");
   const name = id.trim();
   const given = labels.map(([k, v]): [string, string] => [k.trim(), v.trim()]).filter(([k, v]) => k || v);
-  const wrong = name && !NAME.test(name) ? "Use letters without accents, numbers, _ and -. A dot can stand between two parts." : undefined;
+  const wrong = name && !NAME.test(name) ? "Use letters without accents, numbers, _ and -. A dot can stand between two parts." : KEPT.test(name) ? "Windows does not allow a folder of this name." : undefined;
   const half = given.some(([k, v]) => !k || !v);
   const twice = given.find(([k], i) => given.findIndex(([other]) => other === k) < i)?.[0];
   const put = (at: number, next: [string, string]) => setLabels((all) => all.map((l, i) => (i === at ? next : l)));

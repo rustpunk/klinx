@@ -765,6 +765,10 @@ mod tests {
             (sink("o", "./{nope}.csv"), Some("nope")),
             (sink("o", "./{timestamp}.csv"), None),
             (sink("o", "."), Some("names a folder")),
+            (sink("o", "/"), Some("names a folder")),
+            (sink("o", r"Z:\"), Some("names a folder")),
+            (sink("o", r"\\srv\share"), Some("names a folder")),
+            (sink("o", r"\\srv\share\o.csv"), None),
             (String::new(), Some("no output")),
         ] {
             let text = format!(

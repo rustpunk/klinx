@@ -16,7 +16,7 @@
 //! cannot. The engine measures the memory of its whole process, so each run has
 //! a worker of its own and starts from the same place.
 use super::channels::Unread;
-use super::elsewhere::{at_top, for_rules, inside, outside, outside_json, shown};
+use super::elsewhere::{at_top, for_rules, inside, names_folder, outside, outside_json, shown};
 use super::*;
 use clinker_exec::{
     dlq::{DlqArtifact, DlqBucketTarget, DlqRowWriter, DlqSink},
@@ -796,7 +796,7 @@ impl Data<'_> {
         }
         for path in errors_files(config) {
             Files::folder(Path::new(path))?;
-            if names_folder(Path::new(path)) {
+            if names_folder(path) {
                 let _ = std::fs::create_dir_all(path);
             }
         }
@@ -1811,7 +1811,7 @@ impl DlqRowWriter for Rejected {
             // The file is made for its first record, so it is checked then.
             None => {
                 if target.path != Path::new(UNLISTED) {
-                    if names_folder(target.path) {
+                    if names_folder(&target.path.to_string_lossy()) {
                         return Err(PipelineError::Config(ConfigError::Validation(format!(
                             "The errors file {:?} names a folder and not a file.",
                             target.path

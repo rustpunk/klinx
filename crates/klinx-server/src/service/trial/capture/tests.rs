@@ -1855,7 +1855,7 @@ fn rules_can_take_the_name_out_of_a_windows_path() {
     let text = found_by("glob: 'Z:\\in\\*.csv'")
         .replace(
             "emit from = $source.file",
-            "let whole = $source.file\n        emit from = whole\n        emit name = whole.file_name()",
+            "let whole = $source.file\n        emit from = whole\n        emit name = whole.file_name()\n        emit folder = whole.parent_name()\n        emit way = whole.parent()",
         )
         .replace("path: ./out.csv", "path: 'Z:\\out\\{source_file}.csv'");
     let files = [upload("a.csv", "id\n1\n")];
@@ -1869,7 +1869,9 @@ fn rules_can_take_the_name_out_of_a_windows_path() {
     let rows = given.rows("mine", &[], None, 0, 9).unwrap();
     let cells = rows["rows"][0]["cells"].as_array().unwrap();
     assert!(cells.contains(&json!("Z:\\in\\a.csv")), "{cells:?}");
-    assert!(cells.contains(&json!("a.csv")), "{cells:?}");
+    for part in ["a.csv", "in", "Z:\\in"] {
+        assert!(cells.contains(&json!(part)), "{cells:?}");
+    }
 }
 
 #[test]

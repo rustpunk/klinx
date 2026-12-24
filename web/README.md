@@ -36,6 +36,8 @@ npm test        # editing rules, then every screen against the real server
 | `outputs.ts` | The formats an output can write, and the settings each one needs |
 | `ChannelCheck.tsx` | Checking a draft for many channels, a part at a time |
 | `Channels.tsx`, `overlay.ts` | Choosing, adding and changing a channel, and edits to the text of its file |
+| `SchemaBench.tsx`, `SchemaFields.tsx`, `schemas.ts` | A shared schema file, its fields, and what a change does to the pipelines that use it |
+| `renames.ts` | Where a renamed field is used in a pipeline |
 | `YamlPane.tsx` | The YAML, with each stage's counts above it |
 | `Details.tsx` | Records, one record, fields and the effect of a change |
 | `Git.tsx`, `Versions.tsx`, `Repositories.tsx` | Commit and push, earlier versions, linked accounts |

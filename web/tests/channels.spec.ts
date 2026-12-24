@@ -320,6 +320,8 @@ test("a new channel is added and set up without YAML", async ({ page }) => {
     const id = dialog.getByLabel("Name", { exact: true });
     await id.fill("Köln");
     await expect(dialog).toContainText("Use letters without accents");
+    await id.fill("nul.north");
+    await expect(dialog).toContainText("Windows does not allow a folder of this name.");
     await id.fill(name(1));
     await press("Add channel");
     await expect(dialog.getByRole("alert")).toContainText("There is a channel or a folder of that name already.");
@@ -376,4 +378,5 @@ test("a value of a channel changes only its own characters", () => {
   const block = "vars:\n  static:\n    unit:\n      type: string\n      default: | # why\n        yes\n# end\n";
   expect(give(block, unit, "no")).toBe('vars:\n  static:\n    unit:\n      type: string\n      default: "no" # why\n# end\n');
   expect(give("channel: { target: daily }\nvars: 3\n", least, "3")).toBeUndefined();
+  expect(give("channel:\n\ttarget: daily\n", least, "3")).toBeUndefined();
 });

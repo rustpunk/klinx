@@ -34,6 +34,8 @@ const MAX_TEXT: usize = 1024 * 1024;
 const TURN: usize = 200;
 const TOO_MUCH: &str = "Checking it takes more time or memory than there is here.";
 const BESIDE: &str = "Klinx could not read all the other pipelines that it runs.";
+const GROUPS: &str = "Klinx could not read the files of the groups. One is not in UTF-8, or together they are longer than 1 MiB.";
+const OWN: &str = "Klinx could not read its files. One is not in UTF-8, or they are longer than 1 MiB with those of the groups.";
 
 impl Shelf {
     pub(crate) fn new(editable: bool) -> Self {
@@ -718,18 +720,23 @@ fn common(
         }
     }
     let settings = toml::to_string(&settings).map_err(|_| Error::Unavailable)?;
+    room.1 = (room.1.checked_sub(settings.len())).ok_or(Error::Unavailable)?;
     let path = (checkout.document.path.as_str().strip_prefix(root))
         .ok_or(Error::NotFound)?
         .to_owned();
-    let mut wanted = Vec::new();
+    let mut files = BTreeMap::new();
     if let Some(groups) = groups {
         match (checkout.store).tree(&format!("{root}{groups}"), ".group.yaml", MAX_BESIDE) {
             Ok((found, link)) => {
                 let own = |path: &String| Some(path.strip_prefix(root)?.to_owned());
-                wanted.extend(found.iter().filter_map(own));
                 flaw = (link.as_ref().and_then(own)).map(|link| {
                     Flaw::sure(format!("The groups cannot be read. {link} is a link, and Clinker takes only files there."))
                 });
+                // With a flaw no worker looks at them.
+                match texts(checkout, root, found.iter().filter_map(own).collect(), room) {
+                    Ok(found) => files = found,
+                    Err(_) => flaw = flaw.or_else(|| Some(Flaw::unsure(GROUPS))),
+                }
             }
             Err(Error::NotFound) => {}
             Err(Error::InvalidPath) => {
@@ -740,6 +747,7 @@ fn common(
             Err(error) => return Err(error),
         }
     }
+    let mut wanted = Vec::new();
     for other in beside {
         match pipelines.get(other) {
             Some(path) if path.is_empty() => {
@@ -753,8 +761,7 @@ fn common(
             _ => {}
         }
     }
-    room.1 = (room.1.checked_sub(settings.len())).ok_or(Error::Unavailable)?;
-    let mut files = texts(checkout, root, wanted, room)?;
+    files.extend(texts(checkout, root, wanted, room)?);
     // The engine also reads the shared steps of those pipelines.
     let calls = |path: &String| {
         files
@@ -812,7 +819,19 @@ fn texts(
     Ok(files)
 }
 
+/// Whether Windows keeps this name for a device, also with an ending. A folder
+/// of that name cannot be checked out there.
+fn kept_by_windows(id: &str) -> bool {
+    let stem = id.split('.').next().unwrap_or(id).to_ascii_lowercase();
+    match stem.as_str() {
+        "con" | "prn" | "aux" | "nul" => true,
+        name => (name.strip_prefix("com").or(name.strip_prefix("lpt")))
+            .is_some_and(|rest| matches!(rest.as_bytes(), [b'1'..=b'9'])),
+    }
+}
+
 /// The parts of the index that `own_part` needs.
+#[derive(Clone)]
 struct Named {
     id: String,
     folder: String,
@@ -884,7 +903,14 @@ pub(super) fn select(
         channel.files.clear();
     }
     common.flaw = flaw.or(common.flaw);
-    Ok(common.with(own_part(checkout, &root, channel, &mut room)?))
+    let own = own_part(checkout, &root, channel.clone(), &mut room).or_else(|_| {
+        // Its files are none that can be read, or too long with those of the
+        // groups.
+        common.flaw.get_or_insert_with(|| Flaw::unsure(OWN));
+        channel.files.clear();
+        own_part(checkout, &root, channel, &mut room)
+    })?;
+    Ok(common.with(own))
 }
 
 /// What is wrong for some channels, or worth knowing.
@@ -975,7 +1001,7 @@ pub(super) fn check(
                 break;
             }
             Err(_) => {
-                let problem = Verdict::Unsure("Its files could not be read.".into());
+                let problem = Verdict::Unsure(OWN.into());
                 verdicts.push((id, Some(problem)));
                 continue;
             }
@@ -1175,7 +1201,10 @@ pub(super) fn create(
     if !checkout.channels.as_ref().is_some_and(|all| all.editable) {
         return Err(Error::Forbidden);
     }
-    if clinker_plan::resources::LogicalResourceId::parse(id).is_err() || id.len() > 200 {
+    if clinker_plan::resources::LogicalResourceId::parse(id).is_err()
+        || id.len() > 200
+        || kept_by_windows(id)
+    {
         return Err(Error::InvalidRequest);
     }
     let found = with(checkout, read, |index, pipeline| {
@@ -1671,6 +1700,53 @@ mod tests {
         let unsure = ("t00001".into(), "unsure".into(), BESIDE.into());
         assert_eq!(found, [unsure]);
         assert_eq!(flaw, Some(Flaw::unsure(BESIDE)));
+    }
+
+    #[test]
+    fn groups_that_cannot_be_read_do_not_stop_a_check() {
+        let few = Workspace::new(2);
+        fs::create_dir_all(few.root.join("etl/group/north")).unwrap();
+        let file = few.root.join("etl/group/north/gold.group.yaml");
+        let long = |size| {
+            format!(
+                "group: {{ name: gold, targets: {{ pipelines: [daily] }} }}\n{}",
+                "#".repeat(size)
+            )
+        };
+        fs::write(&file, long(1024)).unwrap();
+        assert_eq!(told(&few), (vec![], None));
+        let all = |reason: &str| {
+            let told = |id: &str| (id.to_owned(), "unsure".to_owned(), reason.to_owned());
+            vec![told("t00000"), told("t00001")]
+        };
+        for text in [
+            long(MAX_TEXT).into_bytes(),
+            b"group: { name: \"\xff\" }\n".to_vec(),
+        ] {
+            fs::write(&file, text).unwrap();
+            assert_eq!(told(&few), (all(GROUPS), Some(Flaw::unsure(GROUPS))));
+        }
+        // Two that fit alone and not together.
+        fs::write(&file, long(MAX_TEXT / 2)).unwrap();
+        few.write("group/north/silver.group.yaml", &long(MAX_TEXT / 2));
+        assert_eq!(told(&few), (all(GROUPS), Some(Flaw::unsure(GROUPS))));
+        // Nor is there room for the files of a channel beside them.
+        fs::remove_file(few.root.join("etl/group/north/silver.group.yaml")).unwrap();
+        let own = format!("channel: {{ target: daily }}\n{}", "#".repeat(MAX_TEXT / 2));
+        few.write("channel/t00001/daily.channel.yaml", &own);
+        let (found, flaw) = told(&few);
+        assert_eq!(found, [("t00001".into(), "unsure".into(), OWN.into())]);
+        assert_eq!(flaw, Some(Flaw::unsure(OWN)));
+    }
+
+    #[test]
+    fn a_channel_has_no_name_that_windows_keeps() {
+        for id in ["con", "NUL", "aux.north", "com1", "Lpt9.x"] {
+            assert!(kept_by_windows(id), "{id}");
+        }
+        for id in ["north", "console", "com", "com0", "com10", "x.nul"] {
+            assert!(!kept_by_windows(id), "{id}");
+        }
     }
 
     #[test]
