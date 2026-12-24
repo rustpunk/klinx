@@ -9,6 +9,7 @@ This file is lightweight architecture/change memory for future agents. It should
 - **Graph, lineage, layout and YAML patching moved from `klinx` to `klinx-core`.** The desktop keeps executor-backed recovery and reads views through `pipeline_view/mod.rs`. `klinx-api` holds the workspace contract both clients use.
 - **Inspector note edits never rebuild a stage or the document.** `yaml_patch` finds the changed entry with the YAML event parser, checks the result by parsing it, and otherwise refuses with a message. `serialize_yaml_full` is gone.
 - **`klinx-server` hosts workspaces on Linux** with demo, local and OpenID Connect modes. Guide: [../server.md](../server.md).
+- **`GitOps` gained two groups of methods.** Branch switching, stashes and conflict inspection serve the desktop. Hosted clone, fetch and push, plus single-file review, commit, branch and history operations, serve private Linux checkouts. The backend is still the `git` CLI.
 - **All Clinker crates are pinned to `81ab4737c`.**
 - **TLS, signatures and token encryption use `graviola`**, which is Rust and assembly with no C build step. It needs AVX2 and ADX on x86.
 

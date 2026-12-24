@@ -227,7 +227,12 @@ pub(super) async fn composition(
                 if github::actions::reference(checkout)? != request.git_ref {
                     return Err(Error::StaleInputs);
                 }
-                let catalog = pipelines::catalog(host, checkout)?;
+                let mut catalog = pipelines::catalog(host, checkout)?.to_vec();
+                // A file created at an assigned destination is selectable, so
+                // its history is part of the same operator grant.
+                if checkout.remote.is_none() {
+                    catalog.extend(checkout.creatable.iter().cloned());
+                }
                 if !catalog.contains(&request.document.path)
                     || paths.iter().any(|path| !catalog.contains(path))
                 {

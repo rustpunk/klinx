@@ -122,7 +122,10 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
             .transpose()?;
         let mut pipelines = vec![path.clone()];
         if index == 0 && args[0] == "--local" {
-            pipelines.push(WorkspacePath::try_from("catalog.yaml")?);
+            let catalog = WorkspacePath::try_from("catalog.yaml")?;
+            if catalog != path {
+                pipelines.push(catalog);
+            }
         }
         if let Some(config) = &oidc {
             for extra in &config.accounts[index].pipelines {

@@ -542,12 +542,14 @@ async fn save(
     headers: HeaderMap,
     Json(request): Json<klinx_api::v1::Save>,
 ) -> Result<impl IntoResponse> {
-    let checkout = github::checkout::accessible(&host, &headers).await?;
-    if checkout.document != request.document {
+    let checkout = host.checkout(&headers)?;
+    let guard = github::actions::review_lock(&checkout).await?;
+    let active = github::checkout::accessible(&host, &headers).await?;
+    if !Arc::ptr_eq(&active, &checkout) || checkout.document != request.document {
         return Err(Error::Forbidden.into());
     }
     blocking(move || {
-        let _guard = github::actions::lock(&checkout)?;
+        let _guard = guard;
         if github::actions::reference(&checkout)? != request.git_ref {
             return Err(Error::StaleInputs);
         }

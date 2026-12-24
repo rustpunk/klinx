@@ -444,27 +444,10 @@ async fn run(
     let remote = active.remote.as_ref().ok_or(Error::Forbidden)?;
     // A cancelled HTTP request must not unlock an active blocking Git job.
     // Incoming changes also stay locked through the final provider check.
-    // A ref refresh after a fast-forward can overlap the next fetch or pull.
-    // Wait for the descriptor before authorization and snapshot validation.
+    // The event watcher or a ref refresh can briefly hold the descriptor.
+    // Wait for it before authorization and snapshot validation.
     // The operation itself still runs at most once.
-    let guard = Arc::new(
-        if matches!(
-            action,
-            Action::Status
-                | Action::Branches
-                | Action::ReviewSwitch(_)
-                | Action::Preview(_)
-                | Action::ConflictSource(_)
-                | Action::Stashes(_)
-                | Action::IndexSource(_)
-                | Action::Fetch
-                | Action::Pull(_)
-        ) {
-            review_lock(&active).await?
-        } else {
-            lock(&active)?
-        },
-    );
+    let guard = Arc::new(review_lock(&active).await?);
     // The user may have returned to the assigned workspace while waiting.
     // Check both sides of the asynchronous provider lookup.
     if !Arc::ptr_eq(&host.checkout(&headers)?, &active) {

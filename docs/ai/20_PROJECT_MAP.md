@@ -36,10 +36,13 @@
 | Module | Purpose | Important APIs | Tests | Confidence |
 | --- | --- | --- | --- | --- |
 | `lib.rs` | Public exports and crate purpose | reexports `GitCliOps`, `GitOps`, types, provider helpers | doctest target exists | High |
-| `ops.rs` | Stable git operation trait and error type | `GitOps`, `GitError` | consumed by backend/UI | High |
+| `ops.rs` | Git operation trait and error type | `GitOps`, `GitError`; branch switch, stash and conflict methods for the desktop; private checkout methods (`pipeline_*`, `yaml_*`, hosted clone, fetch and push) for the Linux server | consumed by desktop and server | High |
 | `gix_backend.rs` | CLI-backed git implementation | `GitCliOps::{discover, discover_with_binary, root}` | parse/status/discover/log/blame tests | High |
+| `gix_backend/pipeline.rs`, `gix_backend/pipeline/` | Reviewed single-file commit, branch switch and fast-forward on private Linux checkouts | reached through `GitOps` | in-file tests | High |
+| `gix_backend/hosted.rs` | Authenticated clone, fetch and push for GitHub and Tangled | reached through `GitOps` | in-file tests | High |
+| `gix_backend/limited.rs` | Deadline, output cap and process group shutdown for private Git commands | crate-internal | `limited/tests.rs` | High |
 | `provider.rs` | Remote/provider parsing and PR creation | `detect_provider`, `parse_remote_url`, `create_pr` | provider URL tests | High |
-| `types.rs` | Status/branch/log/blame DTOs | `RepoStatus`, `FileStatus`, `StatusKind`, `CommitInfo` | used in backend/UI | High |
+| `types.rs` | Status, branch, log, blame, stash, conflict and private checkout DTOs | `RepoStatus`, `FileStatus`, `StatusKind`, `CommitInfo`, `StashEntry`, `ConflictEntry`, `PipelineStatus`, `Incoming`, `YamlRevision` | used in desktop and server | High |
 
 ## Architecturally Important External Dependencies
 

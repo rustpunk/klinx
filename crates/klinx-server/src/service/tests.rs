@@ -1077,6 +1077,23 @@ async fn composition_history_requires_each_grant_and_selected_definition_revisio
 }
 
 #[tokio::test]
+async fn composition_history_accepts_files_created_at_assigned_destinations() {
+    let path = "leaf.comp.yaml";
+    let host = TestHost::with_destinations(true, &[], &[path]);
+    let (cookie, _) = host
+        .post("/api/v1/session", json!({"token":"first"}), "", 200)
+        .await;
+    let (_, opened) = host.post("/api/v1/open", json!({}), &cookie, 200).await;
+    let request =
+        |path: &str| json!({"document":opened["document"]["id"],"contracts":[path],"target":path});
+    let endpoint = "/api/v1/git/composition";
+    host.post(endpoint, request("private.comp.yaml"), &cookie, 403)
+        .await;
+    let (_, list) = host.post(endpoint, request(path), &cookie, 200).await;
+    assert_eq!(list, json!({"revisions":[],"details":[]}));
+}
+
+#[tokio::test]
 async fn events_stream_checks_access_and_releases_slots_on_drop() {
     use futures_core::Stream;
     use std::{future::poll_fn, pin::Pin};

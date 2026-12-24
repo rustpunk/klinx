@@ -1,6 +1,5 @@
 //! Linux-only transport for private, operator-managed checkouts.
 use super::{GitCliOps, GitError, GitOps, HostedRepository};
-use rustix::process::{Pid, Signal, kill_process_group};
 use std::fs::DirBuilder;
 use std::os::unix::{fs::DirBuilderExt, process::CommandExt};
 use std::path::Path;
@@ -243,9 +242,7 @@ fn run(cmd: &mut Command, timeout: Duration) -> Result<(), GitError> {
             Ok(Some(_)) => return Err(failed()),
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
             _ => {
-                let _ = kill_process_group(Pid::from_child(&child), Signal::KILL);
-                let _ = child.kill();
-                let _ = child.wait();
+                super::limited::stop(&mut child);
                 return Err(failed());
             }
         }

@@ -83,10 +83,8 @@ pub(crate) fn yaml_node_positions(yaml: &str, config: &PipelineConfig) -> Option
     let mut starts = Vec::with_capacity(nodes.len());
     for node in nodes {
         let offset = node.referenced.span().byte_offset()? as usize;
-        let start = line_start(yaml, offset)?;
-        if starts.last().is_some_and(|last| *last >= start)
-            || !yaml[start..].trim_start_matches(' ').starts_with("- ")
-        {
+        let start = marker_start(yaml, line_start(yaml, offset)?)?;
+        if starts.last().is_some_and(|last| *last >= start) {
             return None;
         }
         starts.push(start);
@@ -170,6 +168,29 @@ pub fn splice_yaml_node_block(yaml: &str, range: YamlNodeRange, replacement: &st
 
 fn line_start(text: &str, offset: usize) -> Option<usize> {
     Some(text.get(..offset)?.rfind('\n').map_or(0, |idx| idx + 1))
+}
+
+/// Find the line that holds a node's `-` marker. The marker can stand alone
+/// above the mapping, separated only by blank lines and comments.
+fn marker_start(yaml: &str, node_line: usize) -> Option<usize> {
+    let indent = |line: &str| line.len() - line.trim_start_matches(' ').len();
+    let node = &yaml[node_line..];
+    if node.trim_start_matches(' ').starts_with("- ") {
+        return Some(node_line);
+    }
+    let mut start = node_line;
+    for line in yaml[..node_line].split_inclusive('\n').rev() {
+        start -= line.len();
+        let content = line.trim();
+        if content.is_empty() || content.starts_with('#') {
+            continue;
+        }
+        let rest = line.trim_start_matches(' ').strip_prefix('-')?;
+        let alone = rest.trim().is_empty()
+            || (rest.starts_with([' ', '\t']) && rest.trim_start().starts_with('#'));
+        return (alone && indent(line) < indent(node)).then_some(start);
+    }
+    None
 }
 
 fn line_number_at(text: &str, offset: usize) -> usize {
@@ -334,6 +355,16 @@ nodes:
                 "block for {name} should contain its name: {block}"
             );
         }
+    }
+
+    #[test]
+    fn yaml_ranges_include_a_marker_on_its_own_line() {
+        let yaml = "pipeline:\n  name: p\nnodes:\n  -  # first\n    # note\n    type: source\n    name: src\n    config:\n      name: src\n      type: csv\n      path: ./in.csv\n      schema:\n        - { name: id, type: string }\n  - type: sink\n    name: out\n    input: src\n    config:\n      name: out\n      type: csv\n      path: ./out.csv\n";
+        let config = parse_config(yaml).expect("fixture parses");
+        let ranges = compute_yaml_node_ranges(yaml, &config);
+        assert_eq!(ranges.len(), 2);
+        assert_eq!((ranges["src"].start_line, ranges["src"].end_line), (4, 13));
+        assert_eq!((ranges["out"].start_line, ranges["out"].end_line), (14, 20));
     }
 
     #[test]

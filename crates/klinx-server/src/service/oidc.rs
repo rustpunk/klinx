@@ -8,7 +8,7 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use reqwest::{Client, RequestBuilder, Url};
 use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
-use std::{collections::HashSet, path::PathBuf};
+use std::{borrow::Cow, collections::HashSet, path::PathBuf};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -281,7 +281,14 @@ impl Provider {
         })
     }
 
-    async fn complete(&self, host: &Host, headers: &HeaderMap, query: &str) -> Option<String> {
+    /// `None` means that no attempt of this browser matched, so its login
+    /// cookie must survive. `Some(None)` is a matched attempt that failed.
+    async fn complete(
+        &self,
+        host: &Host,
+        headers: &HeaderMap,
+        query: &str,
+    ) -> Option<Option<String>> {
         let mut params = HashMap::new();
         let mut url = Url::parse(&self.callback).ok()?;
         url.set_query(Some(query));
@@ -301,6 +308,16 @@ impl Provider {
             }
             requests.remove(state.as_ref())?
         };
+        Some(self.exchange(host, headers, &params, pending).await)
+    }
+
+    async fn exchange(
+        &self,
+        host: &Host,
+        headers: &HeaderMap,
+        params: &HashMap<Cow<'_, str>, Cow<'_, str>>,
+        pending: Pending,
+    ) -> Option<String> {
         if pending.expires <= Instant::now()
             || params.contains_key("error")
             || params.get("iss").is_some_and(|v| v != &self.issuer)
@@ -391,12 +408,14 @@ pub(super) async fn callback(
     headers: HeaderMap,
     RawQuery(query): RawQuery,
 ) -> Response {
-    let session = match (&host.provider, query) {
+    let attempt = match (&host.provider, query) {
         (Some(provider), Some(q)) if q.len() <= 8192 && host.matches_host(&headers) => {
             provider.complete(&host, &headers, &q).await
         }
         _ => None,
     };
+    let consumed = attempt.is_some();
+    let session = attempt.flatten();
     let mut response = Redirect::to(if session.is_some() {
         "/"
     } else {
@@ -406,16 +425,20 @@ pub(super) async fn callback(
     let out = response.headers_mut();
     out.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
     out.insert(header::REFERRER_POLICY, "no-referrer".parse().unwrap());
-    out.append(
-        header::SET_COOKIE,
-        format!(
-            "{}=; Path=/api/oidc/callback; Max-Age=0; HttpOnly; SameSite=Lax{}",
-            binding_name(&host),
-            host.cookie_flags()
-        )
-        .parse()
-        .unwrap(),
-    );
+    // Another site can open this URL. Only a matched attempt may end the
+    // sign-in that this browser has in progress.
+    if consumed {
+        out.append(
+            header::SET_COOKIE,
+            format!(
+                "{}=; Path=/api/oidc/callback; Max-Age=0; HttpOnly; SameSite=Lax{}",
+                binding_name(&host),
+                host.cookie_flags()
+            )
+            .parse()
+            .unwrap(),
+        );
+    }
     if let Some(cookie) = session {
         out.append(header::SET_COOKIE, cookie.parse().unwrap());
     }
@@ -441,6 +464,60 @@ mod tests {
         ] {
             assert!(endpoint(url, None).is_none());
         }
+    }
+
+    #[tokio::test]
+    async fn an_unmatched_callback_leaves_the_sign_in_attempt_alone() {
+        let url = |path: &str| Url::parse(&format!("http://127.0.0.1:9/{path}")).unwrap();
+        let provider = Provider {
+            group_roles: roles::GroupRoles::default(),
+            http: Client::new(),
+            issuer: "http://127.0.0.1:9".into(),
+            client_id: "klinx".into(),
+            callback: "http://127.0.0.1:5555/api/oidc/callback".into(),
+            authorize: url("authorize"),
+            token: url("token"),
+            keys: url("keys"),
+            pending: Mutex::default(),
+            exchanges: Arc::new(Semaphore::new(1)),
+        };
+        let host = Arc::new(Host::new("http://127.0.0.1:5555".into()).with_provider(provider));
+        let (state, binding) = ("state", "browser");
+        host.provider
+            .as_ref()
+            .unwrap()
+            .pending
+            .lock()
+            .unwrap()
+            .insert(
+                state.into(),
+                Pending {
+                    binding: blake3::hash(binding.as_bytes()),
+                    verifier: String::new(),
+                    nonce: String::new(),
+                    expires: Instant::now() + Duration::from_secs(60),
+                },
+            );
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, "127.0.0.1:5555".parse().unwrap());
+        let cookie = format!("{}={binding}", binding_name(&host));
+        headers.insert(header::COOKIE, cookie.parse().unwrap());
+        let visit = |query: &str| {
+            callback(
+                State(host.clone()),
+                headers.clone(),
+                RawQuery(Some(query.to_owned())),
+            )
+        };
+        let forged = visit("state=forged&error=denied").await;
+        assert_eq!(forged.headers()[header::LOCATION], "/?signin=failed");
+        assert!(forged.headers().get(header::SET_COOKIE).is_none());
+        // The original attempt is still usable, and ending it clears the cookie.
+        let denied = visit("state=state&error=denied").await;
+        assert_eq!(denied.headers()[header::LOCATION], "/?signin=failed");
+        let cleared = denied.headers()[header::SET_COOKIE].to_str().unwrap();
+        assert!(cleared.starts_with(&format!("{}=;", binding_name(&host))));
+        assert!(cleared.contains("Max-Age=0"));
     }
 
     #[test]

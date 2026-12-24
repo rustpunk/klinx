@@ -46,7 +46,7 @@ Do not optimize from this document alone. Use `docs/perf.md`, targeted profiling
 
 - **Area/module:** `crates/klinx-git`, `components/version_mode/**`, `hooks/git_state.rs`.
 - **Why sensitive:** Current implementation shells out repeatedly to `git`; log, blame, status, and provider commands can be slow.
-- **Existing choices:** Git operations are behind `GitOps`; current implementation favors CLI/credential-helper reliability.
+- **Existing choices:** Git operations are behind `GitOps`; current implementation favors CLI/credential-helper reliability. Private checkout commands stop after 10 seconds or 8 MiB of output, and hosted network transfers stop after 120 seconds. Git gets a termination signal and 500 ms to remove its lock files before it is killed.
 - **Avoid:** Adding ad hoc git shellouts in UI components; running expensive git commands in render paths.
 - **Hooks:** `cargo test -p klinx-git`; manual repo workflows.
 - **Confidence:** Medium-High.

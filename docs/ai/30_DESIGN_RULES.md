@@ -14,7 +14,7 @@
 
 ## Public API Rules
 
-- **Verified:** Use `GitOps` as the git operation boundary.
+- **Verified:** Use `GitOps` as the git operation boundary. The desktop uses its general operations. The Linux server uses only its private checkout operations, which check the reviewed branch, commit and file again before each change.
 - **Verified:** Use `pipeline_view` APIs to derive canvas-ready data.
 - **Strong inference:** Keep public app APIs small; most app internals are crate-local modules in the binary crate.
 - Future git backend direction is tracked in `docs/ai/80_OPEN_QUESTIONS.md`; keep the current `GitOps` trait surface stable unless that decision changes.

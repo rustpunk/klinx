@@ -1318,6 +1318,15 @@ mod tests {
         let text = source.conflict_text(&nested, path.clone()).unwrap();
         assert_eq!(text, fs::read_to_string(&file).unwrap());
         assert!(text.contains("<<<<<<<"));
+        let files = LocalBackend::open(root)
+            .unwrap()
+            .desktop_status()
+            .unwrap()
+            .files;
+        let refused = source.commit(&nested, &files, "merge".into(), false);
+        assert!(refused.unwrap_err().contains("conflict markers"));
+        // Refusing must not stage the file, which would hide the conflict.
+        assert_eq!(source.conflicts(&nested).unwrap().len(), 1);
         fs::write(&file, [0xff]).unwrap();
         assert!(source.conflict_text(&nested, path.clone()).is_err());
         assert_eq!(source.conflicts(&nested).unwrap()[0].conflict_count, 0);

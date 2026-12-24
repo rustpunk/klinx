@@ -26,7 +26,8 @@ This crate is the Klinx Dioxus desktop IDE binary. It owns the app shell, worksp
 - `main.rs`: desktop configuration, CLI workspace argument, CSS injection.
 - `app.rs`: root signals, contexts, layout dispatch, parse debounce.
 - `state.rs`, `tab.rs`, `workspace.rs`: state and persistence models.
-- `sync.rs` and `pipeline_view/mod.rs` adapt native recovery to `klinx-core`. See `klinx-core/src/yaml_patch.rs`, `cxl_bridge.rs`, `autodoc.rs`: pipeline semantics.
+- `sync.rs`, `pipeline_view/mod.rs`: desktop parse recovery on top of `klinx-core`.
+- `cxl_bridge.rs`, `autodoc.rs`: CXL validation and generated documentation. Views, lineage and YAML patching live in `klinx-core/src/pipeline_view.rs` and `klinx-core/src/yaml_patch.rs`.
 - CXL validation: `cxl_bridge.rs` (parser-only `validate_expr`) and `klinx-core/src/pipeline_view/field_lineage.rs` both call `cxl::parser::Parser::parse`; `components/inspector/model.rs` surfaces syntax errors as node diagnostics + CXL-section error rows.
 - `components/**`: Dioxus rendering layer.
 - `local_backend.rs` owns the desktop workspace API. Keep native plan resolution and diagnostics in `local_backend/native_plan.rs`. Route panel searches through `WorkspaceBackend::search`.
@@ -75,4 +76,4 @@ Ask before changing Clinker/Dioxus pins, YAML preservation semantics, workspace 
 
 ## Evidence
 
-`main.rs`, `app.rs`, `state.rs`, `workspace.rs`, `sync.rs` and `pipeline_view/mod.rs` adapt native recovery to `klinx-core`. See `klinx-core/src/yaml_patch.rs`, `docs/perf.md`, `.github/workflows/ci.yml`, and `docs/ai`.
+`main.rs`, `app.rs`, `state.rs`, `workspace.rs`, `sync.rs`, `pipeline_view/mod.rs`, `klinx-core/src/yaml_patch.rs`, `docs/perf.md`, `.github/workflows/ci.yml`, and `docs/ai`.

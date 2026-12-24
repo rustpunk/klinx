@@ -260,6 +260,15 @@ impl BranchSource {
                 operation,
             })
         };
+        // Staging everything would mark a conflicted file as resolved.
+        match run(GitOperation::Conflicts) {
+            Ok(GitResponse::Conflicts(entries))
+                if entries.iter().all(|entry| entry.conflict_count == 0) => {}
+            Ok(GitResponse::Conflicts(_)) => {
+                return Err("Resolve the conflict markers before committing.".into());
+            }
+            _ => return Err("Could not check for conflicts. Check Git status.".into()),
+        }
         if !matches!(run(GitOperation::StageAll), Ok(GitResponse::Completed)) {
             return Err("Could not stage changes. Check Git status.".into());
         }

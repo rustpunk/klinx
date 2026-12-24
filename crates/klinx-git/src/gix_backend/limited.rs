@@ -3,7 +3,7 @@
 use super::GitError;
 use rustix::{
     fs::{OFlags, fcntl_getfl, fcntl_setfl},
-    process::{Pid, Signal, kill_process_group},
+    process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid},
 };
 use std::{
     io::{ErrorKind, Read},
@@ -13,6 +13,8 @@ use std::{
 };
 
 const TIMEOUT: Duration = Duration::from_secs(10);
+// Time for Git to remove its lock files after a deadline before the hard kill.
+const GRACE: Duration = Duration::from_millis(500);
 const MAX_OUTPUT: usize = 8 * 1024 * 1024;
 
 fn failed() -> GitError {
@@ -42,11 +44,27 @@ fn capture(
         .map_err(|_| failed())?;
     let result = collect(&mut child, Instant::now() + timeout, limit);
     if result.is_err() {
-        let _ = kill_process_group(Pid::from_child(&child), Signal::KILL);
-        let _ = child.kill();
-        let _ = child.wait();
+        stop(&mut child);
     }
     result
+}
+
+/// Stop a command that leads its own process group. Git removes `index.lock`
+/// and ref locks on SIGTERM but not on SIGKILL, and a stale lock would block
+/// every later operation on the checkout.
+pub(super) fn stop(child: &mut Child) {
+    let leader = Pid::from_child(child);
+    let _ = kill_process_group(leader, Signal::TERM);
+    let deadline = Instant::now() + GRACE;
+    // Leave the exited leader unreaped so its group ID cannot be reused
+    // before the final signal reaches any remaining descendants.
+    let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+    while matches!(waitid(WaitId::Pid(leader), options), Ok(None)) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let _ = kill_process_group(leader, Signal::KILL);
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 fn collect(
