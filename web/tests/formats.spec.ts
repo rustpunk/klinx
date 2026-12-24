@@ -45,6 +45,8 @@ const direct: [name: string, content: Sent, records: number, lines: string[]][] 
   ["shop.xml", '<?xml version="1.0"?><shop xmlns:p="u"><p:order id="7"><who vip="yes">Ann &amp; Co</who><total cur="EUR">12.5</total><tag>a</tag><tag>b</tag></p:order><p:order id="8"><who><![CDATA[Bo]]></who><total>3</total><e/></p:order></shop>', 2, [
     "record_path: shop/order", '{ name: id, source_name: "@id", type: int }', '{ name: who_vip, source_name: "who.@vip", type: { nullable: string } }', "{ name: total, type: float }", "{ name: tag, type: { nullable: string }, multiple: true }", "path: ./result.xml",
   ]],
+  // An element without a text counts as an empty value next to one that has it.
+  ["notes.xml", '<orders><o id="1"><note lang="en"/><note>Hallo</note><at x="1"/></o><o id="2"><note>Hi</note><note>there</note><at x="2"/></o></orders>', 2, ["{ name: note, type: { nullable: string }, multiple: true }", '{ name: at_x, source_name: "at.@x", type: int }']],
   ["single.xml", "<file><order><id>1</id><note>x <b>y</b> z</note></order></file>", 1, ["record_path: file/order", "{ name: note, type: string, multiple: true }"]],
   // Clinker makes numbers of some of these codes before a field sees them.
   ["codes.xml", "<all>" + [["A12", "a", "007", "yes", "9223372036854775808"], ["100", "true", "012", "TRUE", "9223372036854775809"], ["1e5", "b", "7", "no", "x"]].map((r) => `<r>${r.map((v, i) => `<c${i}>${v}</c${i}>`).join("")}</r>`).join("") + "</all>", 3, [

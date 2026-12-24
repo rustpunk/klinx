@@ -57,22 +57,43 @@ export function useChannel(host: Host, opened: Opened) {
     if (!file || !id) return;
     // What it was made from stays the same while others change the file.
     const from = draft ?? { hash: file.hash, from: file.text ?? blank(file.target) };
-    setDraft(text === from.from ? undefined : { id, hash: from.hash, from: from.from, text });
+    // While it is being saved, going back to the old text is a change too.
+    setDraft(text === from.from && !saving ? undefined : { id, hash: from.hash, from: from.from, text });
   };
   const save = async () => {
     if (!id || !draft) return;
     setSaving(true);
     setProblem("");
+    let written = false;
     try {
-      await host.saveChannel(opened, id, draft.text, draft.hash);
-      const next = await host.channel(opened, id);
+      // A reply can be lost, or report a problem, after the file was written.
+      // The file itself says whether that happened.
+      const unsure = await host.saveChannel(opened, id, draft.text, draft.hash).then(
+        () => void (written = true),
+        (e) => {
+          if (e instanceof Failed && e.status !== 409 && e.status < 500) throw e;
+          return { e };
+        },
+      );
+      const next = await host.channel(opened, id).catch((e) => {
+        throw unsure ? unsure.e : e;
+      });
+      if (unsure && next.file?.text !== draft.text) throw unsure.e;
       asked.current++;
       // Both at once, so nothing is tested with the old file in between.
       setChosen(next);
-      setDraft(undefined);
+      setDraft((now) => {
+        if (!now || now.text === draft.text) return undefined;
+        // It was changed further meanwhile, and goes on from what was saved
+        // unless someone else has written the file since.
+        const { text, hash } = next.file ?? {};
+        return text === draft.text ? { ...now, hash: hash ?? null, from: text } : now;
+      });
     } catch (e) {
+      setDraft((now) => (now?.text === now?.from ? undefined : now));
       const status = e instanceof Failed ? e.status : 0;
-      setProblem(
+      if (written) setProblem(`The settings of ${id} were saved, but could not be read again. Save once more to go on.`);
+      else setProblem(
         `The settings of ${id} were not saved. ${
           status === 409 ? "Someone else changed them since you started. Copy what you need, discard your changes and start again." : status === 400 ? "Its file must be complete and name this pipeline as its target." : explain(e)
         }`,

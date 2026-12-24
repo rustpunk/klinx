@@ -359,6 +359,69 @@ test("a change for one channel is never shown or saved for another", async ({ pa
   });
 });
 
+test("a change made while a channel is being saved is kept", async ({ page }) => {
+  await workspace(page, async ({ file }) => {
+    const press = (name: string) => page.getByRole("button", { name, exact: true }).click();
+    const about = page.getByRole("region", { name: "Channel", exact: true });
+    const one = name(4001);
+    const saved = () => readFileSync(file(`channel/${one}/daily.channel.yaml`), "utf8");
+    await press("Choose a channel");
+    await page.getByRole("dialog").getByLabel("Find a channel by its name or a label").fill(one);
+    await page.getByRole("dialog").getByRole("button", { name: one }).click();
+    await press("Change its settings");
+    const least = about.getByLabel(`least for ${one}`);
+    const set = async (value: string) => {
+      await least.fill(value);
+      await least.press("Enter");
+    };
+    const save = about.getByRole("button", { name: `Save for ${one}` });
+    /** Save, and do something before the server gets to it. */
+    const meanwhile = async (act: () => Promise<void>) => {
+      let send = () => {};
+      const held = new Promise<void>((done) => (send = done));
+      await page.route("**/channel-save", async (route) => (await held, route.continue()), { times: 1 });
+      await save.click();
+      await act();
+      send();
+    };
+    await set("5");
+    await meanwhile(() => set("42"));
+    await expect(save).toBeEnabled();
+    await expect(least).toHaveValue("42");
+    expect(saved()).toContain("default: 5 }");
+    await save.click();
+    await expect(about.getByRole("button", { name: "Another channel" })).toBeVisible();
+    expect(saved()).toContain("default: 42 }");
+
+    // Going back to what was there before the save is a change as well.
+    await set("7");
+    await meanwhile(() => set("42"));
+    await expect(save).toBeEnabled();
+    await expect(least).toHaveValue("42");
+    expect(saved()).toContain("default: 7 }");
+    await save.click();
+    await expect(about.getByRole("button", { name: "Another channel" })).toBeVisible();
+    expect(saved()).toContain("default: 42 }");
+
+    // The file was written, and only the reply is lost.
+    await set("9");
+    await page.route("**/channel-save", async (route) => (await route.fetch(), route.abort()), { times: 1 });
+    await save.click();
+    await expect(about.getByRole("button", { name: "Another channel" })).toBeVisible();
+    expect(saved()).toContain("default: 9 }");
+
+    // It was written, but cannot be read again until later.
+    await set("10");
+    await page.route("**/channel", (route) => route.abort(), { times: 1 });
+    await save.click();
+    await expect(page.locator(".said")).toContainText(`The settings of ${one} were saved, but could not be read again.`);
+    expect(saved()).toContain("default: 10 }");
+    await save.click();
+    await expect(about.getByRole("button", { name: "Another channel" })).toBeVisible();
+    await expect(page.locator(".said")).toBeHidden();
+  });
+});
+
 test("a new channel is added and set up without YAML", async ({ page }) => {
   test.setTimeout(90_000);
   await workspace(page, async ({ file }) => {

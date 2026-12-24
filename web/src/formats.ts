@@ -21,18 +21,19 @@ const under = (path: string, name: string) => (path ? `${path}.${name}` : name);
 
 /** Fields that hold the values of all records. */
 function columnsOf(records: Leaves[], forms: (value: unknown) => string[], noteOn?: (value: unknown) => string | undefined): Column[] {
-  const seen = new Map<string, { filled: number; empty: boolean; list: boolean; fits?: string[]; note?: string }>();
+  const seen = new Map<string, { filled: number; empty: boolean; bare: boolean; list: boolean; fits?: string[]; note?: string }>();
   const having = (what: "nested" | "twice") => new Set(records.flatMap((r) => [...r].flatMap(([path, leaf]) => (leaf[what] ? [path] : []))));
   const [nested, twice] = [having("nested"), having("twice")];
   for (const record of records)
     for (const [path, { values, list, nested: odd }] of record) {
       if (odd && !twice.has(path)) continue;
-      const field = seen.get(path) ?? { filled: 0, empty: false, list: false };
+      const field = seen.get(path) ?? { filled: 0, empty: false, bare: true, list: false };
       seen.set(path, field);
       field.filled++;
       field.list ||= list;
+      field.bare &&= values.length > 0 && values.every((v) => v === undefined);
       for (const value of values) {
-        if (value === null) field.empty = true;
+        if (value === null || value === undefined) field.empty = true;
         else {
           const all = forms(value);
           field.fits = field.fits ? field.fits.filter((f) => all.includes(f)) : all;
@@ -40,6 +41,7 @@ function columnsOf(records: Leaves[], forms: (value: unknown) => string[], noteO
         }
       }
     }
+  for (const [path, { bare }] of seen) if (bare) seen.delete(path);
   // Lists of records alone are read by their entries, and not as a field.
   for (const [path, { fits }] of seen) if (nested.has(path) && !fits && !twice.has(path)) seen.delete(path);
   const names = unlike([...seen.keys()]);
@@ -229,7 +231,9 @@ function xmlLeaves(record: Element, split: string | undefined, entry: Element | 
       if (at === split && child !== entry) continue;
       const own = texts(child);
       own.forEach((t) => put(at, t));
-      if (!own.length && !holdsFields(child)) put(at, null);
+      // Clinker reads no value here. A field is only made of it, as `undefined`
+      // says, if the element has a text elsewhere and not just attributes.
+      if (!own.length && !child.childElementCount) put(at, attributes(child).length ? undefined : null);
       walk(child, at);
     }
   };
