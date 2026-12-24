@@ -337,7 +337,8 @@ test("a linked repository commits and pushes in separate steps", async ({ page }
     const first = "a".repeat(40);
     const second = "b".repeat(40);
     const sent: [string, Record<string, unknown>][] = [];
-    let state = { branch: "main", head: first, ahead: 0, diff: "-old\n+new\n", pending_diff: "", feature_branch: false, can_commit: false, can_publish: false };
+    const diff = "diff --git a/orders.yaml b/orders.yaml\n--- a/orders.yaml\n+++ b/orders.yaml\n@@ -1,3 +1,3 @@\n pipeline:\n---- old\n+++ new\n\n";
+    let state = { branch: "main", head: first, ahead: 0, diff, pending_diff: "", feature_branch: false, can_commit: false, can_publish: false };
     // The server's own tests cover the provider. This stands in for it.
     await page.route("**/api/v1/open", async (route) => {
       const response = await route.fetch();
@@ -372,6 +373,10 @@ test("a linked repository commits and pushes in separate steps", async ({ page }
     const git = page.getByRole("region", { name: "Git" });
     await expect(git).toContainText("Changes are not committed straight to main.");
     await expect(button(page, "Commit")).toHaveCount(0);
+    const patch = git.locator(".patch").first();
+    expect(await patch.textContent()).toBe(diff);
+    expect(await patch.locator(".gone").allTextContents()).toEqual(["---- old\n"]);
+    expect(await patch.locator(".came").allTextContents()).toEqual(["+++ new\n"]);
     await git.getByLabel("New branch name").fill("fix/threshold");
     await button(page, "Create branch").click();
     await git.getByLabel("Commit message").fill("Lower the threshold");

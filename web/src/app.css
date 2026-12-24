@@ -201,13 +201,14 @@ table.record tr.changed :is(th, td:last-child) { font-weight: 600; }
 .diff { overflow-x: auto; font: 12.5px/19px var(--mono); border: 1px solid var(--line-2); border-radius: 4px; }
 .diff > div { display: flex; gap: 8px; min-width: max-content; padding: 0 10px; white-space: pre; }
 .diff > div > :first-child { width: 34px; text-align: right; user-select: none; color: var(--text-3); }
-.diff .came { background: var(--draft-tint); color: var(--on-draft-tint); }
-.diff .came > :first-child { color: inherit; }
-.diff .gone { color: var(--text-2); }
-.diff .gone > :last-child { text-decoration: line-through; }
+.came { background: var(--healthy-tint); color: var(--on-healthy-tint); }
+.diff :is(.came, .gone) > :first-child { color: inherit; }
+.gone { background: var(--problem-tint); color: var(--on-problem-tint); }
 .diff .gap { justify-content: flex-start; color: var(--text-3); }
 
-.patch { margin: 4px 0 0; padding: 8px 10px; max-height: 320px; overflow: auto; font: 12.5px/19px var(--mono); border: 1px solid var(--line-2); border-radius: 4px; }
+.patch { margin: 4px 0 0; padding: 8px 0; max-height: 320px; overflow: auto; font: 12.5px/19px var(--mono); border: 1px solid var(--line-2); border-radius: 4px; }
+.patch > code { display: block; width: max-content; min-width: 100%; font: inherit; }
+.patch span { display: block; padding: 0 10px; }
 .git { padding-top: 16px; border-top: 1px solid var(--line-1); }
 .git > p:empty { display: none; }
 input.message { flex: 1 1 240px; max-width: 420px; }

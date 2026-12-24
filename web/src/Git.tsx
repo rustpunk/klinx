@@ -32,11 +32,24 @@ const commits = (n: number) => `${count(n)} ${n === 1 ? "commit" : "commits"}`;
 
 function Patch({ title, text }: { title: string; text: string }) {
   if (!text) return null;
+  // The names of the files start with signs as well, before the first "@@".
+  let inside = false;
+  const lines = text.split(/(?<=\n)/).map((line) => {
+    if (line.startsWith("@@")) inside = true;
+    else if (line.startsWith("diff ")) inside = false;
+    return { line, change: !inside ? undefined : line[0] === "+" ? "came" : line[0] === "-" ? "gone" : undefined };
+  });
   return (
     <details>
       <summary>{title}</summary>
       <pre className="patch" tabIndex={0} role="region" aria-label={title}>
-        {text}
+        <code>
+          {lines.map(({ line, change }, i) => (
+            <span key={i} className={change}>
+              {line}
+            </span>
+          ))}
+        </code>
       </pre>
     </details>
   );
