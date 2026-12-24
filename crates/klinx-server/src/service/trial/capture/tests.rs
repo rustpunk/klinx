@@ -1503,6 +1503,30 @@ fn records_are_followed_to_other_branches() {
     }
 }
 
+/// The engine has no count while a source is read, and the attached outputs make
+/// it finish reading first.
+#[test]
+fn a_stage_that_reads_the_count_of_its_source_is_refused() {
+    let data = [("a", "id,v\n1,5\n2,6\n")];
+    let refused = |nodes: &str| {
+        let text = pipeline(&[&source("a", &[("id", "string"), ("v", "int")]), nodes].concat());
+        match attempt(&text, &data) {
+            Err(Refusal::SourceCount(stage)) => Some(stage),
+            Err(other) => panic!("{other:?}"),
+            Ok(_) => None,
+        }
+    };
+    let after = |cxl: &str| refused(&(step("s", "a", cxl) + &sink("out", "s")));
+    let named = Some("s".to_owned());
+    assert_eq!(after("emit n = $source.count"), named);
+    assert_eq!(after("filter v > 1 or $source.count > 1"), named);
+    assert_eq!(after("emit n = $source.row # $source.count"), None);
+    assert_eq!(after("emit n = \"$source.count\""), None);
+    let route = "  - type: route\n    name: s\n    input: a\n    config: { mode: exclusive, conditions: { one: '$source.count == 1' }, default: rest }\n";
+    let outs = sink("one", "s.one") + &sink("rest", "s.rest");
+    assert_eq!(refused(&(route.to_owned() + &outs)), named);
+}
+
 #[test]
 fn rules_read_the_file_name_the_pipeline_states() {
     let text = pipeline(&format!(
@@ -2097,7 +2121,8 @@ fn what_a_run_rejects_is_not_called_final_when_it_goes_by_an_order() {
     assert_eq!(split("warn"), Value::Null);
 }
 
-/// The time of the run is another one in every test, whatever was edited.
+/// The time and the ids of the run are other ones in every test, whatever was
+/// edited.
 #[test]
 fn values_from_the_time_of_the_run_are_not_called_an_effect_of_a_change() {
     let nodes = |stamp: &str, after: &str| {
@@ -2116,7 +2141,13 @@ fn values_from_the_time_of_the_run_are_not_called_an_effect_of_a_change() {
         let old = run(&nodes(old.0, old.1), &inputs);
         old.compare(&run(&nodes(new.0, new.1), &inputs))
     };
-    for clock in ["now", "$pipeline.start_time", "$source.ingestion_timestamp"] {
+    for clock in [
+        "now",
+        "$pipeline.start_time",
+        "$source.ingestion_timestamp",
+        "$source.batch",
+        "$pipeline.execution_id",
+    ] {
         let stamp = format!("emit at = {clock}\n        emit w = v");
         let plain = (stamp.as_str(), "emit x = v");
         let only = json!({"stage": "stamped", "change": "time", "timed": ["at"]});

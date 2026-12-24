@@ -103,6 +103,8 @@ function whyRefused(why: Refused["refused"]): [string, string?] {
                 : "This pipeline takes values from the machine it runs on, written as ${NAME}. A test does not have those, so records are not shown.",
     ];
   }
+  if ("source_count" in why)
+    return [`${why.source_count} uses $source.count. A test cannot tell what a real run gives for it, so records are not shown.`];
   if ("missing_input" in why) return [`Choose a file to test ${why.missing_input} with.`];
   return ["The draft has a problem, so it could not be tested.", why.invalid];
 }

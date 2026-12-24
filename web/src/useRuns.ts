@@ -22,7 +22,7 @@ function useRun(host: Host, opened: Opened, text: string, inputs: Inputs, wanted
   const [run, setRun] = useState<Run>({ state: "running", text });
   const [last, setLast] = useState<Extract<Run, { state: "done" }>>();
   const id = opened.document.id;
-  const off = !host.demo && !opened.tests;
+  const off = !opened.tests;
   useEffect(() => {
     if (off) setRun({ state: "off", text });
     if (off || !wanted) return;

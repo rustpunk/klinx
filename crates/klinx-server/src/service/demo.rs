@@ -104,6 +104,7 @@ async fn examples() -> Result<impl IntoResponse> {
                     "inputs_revision": compile::INPUTS,
                     "engine_revision": engine,
                     "role": "editor",
+                    "tests": cfg!(feature = "debugger"),
                 })
             })
             .collect::<Vec<_>>(),

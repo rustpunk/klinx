@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { readdirSync, readFileSync } from "node:fs";
 import { insert, insertBefore, note, onError, option, removable, remove, setting } from "../src/edits";
-import { condition, crowded, expression, read, rename, setStatement, statements, typed } from "../src/pipeline";
+import { besides, condition, crowded, expression, read, rename, setStatement, statements, typed } from "../src/pipeline";
 import { addValue, at, dropValue, insertItem, parse, removeItem, scalar, setKey, setLiteral, setScalar, string } from "../src/yaml";
 import type { Mapping, Scalar, Sequence } from "../src/yaml";
 import { lanes } from "../src/lanes";
@@ -159,6 +159,22 @@ test("simple conditions survive a round trip and others are left alone", () => {
   const t = { field: "f", op: "==", value: "7", text: false };
   expect(expression({ tests: [typed(t, "string")], join: "and" })).toBe('f == "7"');
   expect(expression({ tests: [typed({ ...t, text: true }, "int")], join: "and" })).toBe("f == 7");
+  // Without a type, a value keeps being what it was.
+  for (const type of ["string", "int", "date", "bool?"]) expect(besides("5", type)).toBeUndefined();
+  for (const type of [undefined, "any", "date_time"]) {
+    const again = (source: string, part = {}) => expression({ tests: [typed({ ...condition(source)!.tests[0], ...part }, type)], join: "and" });
+    expect(again("f > 5", { op: ">=" })).toBe("f >= 5");
+    expect(again("f > 5", { value: "6" })).toBe("f > 6");
+    expect(again("f == true", { op: "!=" })).toBe("f != true");
+    expect(again("f > #2024-01-01#", { op: "<" })).toBe("f < #2024-01-01#");
+    expect(again('f == "5"', { op: "!=" })).toBe('f != "5"');
+    expect(again('f == "true"', { value: "false" })).toBe('f == "false"');
+    expect(again("f == 5", { value: "north" })).toBe('f == "north"');
+    // Whoever edits it can say which it is.
+    expect(besides("5", type)).toBe("a number");
+    expect(again('f == "5"', { text: false })).toBe("f == 5");
+    expect(again("f == true", { text: true })).toBe('f == "true"');
+  }
 });
 
 test("broken YAML is not guessed at", () => {

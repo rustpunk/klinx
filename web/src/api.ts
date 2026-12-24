@@ -72,7 +72,7 @@ export type Counted = {
   seen: boolean;
   /** Why another run over the same data can give other records here. */
   varies: Varies;
-  /** It goes by the time of the run, so a later run can give other records. */
+  /** It goes by the time or an id of the run, so a later run can give other records. */
   by_time: boolean;
   /** False when the conditions asked for cannot be answered at this stage. */
   followed?: boolean;
@@ -116,7 +116,7 @@ export type Errors = {
 export type Used = { stage: string; kind: "yours" | "assigned"; name?: string };
 export type Trial = Totals & { trial: string; inputs: Used[] };
 export type Refused = {
-  refused: "file_names" | "limit" | "engine" | "unwritable" | "varies" | "too_large" | { invalid: string } | { missing_input: string } | { external: { stage: string | null; needs: "shared_steps" | "other_data" | "path" | "schema" | "rules" | "environment" } } | { together: { first: Stop; rejected: number; failure: string | null; varies: Varies } };
+  refused: "file_names" | "limit" | "engine" | "unwritable" | "varies" | "too_large" | { source_count: string } | { invalid: string } | { missing_input: string } | { external: { stage: string | null; needs: "shared_steps" | "other_data" | "path" | "schema" | "rules" | "environment" } } | { together: { first: Stop; rejected: number; failure: string | null; varies: Varies } };
   /** Kept when the rejected records can still be listed. */
   trial?: string;
 };
@@ -142,7 +142,7 @@ export type Effect = {
   stage: string;
   /** `time` when nothing but the fields in `timed` could differ. */
   change: "added" | "removed" | "count" | "values" | "unknown" | "uncounted" | "time";
-  /** Fields set here from the time of the run, which are not compared. */
+  /** Fields set here from the time or an id of the run, which are not compared. */
   timed?: string[];
   before?: number;
   after?: number;

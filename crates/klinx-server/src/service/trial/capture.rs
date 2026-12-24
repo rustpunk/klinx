@@ -1748,7 +1748,7 @@ impl Capture {
                     .filter(|f| !level.fields.contains(f))
                     .cloned(),
             );
-            // Nor can values taken from the time of the run show an effect.
+            // Nor can values that are new in every run show an effect.
             fields.retain(|f| !old.stage.timed.contains(f) && !level.stage.timed.contains(f));
             let mut timed = level.stage.stamps.clone();
             timed.extend(old.stage.stamps.iter().cloned());

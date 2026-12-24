@@ -3,8 +3,11 @@
 //! The unmodified plan has no point at which a client can read what a stage
 //! produced. Rather than imitate stages one by one, this attaches a private
 //! JSON output to each of them and lets the real engine execute the result.
-//! An attached output is an extra reader of a stage. It cannot change what the
-//! stage or its other readers receive. Authored outputs are discarded.
+//! An attached output is an extra reader of a stage. The engine finishes a
+//! stage before it serves a second reader, so what a stage can say about the
+//! run so far may be another value than in a real run. Among what expressions
+//! can read, that holds for `$source.count` alone, and a draft that uses it is
+//! refused. Authored outputs are discarded.
 //!
 //! Whether a draft fails is not read from that run. Some settings count outputs
 //! or errors, and the engine takes other paths through a stage that has several
@@ -36,7 +39,7 @@ use clinker_plan::{
     security::validate_path,
 };
 use klinx_core::{
-    pipeline_view::{Timed, relies_on_order, timed},
+    pipeline_view::{Timed, reads_source_count, relies_on_order, timed},
     snapshot::Needs,
 };
 use serde::{Deserialize, Serialize};
@@ -149,11 +152,11 @@ pub(crate) struct Stage {
     /// before it does, so another run can give other records here.
     #[serde(default)]
     pub varies: bool,
-    /// It goes by the time of the run, or a stage before it does, so a later
-    /// run can give other records here.
+    /// It goes by the time of the run or by an id that a run makes up, or a
+    /// stage before it does, so a later run can give other records here.
     #[serde(default)]
     pub by_time: bool,
-    /// The fields of its records whose values come from the time of the run.
+    /// The fields of its records whose values come from either.
     #[serde(default)]
     pub timed: Vec<String>,
     /// Those of them that this stage sets.
@@ -232,6 +235,9 @@ pub(crate) enum Refusal {
     /// The pipeline uses the names of its files and reads several from one
     /// source, of which a test has only one.
     FileNames,
+    /// This stage reads how many records a source has. The attached outputs can
+    /// give that a value where a real run has none.
+    SourceCount(String),
     /// Keeping the records of every stage took more than a test run may use.
     Limit,
     /// The engine met a fault of its own, which a real run may not.
@@ -442,6 +448,9 @@ fn run(most: u64, pass: Pass, request: &Request, root: &Path) -> Outcome {
     };
     // Checked with the paths it names, which the stand-ins then replace.
     compile(&config)?;
+    if let Some(node) = config.nodes.iter().find(|n| reads_source_count(n)) {
+        return Err(Refusal::SourceCount(node.value.name().to_owned()));
+    }
     size_files(&config, &request.inputs, root)
         .map_err(|e| Refusal::Invalid(format!("The test could not be prepared: {e}")))?;
     let named = config.clone();
@@ -1078,7 +1087,7 @@ fn stage(node: &PipelineNode) -> Stage {
 }
 
 /// Mark the stages whose records or values can differ between two runs over
-/// the same data, by the order the engine gives them or by the time of the run.
+/// the same data, by the order the engine gives them or by what is new in every run.
 fn trace(config: &PipelineConfig, stages: &mut [Stage]) {
     struct Leaving {
         loose: bool,
@@ -1131,8 +1140,8 @@ fn trace(config: &PipelineConfig, stages: &mut [Stage]) {
     }
 }
 
-/// What a stage makes of the time of the run, when these fields of the records
-/// that reach it hold it. `of` gives the ones that leave a stage.
+/// What a stage makes of the time and the ids of the run, when these fields of
+/// the records that reach it hold one. `of` gives the ones that leave a stage.
 fn by_time<'a>(
     node: &PipelineNode,
     arriving: &HashSet<String>,
@@ -1194,7 +1203,7 @@ fn by_time<'a>(
     all
 }
 
-/// Whether the result of a single condition or value goes by the time.
+/// Whether the result of a single condition or value goes by them.
 fn decides(cxl: &str, known: &HashSet<String>) -> bool {
     timed(&format!("filter {cxl}"), known).decides
 }

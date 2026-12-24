@@ -490,7 +490,7 @@ export function Changes({
                         : e.change === "values"
                           ? `${count(e.differ!)} of ${count(e.after!)} have different values`
                           : "No other difference"}
-                {e.timed && `. Not compared, because it comes from the time of the run: ${list(e.timed)}`}
+                {e.timed && `. Not compared, because it is new in every run, such as the time: ${list(e.timed)}`}
               </span>
             </li>
           ))}

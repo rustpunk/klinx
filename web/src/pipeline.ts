@@ -286,17 +286,26 @@ export const isNumber = (type?: string) => !!type && NUMERIC.test(type.replace(/
 export const isDate = (type?: string) => /^date\??$/i.test(type ?? "");
 export const DATE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
 
+const NUMBER = /^-?\d+(\.\d+)?$/;
+const TRUTH = /^(true|false)$/;
+
+/** What a value could be besides text, where its field's type does not settle it. */
+export function besides(value: string, type?: string) {
+  if (isNumber(type) || isDate(type) || /^(string|bool)/i.test(type ?? "")) return;
+  value = value.trim();
+  return NUMBER.test(value) ? "a number" : TRUTH.test(value) ? "true or false" : DATE.test(value) ? "a date" : undefined;
+}
+
 /** Write a value the way its field's type needs it. */
-export function typed({ date: was, ...test }: Test, type?: string): Test {
+export function typed({ date: _, ...test }: Test, type?: string): Test {
   const value = test.value.trim();
-  const number = /^-?\d+(\.\d+)?$/.test(value);
   if (test.op === "contains" || test.op === "starts_with") return { ...test, text: true };
   if (value.startsWith("$vars.")) return { ...test, value, text: false };
-  if (DATE.test(value) && (isDate(type) || (!type && was))) return { ...test, value, text: false, date: true };
-  if (isNumber(type) && number) return { ...test, value, text: false };
-  if (/^bool/i.test(type ?? "") && /^(true|false)$/.test(value))
-    return { ...test, value, text: false };
-  if (!type && number && !test.text) return { ...test, value, text: false };
+  // Without a type that settles it, text stays text and anything else does not become it.
+  const loose = !test.text && !!besides(value, type);
+  if (DATE.test(value) && (isDate(type) || loose)) return { ...test, value, text: false, date: true };
+  if (NUMBER.test(value) && (isNumber(type) || loose)) return { ...test, value, text: false };
+  if (TRUTH.test(value) && (/^bool/i.test(type ?? "") || loose)) return { ...test, value, text: false };
   return { ...test, text: true };
 }
 

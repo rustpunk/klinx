@@ -1,4 +1,4 @@
-import { DATE, condition, expression, isDate, isNumber, typed } from "./pipeline";
+import { DATE, besides, condition, expression, isDate, isNumber, typed } from "./pipeline";
 import type { Condition, Setting, Test } from "./pipeline";
 import { Entry, Pick } from "./parts";
 import { OPS, noValue } from "./words";
@@ -25,6 +25,7 @@ export function TestRow({
   const type = fields.find((f) => f.name === test.field)?.type;
   const shared = settings.find((s) => test.value === `$vars.${s.name}` && !test.text);
   const put = (part: Partial<Test>) => onChange(typed({ ...test, ...part }, typeOf(part.field) ?? type));
+  const other = noValue(test.op) || test.op === "contains" || test.op === "starts_with" || shared ? undefined : besides(test.value, type);
   const typeOf = (name?: string) => fields.find((f) => f.name === name)?.type;
   return (
     <div className="test">
@@ -33,7 +34,7 @@ export function TestRow({
       {noValue(test.op) ? null : shared ? (
         <span className="shared">
           <span className="code">{shared.name}</span> ({shared.value})
-          <button className="link" onClick={() => put({ value: shared.value ?? "", text: false })}>
+          <button className="link" onClick={() => put({ value: shared.value ?? "", text: /^string/i.test(shared.type) })}>
             Use a fixed value here
           </button>
         </span>
@@ -50,6 +51,17 @@ export function TestRow({
                 ? `${test.field} is a date. Enter it as year-month-day, such as 2026-01-31.`
                 : undefined
           }
+        />
+      )}
+      {other && (
+        <Pick
+          label="Compare as"
+          value={test.text ? "text" : "other"}
+          options={[
+            ["text", "Text"],
+            ["other", other[0].toUpperCase() + other.slice(1)],
+          ]}
+          onChange={(as) => put({ text: as === "text" })}
         />
       )}
       {onRemove && (

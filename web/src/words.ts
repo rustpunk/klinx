@@ -171,7 +171,7 @@ export const doubt = (c: Pick<Counted, "seen" | "varies" | "by_time">) =>
       : !c.seen
         ? "Some records could not be counted here."
         : c.by_time
-          ? "This goes by the time of the run, so a later run can give other records here."
+          ? "This goes by a value that is new in every run, such as the time, so a later run can give other records here."
           : undefined;
 
 /** Why another run could end differently, to add after what this one did. */

@@ -15,6 +15,10 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
+use clinker_plan::{
+    config::{CxlFieldScope, PipelineNode},
+    yaml::Spanned,
+};
 use cxl::analyzer::visitor::{Visitor, walk_expr, walk_statement};
 use cxl::ast::{BinOp, EmitTarget, Expr, LiteralValue, Program, Statement, UnaryOp};
 use cxl::builtins::BuiltinRegistry;
@@ -634,24 +638,59 @@ pub fn relies_on_order(cxl: &str) -> bool {
     })
 }
 
-/// What an expression makes of the time of the run.
+/// Whether a stage reads `$source.count`. The engine has no value for it while
+/// a source is still being read and gives the total afterwards, so the same
+/// record can get either. What only checks or logs a record is left out.
+pub fn reads_source_count(node: &Spanned<PipelineNode>) -> bool {
+    struct Search(bool);
+    impl Visitor for Search {
+        fn visit_expr(&mut self, expr: &Expr) {
+            self.0 |= matches!(
+                expr,
+                Expr::SourceAccess { field, .. } | Expr::QualifiedSourceAccess { field, .. }
+                    if &**field == "count"
+            );
+            walk_expr(self, expr);
+        }
+    }
+    let mut search = Search(false);
+    let span = node.referenced.span();
+    (node.value).visit_cxl_fields(CxlFieldScope::TopLevel, span, &mut |field| {
+        if ["config.validations", "config.log"]
+            .iter()
+            .any(|s| field.surface.starts_with(s))
+        {
+            return;
+        }
+        // Most settings hold one value instead of statements.
+        let program =
+            parse_clean(&field.source).or_else(|| parse_clean(&format!("filter {}", field.source)));
+        for statement in program.iter().flat_map(|p| &p.statements) {
+            search.visit_statement(statement);
+        }
+    });
+    search.0
+}
+
+/// What an expression makes of values that belong to one run, such as the time.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Timed {
-    /// The fields and variables it sets from the time.
+    /// The fields and variables it sets from such a value.
     pub sets: HashSet<String>,
-    /// Those it sets from anything else, which replaces a time they had.
+    /// Those it sets from anything else, which replaces one they had.
     pub clears: HashSet<String>,
-    /// The time decides which records it passes on.
+    /// Such a value decides which records it passes on.
     pub decides: bool,
 }
 
-/// Find what depends on when an expression runs. `known` names the fields and
-/// variables that already hold the time of the run where its records arrive.
+/// Find what is another value in every run: the time, and the ids that a run
+/// makes up. `known` names the fields and variables that already hold one where
+/// the records arrive.
 /// Variables are named with their scope, as in `$record.at`, and `l.*` stands
 /// for the whole records of an input `l` that have such a field.
 ///
 /// It can name too much but not too little. An expression that cannot be read
-/// is taken to depend on the time.
+/// is taken to depend on one.
 pub fn timed(cxl: &str, known: &HashSet<String>) -> Timed {
     struct Reads<'a>(&'a HashSet<String>, bool);
     impl Visitor for Reads<'_> {
@@ -660,10 +699,12 @@ pub fn timed(cxl: &str, known: &HashSet<String>) -> Timed {
             self.1 |= match expr {
                 Expr::Now { .. } => true,
                 Expr::PipelineAccess { field, .. } => {
-                    &**field == "start_time" || has(&format!("$pipeline.{field}"))
+                    matches!(&**field, "start_time" | "execution_id" | "batch_id")
+                        || has(&format!("$pipeline.{field}"))
                 }
                 Expr::SourceAccess { field, .. } | Expr::QualifiedSourceAccess { field, .. } => {
-                    &**field == "ingestion_timestamp" || has(&format!("$source.{field}"))
+                    matches!(&**field, "ingestion_timestamp" | "batch")
+                        || has(&format!("$source.{field}"))
                 }
                 Expr::RecordAccess { field, .. } => has(&format!("$record.{field}")),
                 Expr::DocAccess { section, field, .. } => has(&format!("$doc.{section}.{field}")),
@@ -1566,6 +1607,11 @@ mod tests {
             ("emit a = now", &["a"][..], &[][..], false),
             ("emit a = $pipeline.start_time", &["a"], &[], false),
             ("emit a = $source.ingestion_timestamp", &["a"], &[], false),
+            ("emit a = $source.batch", &["a"], &[], false),
+            ("emit a = $source.l.batch", &["a"], &[], false),
+            ("emit a = $pipeline.execution_id", &["a"], &[], false),
+            ("emit a = $pipeline.batch_id", &["a"], &[], false),
+            ("emit a = $source.file", &[], &["a"], false),
             ("let t = now\nemit a = t\nemit b = v", &["a"], &["b"], false),
             ("emit a = if at == v then 1 else 0", &["a"], &[], false),
             ("emit a = l.seen\nemit b = r.seen", &["a"], &["b"], false),

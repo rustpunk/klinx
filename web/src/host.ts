@@ -13,7 +13,7 @@ export type Opened = {
   /** The server can check out a GitHub repository. */
   clone?: boolean;
   tangled_clone?: boolean;
-  /** Test runs are allowed for this pipeline. The demo always allows them. */
+  /** Test runs are allowed for this pipeline. */
   tests?: boolean;
   provider?: string;
   browse?: boolean;

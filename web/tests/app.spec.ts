@@ -541,6 +541,28 @@ test("a record its source cannot read is shown with its value", async ({ page, d
   await expect(row(page, "orders")).not.toContainText("big.csv, 2");
 });
 
+test("a server without test runs shows the pipeline and offers no test", async ({ page, demo }) => {
+  let started = false;
+  await page.route("**/demo/trial/start", (r) => ((started = true), r.abort()));
+  await page.route("**/demo/examples", async (r) => {
+    const reply = await r.fetch();
+    const all = (await reply.json()) as { tests: boolean }[];
+    expect(all.every((e) => e.tests)).toBe(true);
+    await r.fulfill({ json: all.map((e) => ({ ...e, tests: false })) });
+  });
+  await page.goto(demo);
+  await expect(page.getByText("Records are not shown.")).toBeVisible();
+  await expect(page.getByText("The test did not run")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Test again" })).toHaveCount(0);
+  expect(started).toBe(false);
+});
+
+test("a step that reads the count of its source is named", async ({ page, demo }) => {
+  await page.route("**/demo/trial/start", (r) => r.fulfill({ json: { refused: { source_count: "tally" } } }));
+  await page.goto(demo);
+  await expect(page.getByText("tally uses $source.count.")).toBeVisible();
+});
+
 test("conditions on looked-up records do not claim that nothing matched", async ({ page, demo }) => {
   await open(page, demo);
   await row(page, "products").locator(".stage-name").click();
@@ -769,6 +791,44 @@ test("records rejected together are explained instead of miscounted", async ({ p
     await tested(page);
     await expect(row(page, "out")).toContainText("2 would be written");
   }, parcels);
+});
+
+/** A field that may hold anything, compared with a number. */
+const loose = `pipeline: { name: readings }
+nodes:
+  - type: source
+    name: raw
+    config: { name: raw, type: json, path: ./raw.json, options: { format: ndjson }, schema: [{ name: q, type: any }] }
+  - type: transform
+    name: high
+    input: raw
+    config:
+      cxl: |
+        filter q > 5
+  - type: sink
+    name: out
+    input: high
+    config: { name: out, type: csv, path: ./out.csv }
+`;
+
+test("a number stays one where the field can hold anything", async ({ page }) => {
+  await workspace(async (at) => {
+    await signIn(page, at);
+    await button(page, "Choose a file").first().click();
+    await row(page, "raw").locator("input[type=file]").setInputFiles({ name: "raw.json", mimeType: "application/json", buffer: Buffer.from('{"q":5}\n{"q":7}\n{"q":9}\n') });
+    await tested(page);
+    await expect(row(page, "out")).toContainText("2 would be written");
+    await row(page, "high").locator(".stage-name").click();
+    await button(page, "Form").click();
+    const form = page.getByRole("main", { name: "Stages" });
+    await form.getByLabel("Comparison").selectOption(">=");
+    await expect(row(page, "out")).toContainText("3 would be written");
+    const as = form.getByLabel("Compare as");
+    await expect(as).toHaveValue("other");
+    await as.selectOption("text");
+    await button(page, "YAML").click();
+    await expect(page.locator(".cm-content")).toContainText('filter q >= "5"');
+  }, loose);
 });
 
 const visits = `pipeline:
