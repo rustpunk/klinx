@@ -45,13 +45,24 @@ function base(text: string, mark: number) {
   return dashes.includes("-") ? dashes.lastIndexOf("-") : undefined;
 }
 
+/** Whether a block text has a blank line above its first line with text that is
+ * longer than the indentation of that line. YAML refuses this, but the parser
+ * here does not. */
+function overhangs(block: string) {
+  const [mark, ...lines] = block.split(/\r?\n/);
+  const first = lines.findIndex(filled);
+  if (first < 0 || /^[|>][+-]?\d/.test(mark)) return false;
+  const depth = lines[first].search(/[^ ]/);
+  return lines.slice(0, first).some((l) => l.length > depth);
+}
+
 /** The document's root, or undefined while the text is not valid YAML. */
 export function parse(text: string): Yaml | undefined {
   const tree = parser.parse(text);
   let broken = false;
   tree.iterate({
     enter(node) {
-      if (node.type.isError) broken = true;
+      if (node.type.isError || (node.name === "BlockLiteral" && overhangs(text.slice(node.from, node.to)))) broken = true;
     },
   });
   const documents = tree.topNode.getChildren("Document");
@@ -262,6 +273,8 @@ export function setLiteral(text: string, node: Scalar, value: string) {
   const depth = stated ? " ".repeat(from! + Number(stated)) : (raw.find((l) => l.trim())?.match(/^ */)?.[0] ?? "        ");
   const old = node.value.split("\n");
   const next = value.split("\n");
+  // A comment below a block without any text would become its text.
+  if (!next.some(filled)) return text.slice(0, mark.from) + '""' + text.slice(mark.to, node.from).trimEnd() + last + text.slice(node.to);
   let head = 0;
   while (head < old.length && head < next.length && old[head] === next[head]) head++;
   let tail = 0;
@@ -275,6 +288,9 @@ export function setLiteral(text: string, node: Scalar, value: string) {
     .slice(head, next.length - tail)
     .map((l) => ({ text: filled(l) ? depth + l : "", end: eol }));
   const lines = [...kept.slice(0, head), ...middle, ...kept.slice(old.length - tail)];
+  // Blank lines above the first line with text must not be longer than its indentation.
+  const top = lines.findIndex((l) => filled(l.text));
+  if (!stated) for (const line of lines.slice(0, top < 0 ? undefined : top)) line.text = line.text.slice(0, depth.length);
   const written = replace(text, node, lines.map((l, i) => l.text + (i === lines.length - 1 ? last : l.end)).join(""));
   // YAML measures the indentation on the first line. When that line starts
   // with a space of its own, the mark has to state it.

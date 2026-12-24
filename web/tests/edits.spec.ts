@@ -376,6 +376,30 @@ test("a block of text in a CRLF file has no extra first line", () => {
   for (const line of ["\u2028", "\t"]) expect(setLiteral(text, block, `one\n${line}\ntwo`)).toBe(`a: |\r\n  one\r\n  ${line}\r\n  two\r\nb: 1\r\n`);
 });
 
+test("a long blank line never comes to stand above the first line of a text", () => {
+  const block = (text: string) => at(parse(text), "a") as Scalar;
+  const text = "a: |\n  one\n      \n  two\nb: 1\n";
+  expect(setLiteral(text, block(text), "    \ntwo")).toBe("a: |\n  \n  two\nb: 1\n");
+  expect(setLiteral(text, block(text), "    \n\ntwo\nthree")).toBe("a: |\n\n\n  two\n  three\nb: 1\n");
+  // Below the first line it is a part of the text.
+  expect(setLiteral(text, block(text), "one\n    \nthree")).toBe("a: |\n  one\n      \n  three\nb: 1\n");
+  // An edit that ends up with one is refused, as the engine would.
+  for (const mark of ["|", ">-"]) expect(parse(`a: ${mark}\n   \n  two\n`), mark).toBeUndefined();
+  expect(parse("a: |2\n   \n  two\n")).toBeDefined();
+  expect(parse("a: |\r\n  \r\n  two\r\n")).toBeDefined();
+});
+
+test("a text that is emptied does not take in the comment below it", () => {
+  for (const [text, now] of [
+    ["a: |- # why\n  one\n # two\nb: 1\n", 'a: "" # why\n # two\nb: 1\n'],
+    ["a: |\r\n  one\r\n\r\n # two\r\n", 'a: ""\r\n\r\n # two\r\n'],
+  ]) {
+    const next = setLiteral(text, at(parse(text), "a") as Scalar, "");
+    expect(next).toBe(now);
+    expect(string(parse(next), "a")).toBe("");
+  }
+});
+
 test("text that starts with a space keeps it", () => {
   for (const [text, now] of [
     ["a: |\n  one\nb: 1\n", "a: |2\n   lead\n  two\nb: 1\n"],
