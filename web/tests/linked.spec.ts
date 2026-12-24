@@ -4,7 +4,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -229,7 +229,7 @@ test("a pipeline in a linked repository is tested, committed and pushed", async 
     expect(listing).toBe(403);
 
     await press("Choose a file");
-    await page.locator("input[type=file]").setInputFiles({ name: "mine.csv", mimeType: "text/csv", buffer: Buffer.from("sensor,level\na,5\nb,20\nc,30\n") });
+    await page.locator(".form input[type=file]").first().setInputFiles({ name: "mine.csv", mimeType: "text/csv", buffer: Buffer.from("sensor,level\na,5\nb,20\nc,30\n") });
     await expect(run).toContainText("3 from readings");
     await expect(page.locator("body")).not.toContainText("secret");
 
@@ -251,6 +251,52 @@ test("a pipeline in a linked repository is tested, committed and pushed", async 
     expect(git("show", "fix/level:daily.yaml")).toBe(pipeline.replace("level > 10", "level > 100").trim());
     expect(git("log", "-1", "--format=%s", "fix/level")).toBe("Raise the level");
     expect(git("show", "main:daily.yaml")).toBe(pipeline.trim());
+    expect(host.failures).toEqual([]);
+  } finally {
+    server.stop();
+    host.stop();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a new pipeline is saved in a file set aside for one", async ({ page }) => {
+  page.setDefaultTimeout(5_000);
+  const root = mkdtempSync(join(tmpdir(), "klinx-new-"));
+  const local = join(root, "local");
+  mkdirSync(local);
+  mkdirSync(join(root, "remote"));
+  writeFileSync(join(local, "daily.yaml"), pipeline);
+  const host = await provider(join(root, "remote"));
+  const account = { subject: "someone", root: local, create_pipelines: ["first.yaml", "second.yaml"] };
+  writeFileSync(join(root, "config.json"), JSON.stringify({ issuer: host.origin, client_id: "klinx", port: 0, path: "daily.yaml", accounts: [account] }), { mode: 0o600 });
+  const server = await serve(["--oidc", "dist", join(root, "config.json")]);
+  const press = (name: string) => page.getByRole("button", { name, exact: true }).click();
+  const start = async () => {
+    await press("New pipeline");
+    await page.getByRole("dialog").locator("input[type=file]").setInputFiles({ name: "levels.csv", mimeType: "text/csv", buffer: Buffer.from("sensor,level\na,5\nb,20\n") });
+    await expect(page.locator(".run")).toContainText("Your new pipeline. Tested on every record: 2 from levels.");
+    await press("Save this pipeline");
+  };
+  try {
+    await page.goto(server.url);
+    await press("Continue with your account");
+    await start();
+    // Someone else can take the place first. Nothing is overwritten or lost.
+    writeFileSync(join(local, "first.yaml"), pipeline);
+    await press("Save as first.yaml");
+    await expect(page.locator(".notice")).toContainText("first.yaml exists already. Nothing was saved, and the pipeline is still here.");
+    expect(readFileSync(join(local, "first.yaml"), "utf8")).toBe(pipeline);
+    await page.getByLabel("Save it in").selectOption("second.yaml");
+    await press("Save as second.yaml");
+    // It is now a file like any other, tested with the same data.
+    await expect(page.locator("header")).toContainText("Saved");
+    await expect(page.getByLabel("Pipeline", { exact: true })).toHaveValue("second.yaml");
+    await expect(page.locator(".run")).toContainText("The saved version. Tested on every record: 2 from levels.");
+    expect(readFileSync(join(local, "second.yaml"), "utf8")).toContain("path: ./levels.csv");
+    expect(readFileSync(join(local, "daily.yaml"), "utf8")).toBe(pipeline);
+    // No free place is left, so the next one can only be downloaded.
+    await start();
+    await expect(page.getByRole("complementary", { name: "Details" })).toContainText("This server has no file set aside for a new pipeline.");
     expect(host.failures).toEqual([]);
   } finally {
     server.stop();

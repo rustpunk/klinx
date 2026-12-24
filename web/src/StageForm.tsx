@@ -5,6 +5,7 @@ import type { Field } from "./Conditions";
 import { AddStep } from "./AddStep";
 import { note, option, removable, remove, setting } from "./edits";
 import type { Edit } from "./edits";
+import { MOST_BYTES } from "./start";
 import { Entry, Line, Pick } from "./parts";
 import { apart, crowded, driver, following, matches, rename, sets, setStatement, statements } from "./pipeline";
 import type { Pipeline, Setting, Stage, Statement } from "./pipeline";
@@ -255,7 +256,7 @@ const MOST_FILES = 500;
 const SHOWN_FILES = 10;
 
 function Source(props: FormProps) {
-  const { stage, text, onEdit, onData, mine, assigned, used, counted, stale } = props;
+  const { pipeline, stage, text, onEdit, onData, mine, assigned, used, counted, stale } = props;
   const [problem, setProblem] = useState("");
   const schema = at(stage.config, "schema");
   const own = mine[stage.name];
@@ -267,7 +268,7 @@ function Source(props: FormProps) {
   const load = async (chosen: File[]) => {
     if (!chosen.length) return;
     if (chosen.length > MOST_FILES) return setProblem(`Choose at most ${count(MOST_FILES)} files.`);
-    if (chosen.reduce((n, f) => n + f.size, 0) > 24 * 1024 * 1024) return setProblem(chosen.length > 1 ? "Choose files smaller than 24 MB together." : "Choose a file smaller than 24 MB.");
+    if (chosen.reduce((n, f) => n + f.size, 0) > MOST_BYTES) return setProblem(chosen.length > 1 ? "Choose files smaller than 24 MB together." : "Choose a file smaller than 24 MB.");
     const files = [];
     for (const file of chosen) {
       try {
@@ -282,6 +283,7 @@ function Source(props: FormProps) {
   };
   return (
     <>
+      {!pipeline.stages.some((s) => s.hidden) && !following(pipeline, stage.name).length && <p className="hint">No step uses these records yet. Open a step of another input, choose “Add a step after this one”, then “Look up”.</p>}
       <Line label="Test with">
         <div className="row">
           <span>
@@ -342,7 +344,10 @@ function Source(props: FormProps) {
           <div className="schema">
             {schema.items.map((item, i) => {
               const name = string(item.value, "name");
-              const type = at(item.value, "type");
+              const whole = at(item.value, "type");
+              // A field that may be empty wraps its type.
+              const inner = at(whole, "nullable");
+              const type = inner ?? whole;
               if (!name || item.value?.kind !== "map") return null;
               return (
                 <div key={i} className="schema-row">
@@ -350,6 +355,7 @@ function Source(props: FormProps) {
                   {type?.kind === "scalar" && (
                     <Pick label={`Type of ${name}`} value={type.value} options={TYPES} onChange={(v) => onEdit(setScalar(text, type, v))} />
                   )}
+                  {inner && <span className="hint">or empty</span>}
                   <button
                     aria-label={`Remove ${name}`}
                     disabled={schema.items.length < 2}

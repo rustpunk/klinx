@@ -6,6 +6,7 @@ import { Changes, FieldsLens, Records } from "./Details";
 import { Versions } from "./Versions";
 import type { Earlier } from "./Versions";
 import type { Filter } from "./Details";
+import { freeName, insertSource } from "./edits";
 import type { Edit } from "./edits";
 import { Rejected } from "./Rejected";
 import { StageForm } from "./StageForm";
@@ -15,8 +16,10 @@ import type { Pin } from "./lineage";
 import { explain } from "./host";
 import type { Data, Host, Opened } from "./host";
 import { Pick, Tabs } from "./parts";
+import { PickCsv } from "./PickCsv";
 import { read, stepless } from "./pipeline";
 import type { Stage } from "./pipeline";
+import { source, stepName } from "./start";
 import { Steps } from "./Steps";
 import type { Mark } from "./Steps";
 import { useCompiled, useRuns } from "./useRuns";
@@ -122,7 +125,7 @@ function whyRefused(why: Refused["refused"]): [string, string?] {
   return ["The draft has a problem, so it could not be tested.", why.invalid];
 }
 
-export type SaveState = { label: string; busy?: boolean; act: (text: string) => void; note?: ReactNode };
+export type SaveState = { label: string; busy?: boolean; act: (text: string, inputs: Inputs) => void; note?: ReactNode };
 
 export function Workbench({
   host,
@@ -133,6 +136,8 @@ export function Workbench({
   git,
   notice,
   onDirty,
+  inputs = {},
+  fresh = false,
 }: {
   host: Host;
   opened: Opened;
@@ -145,13 +150,18 @@ export function Workbench({
   /** Something went wrong outside the pipeline itself. */
   notice?: ReactNode;
   onDirty: (dirty: boolean) => void;
+  /** Files to test with from the start. */
+  inputs?: Inputs;
+  /** The pipeline is in no file yet. */
+  fresh?: boolean;
 }) {
   const saved = opened.document.text;
   const draft = useDraft(saved);
   const text = draft.now;
   const dirty = text !== saved;
+  const unsaved = dirty || fresh;
   const editable = opened.role === "editor";
-  useEffect(() => onDirty(dirty), [dirty, onDirty]);
+  useEffect(() => onDirty(unsaved), [unsaved, onDirty]);
 
   // While YAML is half typed, keep showing the last version that made sense.
   const parsed = useMemo(() => read(text), [text]);
@@ -160,7 +170,7 @@ export function Workbench({
   const pipeline = good.current?.pipeline;
   const base = useMemo(() => read(saved), [saved]);
 
-  const [mine, setMine] = useState<Inputs>({});
+  const [mine, setMine] = useState<Inputs>(inputs);
   const [earlier, setEarlier] = useState<Earlier>();
   const runs = useRuns(host, opened, text, mine, earlier?.text);
   const compiled = useCompiled(host, opened, text);
@@ -259,12 +269,12 @@ export function Workbench({
     const now = good.current!.text;
     for (const s of pipeline.stages) {
       const old = base?.stages.find((b) => b.name === s.name);
-      const changed = !old ? "new" : saved.slice(old.from, old.to) !== now.slice(s.from, s.to) ? "changed" : undefined;
+      const changed = fresh ? undefined : !old ? "new" : saved.slice(old.from, old.to) !== now.slice(s.from, s.to) ? "changed" : undefined;
       const problem = problems.find((p) => p.stage?.name === s.name)?.message.split("\n")[0];
       if (changed || problem) all.set(s.name, { changed, problem });
     }
     return all;
-  }, [pipeline, base, saved, problems]);
+  }, [pipeline, base, saved, problems, fresh]);
 
   const fieldsOf = useCallback(
     (name: string) => {
@@ -299,10 +309,11 @@ export function Workbench({
   };
   const edit = (next: Edit, then?: string) => {
     // Never put a change in place that the file could not be read back from.
-    if (next === undefined || !read(next)) return setSaid("That could not be changed here. Edit it in the YAML.");
+    if (next === undefined || !read(next)) return void setSaid("That could not be changed here. Edit it in the YAML.");
     setSaid("");
     draft.put(next);
     if (then) select(then);
+    return true;
   };
   const toggle = (f: Filter) => {
     if (active.length >= 16 && !active.some((a) => a.id === f.id)) return setSaid("Remove a condition first. Up to 16 can be used together.");
@@ -327,7 +338,7 @@ export function Workbench({
       const key = e.key.toLowerCase();
       if (key === "s") {
         e.preventDefault();
-        if (dirty) review();
+        if (unsaved) review();
       } else if (!typing && key === "z") {
         e.preventDefault();
         if (e.shiftKey) redo();
@@ -336,14 +347,14 @@ export function Workbench({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [dirty, undo, redo]);
+  }, [unsaved, undo, redo]);
 
   useEffect(() => {
-    if (!dirty) return;
+    if (!unsaved) return;
     const warn = (e: BeforeUnloadEvent) => e.preventDefault();
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
-  }, [dirty]);
+  }, [unsaved]);
 
   const assigned = useMemo(() => {
     const names: { [stage: string]: string } = {};
@@ -359,7 +370,7 @@ export function Workbench({
 
   const sources = shown?.result.stages.filter((s) => s.kind === "source") ?? [];
   const tested = sources.length ? `Tested on every record: ${list(sources.map((s) => `${count(s.received)} from ${s.name}`))}.` : "";
-  const which = dirty ? "Your unsaved draft." : "The saved version.";
+  const which = fresh ? "Your new pipeline." : dirty ? "Your unsaved draft." : "The saved version.";
   const refused = run.state === "refused" ? whyRefused(run.why) : undefined;
   const missing = run.state === "refused" && typeof run.why === "object" && "missing_input" in run.why ? run.why.missing_input : undefined;
   // The errors of a run can be listed even when its stages cannot be counted.
@@ -380,12 +391,12 @@ export function Workbench({
     <div className="workbench">
       <header>
         {file}
-        <span className={dirty ? "status draft" : "status"}>{dirty ? "Unsaved draft" : "Saved"}</span>
+        <span className={unsaved ? "status draft" : "status"}>{fresh ? "Not saved yet" : dirty ? "Unsaved draft" : "Saved"}</span>
         <span className="grow" />
         {draft.past.length > 0 && <button onClick={undo}>Undo</button>}
         {draft.future.length > 0 && <button onClick={redo}>Redo</button>}
-        <button className={dirty ? "primary" : ""} onClick={review}>
-          {dirty ? `Review ${count(lineCount)} ${lineCount === 1 ? "line" : "lines"} and save` : "No changes"}
+        <button className={unsaved ? "primary" : ""} onClick={review}>
+          {fresh ? "Save this pipeline" : dirty ? `Review ${count(lineCount)} ${lineCount === 1 ? "line" : "lines"} and save` : "No changes"}
         </button>
         {account}
       </header>
@@ -598,6 +609,7 @@ export function Workbench({
               problems={problems}
             />
           ) : pipeline && stage ? (
+            <>
             <Steps
               pipeline={pipeline}
               counted={counted}
@@ -647,6 +659,21 @@ export function Workbench({
                   <p className="form hint">You can look at this pipeline but not change it. {does(stage, pipeline)}.</p>
                 ))}
             </Steps>
+            {editable && !wide && (
+              <div className="row add-input">
+                <PickCsv
+                  label="Add an input file"
+                  onPick={(file, csv, given) => {
+                    if (broken) return setSaid(elsewhere);
+                    const name = freeName(pipeline, stepName(file));
+                    if (!edit(insertSource(text, pipeline, name, source(name, file, csv)), name)) return;
+                    onData(name, given);
+                    setDepth("form");
+                  }}
+                />
+              </div>
+            )}
+            </>
           ) : (
             <p className="empty">
               {stepless(text)
@@ -688,6 +715,7 @@ export function Workbench({
                 }}
                 pick={opened.history && <Versions host={host} opened={opened} value={earlier} onChange={setEarlier} />}
                 git={git?.(dirty)}
+                fresh={fresh}
               >
                 <div className="stack tight">
                   <div className="row">
@@ -701,8 +729,8 @@ export function Workbench({
                         Go back to this version
                       </button>
                     )}
-                    {editable && dirty && (
-                      <button className="primary" disabled={save.busy} onClick={() => save.act(text)}>
+                    {editable && unsaved && (
+                      <button className="primary" disabled={save.busy} onClick={() => save.act(text, mine)}>
                         {save.label}
                       </button>
                     )}

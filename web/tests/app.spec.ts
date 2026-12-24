@@ -175,6 +175,40 @@ test("your own file replaces the test data and nothing else", async ({ page, dem
   await expect(details(page)).toContainText("21 to 40 of 60");
 });
 
+test("a pipeline is started from a file, joined with another, and kept until it is saved", async ({ page, demo }) => {
+  const problems = await open(page, demo);
+  const lines = "Line No,Product,Qty\n1,P-1,2\n2,P-2,\n3,P-9,4\n";
+  const csv = (name: string, text: string) => ({ name, mimeType: "text/csv", buffer: Buffer.from(text) });
+  await button(page, "New pipeline").click();
+  const dialog = page.getByRole("dialog");
+  await dialog.locator("input[type=file]").setInputFiles(csv("lines.csv", "a,a\n1,2\n"));
+  await expect(dialog.getByRole("alert")).toHaveText("lines.csv has two columns named a. Every column needs a name of its own.");
+  await dialog.locator("input[type=file]").setInputFiles(csv("lines.csv", lines));
+  await expect(page.locator(".run")).toContainText("Your new pipeline. Tested on every record: 3 from lines.");
+  await expect(page.locator("header")).toContainText("lines.yamlNot saved yet");
+  await expect(row(page, "result")).toContainText("3 would be written");
+  await page.locator(".add-input input").setInputFiles(csv("products.csv", "Product;Name\nP-1;Lamp\nP-2;Chair\n"));
+  await expect(page.locator(".run")).toContainText("3 from lines and 2 from products");
+  await expect(page.locator(".form")).toContainText("No step uses these records yet.");
+  await row(page, "lines").locator(".stage-name").click();
+  await expect(page.locator(".schema-row", { hasText: "Qty" })).toContainText("or empty");
+  await button(page, "Add a step after this one").click();
+  await button(page, "Look up").click();
+  await button(page, "Add step").click();
+  await expect(row(page, "look_up")).toContainText("2 matched");
+  await button(page, "Save this pipeline").click();
+  await expect(details(page).getByRole("heading")).toHaveText("A new pipeline");
+  const file = page.waitForEvent("download");
+  await button(page, "Download the pipeline").click();
+  const kept = await file;
+  expect(kept.suggestedFilename()).toBe("lines.yaml");
+  expect(readFileSync(await kept.path(), "utf8")).toContain('{ name: line_no, source_name: "Line No", type: int }');
+  page.once("dialog", (d) => void d.accept());
+  await button(page, "Leave").click();
+  await expect(page.getByLabel("Pipeline")).toHaveValue("order_fulfillment.yaml");
+  expect(problems).toEqual([]);
+});
+
 test("a pipeline with shared steps says why records are missing", async ({ page, demo }) => {
   await page.goto(`${demo}/?pipeline=customer_clean.yaml`);
   await expect(page.locator(".run")).toContainText("Test runs cannot include those yet");

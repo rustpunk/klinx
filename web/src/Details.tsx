@@ -483,6 +483,7 @@ export function Changes({
   since,
   pick,
   git,
+  fresh,
   onSelect,
   children,
 }: {
@@ -494,11 +495,23 @@ export function Changes({
   since?: string;
   pick?: React.ReactNode;
   git?: React.ReactNode;
+  /** There is no saved version to compare with. */
+  fresh?: boolean;
   onSelect: (stage: string) => void;
   children?: React.ReactNode;
 }) {
   const lines = useMemo(() => diff(before, after), [before, after]);
   const outputs = useMemo(() => rewritten(before, after), [before, after]);
+  if (fresh)
+    return (
+      <>
+        <div className="stack tight">
+          <h2>A new pipeline</h2>
+          <p className="hint">It is in no file yet. Once it is saved, changes to it are listed here.</p>
+        </div>
+        {children}
+      </>
+    );
   if (before === after)
     return (
       <>

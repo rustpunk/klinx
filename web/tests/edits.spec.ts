@@ -1,10 +1,11 @@
 import { expect, test } from "@playwright/test";
 import { readdirSync, readFileSync } from "node:fs";
-import { insert, insertBefore, note, onError, option, removable, remove, setting } from "../src/edits";
+import { insert, insertBefore, insertSource, note, onError, option, removable, remove, setting } from "../src/edits";
 import { besides, condition, crowded, expression, read, rename, rewritten, sets, setStatement, statements, typed } from "../src/pipeline";
 import { addValue, at, contentEnd, dropValue, insertItem, parse, removeItem, scalar, setKey, setLiteral, setScalar, string } from "../src/yaml";
 import type { Mapping, Scalar, Sequence } from "../src/yaml";
 import { lanes } from "../src/lanes";
+import { readCsv, records, source, starter, stepName } from "../src/start";
 import { does, share } from "../src/words";
 
 const folder = new URL("../../examples/pipelines/", import.meta.url);
@@ -726,4 +727,57 @@ test("a decimal field is compared with an exact value", () => {
 test("a part of the records is never shown as all or none of them", () => {
   const told = [[0, 300], [1, 3000], [1, 300], [30, 300], [149, 300], [298, 300], [299, 300], [996, 1000], [2999, 3000], [300, 300]].map(([n, of]) => share(n, of));
   expect(told).toEqual(["0%", "less than 0.1%", "0.3%", "10%", "50%", "99%", "99.7%", "99.6%", "more than 99.9%", "100%"]);
+});
+
+test("a CSV file is read cell by cell as the engine does", () => {
+  const all = (text: string, by = ",") => [...records(text, by)];
+  expect(all('\uFEFFa,b\r\n1,"x, ""y""\nz"\r\n\r\n2,\n')).toEqual([["a", "b"], ["1", 'x, "y"\nz'], ["2", ""]]);
+  expect(all("a;b\n;", ";")).toEqual([["a", "b"], ["", ""]]);
+  expect(all('"a"')).toEqual([["a"]]);
+  expect(all("")).toEqual([]);
+});
+
+test("columns are typed only by what every record holds", () => {
+  const type = (...cells: string[]) => {
+    const [c] = readCsv("t.csv", `v,w\n${cells.map((x) => `${x},.`).join("\n")}\n`).columns;
+    return `${c.type}${c.empty ? " or empty" : ""}`;
+  };
+  expect(type("1", "-20")).toBe("int");
+  expect(type("1", "")).toBe("int or empty");
+  expect(type("1", "2.50")).toBe("float");
+  expect(type("007", "12")).toBe("string");
+  expect(type("1234567890123456")).toBe("string");
+  expect(type("1", "n/a")).toBe("string");
+  expect(type("true", "FALSE")).toBe("bool");
+  expect(type("2026-02-28")).toBe("date");
+  expect(type("2026-02-30")).toBe("string");
+  expect(type("", "")).toBe("string");
+  expect(type()).toBe("string");
+});
+
+test("columns get names that expressions can use, and keep their own in the file", () => {
+  const names = readCsv("t.csv", "Größe (m);id;ID no.;id_no;2nd;€\n").columns.map((c) => [c.name, c.source_name]);
+  expect(names).toEqual([["gro_e_m", "Größe (m)"], ["id", undefined], ["id_no_2", "ID no."], ["id_no", undefined], ["_2nd", "2nd"], ["column_6", "€"]]);
+  expect(() => readCsv("t.csv", "a,,b\n")).toThrow("Column 2 of t.csv has no name.");
+  expect(() => readCsv("t.csv", "a,b,a\n")).toThrow("t.csv has two columns named a.");
+  expect(() => readCsv("t.csv", "\n")).toThrow("does not hold any rows");
+});
+
+test("a pipeline started from a file reads back, and takes another input", () => {
+  const csv = readCsv("null.csv", "id\tname\n1\tx\n");
+  const text = starter("null.csv", csv);
+  const pipeline = read(text)!;
+  expect(pipeline.stages.map((s) => [s.name, s.kind, s.inputs.map((i) => i.stage)])).toEqual([["null", "source", []], ["result", "sink", ["null"]]]);
+  expect(string(at(pipeline.stages[0].config, "options"), "delimiter")).toBe("\t");
+  expect(stepName("Order Lines (May).csv")).toBe("order_lines_may");
+  for (const [, whole] of examples) {
+    const before = read(whole)!;
+    const next = insertSource(whole, before, "extra_file", source("extra_file", "extra.csv", csv));
+    if (next === undefined) continue;
+    const [gone, came] = changed(whole, next);
+    expect(gone).toEqual([]);
+    expect(came.join("\n")).toContain("extra_file");
+    expect(read(next)!.stages.length).toBe(before.stages.length + 1);
+  }
+  expect(insertSource(text, pipeline, "result", source("result", "x.csv", csv))).toBeUndefined();
 });
