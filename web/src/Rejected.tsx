@@ -30,7 +30,7 @@ type Props = {
   onEdit: (next: Edit) => void;
 };
 
-const file = (path: string) => path.split("/").filter(Boolean).at(-1) ?? path;
+const file = (path: string) => path.split(/[/\\]/).filter(Boolean).at(-1) ?? path;
 const records = (n: number) => `${count(n)} ${n === 1 ? "record" : "records"}`;
 
 export function Rejected(props: Props) {

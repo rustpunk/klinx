@@ -446,7 +446,7 @@ fn run_worker() -> io::Result<()> {
                 key.as_ref(),
                 channel.as_ref(),
             );
-            let result = elsewhere::outside(&serde_json::to_string(&result)?);
+            let result = elsewhere::outside_json(&serde_json::to_string(&result)?);
             io::stdout().lock().write_all(result.as_bytes())?;
         }
         Job::Stages { query, sources } => {
@@ -460,7 +460,7 @@ fn run_worker() -> io::Result<()> {
         }
         Job::SchemaCheck(check) => {
             let result = check.run(&std::env::current_dir()?);
-            let result = elsewhere::outside(&serde_json::to_string(&result)?);
+            let result = elsewhere::outside_json(&serde_json::to_string(&result)?);
             io::stdout().lock().write_all(result.as_bytes())?;
         }
         Job::Channels(files) => {
@@ -504,7 +504,7 @@ fn cannot_check(stage: Option<&str>, needs: klinx_core::snapshot::Needs) -> Stri
     match needs {
         Needs::SharedSteps => "The single-file canvas cannot bind composition calls. Check open composition drafts separately.".into(),
         Needs::OtherData => format!("{who} reads from somewhere other than files, which cannot be checked here."),
-        Needs::Path => format!("{who} uses a path that cannot be checked here. Write it from the pipeline's folder or from the top of the disk, without .. or backslashes."),
+        Needs::Path => format!("{who} uses a path that cannot be checked here. Write it from the pipeline's folder or from the top of a drive, without .. in it."),
         Needs::Schema => format!("{who} describes its fields in a form that cannot be checked here."),
         Needs::Rules => format!("{who} takes rules from another file, which cannot be checked here."),
         Needs::Environment => format!("{who} takes values from the machine it runs on, which cannot be checked here."),
@@ -798,7 +798,7 @@ mod tests {
         let scratch = Scratch(root);
         let result = evaluate(input, &scratch.0, projection, Some(&[7; 32]));
         assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 0);
-        let result = elsewhere::outside(&serde_json::to_string(&result).unwrap());
+        let result = elsewhere::outside_json(&serde_json::to_string(&result).unwrap());
         decode_worker(result.as_bytes()).unwrap()
     }
 

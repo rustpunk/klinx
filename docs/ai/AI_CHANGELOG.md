@@ -6,7 +6,8 @@ This file is lightweight architecture/change memory for future agents. It should
 
 ## 2026-12-24: Inputs and Outputs on a Drive
 
-- **A worker never looks for a file at a path that a draft names outside its folder.** `move_in` in `compile/elsewhere.rs` points those paths into the worker's private folder before the engine sees them, and `outside` puts the real names back in whatever leaves the worker. The two folder names it uses are reserved.
+- **A worker never looks for a file at a path that a draft names outside its folder.** `move_in` in `compile/elsewhere.rs` points those paths into the worker's private folder before the engine sees them, and `outside` puts the real names back in whatever leaves the worker. The folder names it uses are reserved.
+- **A Windows path is handled by its text, never by `std::path`.** The server runs on Linux, where `Z:\in\a.csv` is one name. `inside` maps drives and shared folders, `for_rules` ends the folder with `/` so that path functions in rules work, and `shown` writes the Windows name in results.
 - **A pipeline that finds its files by a pattern has a graph.** The compile no longer refuses `glob`, `regex` and `paths`. `cannot_check` names the step for what it still refuses.
 - **The form has the folder and the names apart.** `Folder` in `web/src/StageForm.tsx` splits a `glob` in two, because an input has one folder and the pattern picks files in it.
 

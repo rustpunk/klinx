@@ -4,6 +4,7 @@
 //! folder that holds only the files of one source, so that neither the private
 //! directory nor the files of other sources can match a pattern.
 use super::{Refusal, Upload};
+use crate::compile::elsewhere;
 use clinker_plan::config::{
     FileListingControls, FileSortKey, SourceConfig,
     discovery::{DiscoveryError, discover},
@@ -177,7 +178,7 @@ fn search_as(source: &SourceConfig, from: &Path, base: &Path) -> Result<Vec<Path
 /// pipeline, reads other files than those `found`. The engine holds an `exclude`
 /// against the whole path, with the folder of the pipeline as it was typed.
 fn goes_by_start(source: &SourceConfig, folder: &Path, found: &[PathBuf]) -> Result<bool, Refusal> {
-    if source.exclude.is_none() {
+    if source.exclude.is_none() || elsewhere::only_from_top(source) {
         return Ok(false);
     }
     let (Some(above), Some(name)) = (folder.parent(), folder.file_name()) else {

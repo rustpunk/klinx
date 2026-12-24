@@ -223,8 +223,9 @@ export function scalar(value: string, text = false): string {
   if (plain) return value;
   const typed = /^-?(\d+(\.\d+)?|\.\d+)$/.test(value) || /^(true|false)$/.test(value);
   if (typed && !text) return value;
-  // Expressions are full of double quotes. Single quotes keep them readable.
-  if (value.includes('"') && !/['\\]|[^\x20-\x7e]/.test(value))
+  // Expressions are full of double quotes, and Windows paths of backslashes.
+  // Single quotes keep them readable.
+  if (/["\\]/.test(value) && !/'|[^\x20-\x7e]/.test(value))
     return `'${value}'`;
   return double(value);
 }

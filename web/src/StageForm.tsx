@@ -234,7 +234,7 @@ function TextOption({ props, name, label }: { props: FormProps; name: string; la
   return (
     <Line label={label}>
       <Entry label={label} value={value} code onApply={(v) => onEdit(option(text, stage, name, v))} check={check} />
-      {name === "path" && value.startsWith("/") && (
+      {name === "path" && /^([/\\]|[A-Za-z]:)/.test(value) && (
         <span className="hint">
           This is outside the pipeline's folder. A real run uses it only when started with <span className="code">--allow-absolute-paths</span>.
         </span>
@@ -247,25 +247,28 @@ function TextOption({ props, name, label }: { props: FormProps; name: string; la
 function Folder(props: FormProps) {
   const { stage, text, onEdit } = props;
   const glob = string(stage.config, "glob");
-  const cut = (glob?.lastIndexOf("/") ?? -1) + 1;
+  // Windows also puts a backslash between folders.
+  const cut = (glob?.search(/[^/\\]*$/) ?? 0);
   // A folder that is itself a pattern stays in one piece.
   if (!glob || /[*?[]/.test(glob.slice(0, cut))) return <TextOption props={props} name="glob" label="Real runs read files like" />;
   const [folder, names] = [glob.slice(0, cut), glob.slice(cut)];
   const put = (next: string) => onEdit(option(text, stage, "glob", next));
+  const top = /^([A-Za-z]:)?[/\\]$/;
+  const slash = (path: string) => (/^[A-Za-z]:(?!\/)|\\/.test(path) ? "\\" : "/");
   return (
     <>
       <Line label="Real runs look in">
         <Entry
           label="Real runs look in"
-          value={folder.replace(/(.)\/$/, "$1") || "."}
+          value={(top.test(folder) ? folder : folder.slice(0, -1)) || "."}
           code
           check={(v) => (!v.trim() ? "Name a folder. A dot stands for the folder of the pipeline." : undefined)}
-          onApply={(v) => put(`${v.trim().replace(/\/+$/, "")}/${names}`)}
+          onApply={(v) => put(`${v.trim().replace(/[/\\]+$/, "")}${slash(v)}${names}`)}
         />
         <span className="hint">One folder, without those inside it.</span>
       </Line>
       <Line label="For files like">
-        <Entry label="For files like" value={names} code check={(v) => (!v.trim() ? "This cannot be blank." : v.includes("/") ? "Only the name of the files. Their folder has a field of its own." : undefined)} onApply={(v) => put(folder + v.trim())} />
+        <Entry label="For files like" value={names} code check={(v) => (!v.trim() ? "This cannot be blank." : /[/\\]/.test(v) ? "Only the name of the files. Their folder has a field of its own." : undefined)} onApply={(v) => put(folder + v.trim())} />
         <span className="hint">
           <span className="code">*</span> stands for any text and <span className="code">?</span> for one character.
         </span>

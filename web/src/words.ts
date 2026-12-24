@@ -76,7 +76,7 @@ export function sayCondition(c: Condition) {
     .join(` ${c.join} `);
 }
 
-const file = (path?: string) => path?.split("/").filter(Boolean).at(-1);
+const file = (path?: string) => path?.split(/[/\\]/).filter(Boolean).at(-1);
 
 export function does(stage: Stage, pipeline: Pipeline): string {
   if (stage.locked) return "Has settings that only the YAML shows";

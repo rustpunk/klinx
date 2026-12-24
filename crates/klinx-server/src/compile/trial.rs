@@ -15,7 +15,7 @@
 //! written decides it. A third run lists every rejected record where the others
 //! cannot. The engine measures the memory of its whole process, so each run has
 //! a worker of its own and starts from the same place.
-use super::elsewhere::{inside, outside};
+use super::elsewhere::{at_top, for_rules, inside, outside, outside_json, shown};
 use super::*;
 use clinker_exec::{
     dlq::{DlqArtifact, DlqBucketTarget, DlqRowWriter, DlqSink},
@@ -449,8 +449,11 @@ pub(crate) fn evaluate_within(
     let mut out = BufWriter::new(out);
     match outcome {
         Ok((answer, tables)) => {
+            let inputs = answer.report.inputs.iter();
+            let places: Vec<_> = inputs.flat_map(|i| i.files.clone()).collect();
             let answer = serde_json::to_string(&Ok::<_, Refusal>(answer))?;
-            out.write_all(outside(&answer).as_bytes())?;
+            let answer = outside_json(&answer).into_bytes();
+            out.write_all(&shown(answer, &places))?;
             out.write_all(b"\n")?;
             for table in tables {
                 out.write_all(&table)?;
@@ -458,7 +461,7 @@ pub(crate) fn evaluate_within(
         }
         Err(refusal) => {
             let refusal = serde_json::to_string(&Err::<Answer, _>(refusal))?;
-            out.write_all(outside(&refusal).as_bytes())?;
+            out.write_all(outside_json(&refusal).as_bytes())?;
         }
     }
     out.flush()
@@ -618,7 +621,9 @@ fn run(most: u64, pass: Pass, request: &Request, root: &Path) -> Outcome {
         }
         _ => false,
     });
-    let tables: Vec<Vec<u8>> = tables.iter().map(take).collect();
+    let places: Vec<_> = inputs.iter().flat_map(|i| i.files.clone()).collect();
+    let tables = tables.iter().map(|t| shown(take(t), &places));
+    let tables: Vec<Vec<u8>> = tables.collect();
     let lines = |t: &Vec<u8>| t.iter().filter(|b| **b == b'\n').count() as u64;
     let attached: u64 = tables.iter().map(lines).sum();
     let written = wrote.as_ref().ok().and_then(|n| n.checked_sub(attached));
@@ -806,7 +811,7 @@ impl Data<'_> {
                     let stem = Path::new(named).file_stem().and_then(|s| s.to_str());
                     let path = output.render_runtime_path(stem.unwrap_or("source"), named)?;
                     // One that leads above is refused below, as in a real run.
-                    let path = if path.starts_with('/') {
+                    let path = if at_top(&path) {
                         inside(&path).into_owned()
                     } else {
                         path
@@ -1708,7 +1713,10 @@ fn use_own_files<'a>(
         source.files = None;
         // The server refuses a file whose text cannot stand for bytes.
         let bytes = |(path, upload): (String, usize)| {
-            (outside(&path), uploads[upload].bytes().unwrap_or_default())
+            (
+                for_rules(&path),
+                uploads[upload].bytes().unwrap_or_default(),
+            )
         };
         texts.insert(source.name.clone(), chosen.into_iter().map(bytes).collect());
         reads.push(read);

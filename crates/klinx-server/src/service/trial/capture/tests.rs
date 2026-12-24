@@ -1764,6 +1764,18 @@ fn a_source_reads_every_file_that_its_pattern_finds() {
             ["../in/may_1.csv", "../in/may_2.csv"],
         ),
         (
+            "glob: 'Z:\\in\\may_*.csv'",
+            ["Z:\\in\\may_1.csv", "Z:\\in\\may_2.csv"],
+        ),
+        (
+            "glob: '\\\\files\\daily in\\*.csv'\n      exclude: [june*]",
+            [
+                "\\\\files\\daily in\\may_1.csv",
+                "\\\\files\\daily in\\may_2.csv",
+            ],
+        ),
+        ("glob: 'in\\may_*.csv'", ["in/may_1.csv", "in/may_2.csv"]),
+        (
             "paths: [/mnt/b/may_2.csv, /mnt/a/may_1.csv]",
             ["/mnt/a/may_1.csv", "/mnt/b/may_2.csv"],
         ),
@@ -1839,6 +1851,28 @@ fn paths_on_a_drive_never_reach_the_disk_of_the_server() {
 }
 
 #[test]
+fn rules_can_take_the_name_out_of_a_windows_path() {
+    let text = found_by("glob: 'Z:\\in\\*.csv'")
+        .replace(
+            "emit from = $source.file",
+            "let whole = $source.file\n        emit from = whole\n        emit name = whole.file_name()",
+        )
+        .replace("path: ./out.csv", "path: 'Z:\\out\\{source_file}.csv'");
+    let files = [upload("a.csv", "id\n1\n")];
+    let given = given(
+        MAX_RECORDS,
+        &text,
+        [("visits".into(), files.to_vec())].into(),
+    )
+    .unwrap();
+    assert_eq!(given.failure, None);
+    let rows = given.rows("mine", &[], None, 0, 9).unwrap();
+    let cells = rows["rows"][0]["cells"].as_array().unwrap();
+    assert!(cells.contains(&json!("Z:\\in\\a.csv")), "{cells:?}");
+    assert!(cells.contains(&json!("a.csv")), "{cells:?}");
+}
+
+#[test]
 fn a_test_says_when_an_output_would_replace_its_input_on_a_drive() {
     let text = pipeline(&(source("a", &[("id", "string")]) + &sink("out", "a")))
         .replace("path: ./a.csv", "path: /mnt/x/a.csv")
@@ -1905,6 +1939,10 @@ fn a_test_says_when_an_exclude_goes_by_where_a_run_starts() {
         (listed, "exclude: ['**/old_*']", false),
         (all, "exclude: ['other/**']", false),
         (all, "files: { sort_by: name }", false),
+        // The place of a file on a drive is the same for each run.
+        ("glob: /mnt/in/*.csv", "exclude: ['/mnt/in/old_*']", false),
+        (r"glob: 'Z:\in\*.csv'", "exclude: ['Z:/in/old_*']", false),
+        ("glob: '../in/*.csv'", "exclude: ['../in/old_*']", true),
     ] {
         let text = found_by(&format!("{reads}\n      {more}"));
         assert_eq!(
