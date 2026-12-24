@@ -81,7 +81,8 @@ The close gate is owned by the Definition Of Done in root `AGENTS.md`. While ite
 
 - Documentation-only changes: `git diff --check`, `git diff --stat`, and markdown/path sanity searches.
 - Rust source changes: focused module tests (`cargo test -p klinx <filter>`) and `cargo fmt --all --check`; the full gate runs before the change is claimed done.
-- UI/layout changes: render with `scripts/shot.sh` and inspect the screenshot as you go.
+- Browser client changes: `npm run build` and `npm test` in `web`, and a look at the changed screens.
+- Desktop UI/layout changes: render with `scripts/shot.sh` and inspect the screenshot as you go.
 - Dependency changes: ask first.
 
 ## Expensive, Flaky, Or Environment-Dependent Commands

@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-**Verified.** Klinx is a Rust 2024 workspace containing a native Dioxus 0.7 desktop IDE for authoring Clinker YAML pipeline configurations. It runs as a `wry` webview desktop app and consumes Clinker engine crates through git-pinned workspace dependencies at rev `81ab4737c`.
+**Verified.** Klinx is a Rust 2024 workspace containing a server, a browser client and an older native Dioxus 0.7 desktop IDE for Clinker YAML pipelines. The desktop IDE runs as a `wry` webview desktop app and consumes Clinker engine crates through git-pinned workspace dependencies at rev `81ab4737c`.
 
 ## Major Subsystems
 
