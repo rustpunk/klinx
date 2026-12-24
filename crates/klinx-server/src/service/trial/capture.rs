@@ -709,7 +709,7 @@ impl Capture {
                 .map(|e| (e.parent.stage, e.parent.event))
                 .collect();
             arrived.retain(|p| !ended.contains(&(p.stage, p.event)));
-            level.traced = self.join(&mut level, groups, &arrived, built);
+            level.traced = !stage.selects && self.join(&mut level, groups, &arrived, built);
         }
         // After a failure, a record that did not leave may only be unfinished.
         if stage.kind != Kind::Source
@@ -1214,7 +1214,7 @@ impl Capture {
     pub(super) fn withheld(&self) -> Option<Value> {
         let first = self.stops.iter().find(|s| s.own).or(self.stops.first());
         self.together
-            .then(|| json!({"first": first, "rejected": self.stops.len()}))
+            .then(|| json!({"first": first, "rejected": self.stops.len(), "failure": self.failure}))
     }
 
     /// The rows a run would write to its error files, a page at a time.
@@ -1277,7 +1277,7 @@ impl Capture {
             .collect();
         Some(json!({
             "all": self.stops.len(), "own": self.stops.iter().filter(|s| s.own).count(),
-            "files": files, "kinds": kinds, "total": chosen.len(),
+            "files": files, "kinds": kinds, "total": chosen.len(), "failure": self.failure,
             "fields": columns.iter().map(|c| &c.name).collect::<Vec<_>>(), "rows": rows,
         }))
     }

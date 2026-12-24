@@ -257,6 +257,7 @@ test("a value taken out of a list in brackets leaves the comments of others", ()
   expect(drop("[a,\n # about b\n b]", "a")).toBe("[\n # about b\n b]");
   expect(drop("[a, # about a\n b]", "a")).toBe("[\n b]");
   expect(drop("[a, # about a\n b]", "b")).toBe("[a, # about a\n ]");
+  expect(drop("[a,\n # about c\n c,\n]", "c")).toBe("[a,\n # about c\n \n]");
   expect(drop("[a # one\n , b]", "a")).toBeUndefined();
   expect(drop("[a, b]", "a")).toBe("[b]");
 });
@@ -266,6 +267,12 @@ test("a block of text in a CRLF file has no extra first line", () => {
   const block = at(parse(text), "a") as Scalar;
   expect(block.value).toBe("one\ntwo");
   expect(setLiteral(text, block, "three\ntwo")).toBe("a: |\r\n  three\r\n  two\r\nb: 1\r\n");
+  expect(setLiteral(text, block, "one\ntwo\nthree")).toBe("a: |\r\n  one\r\n  two\r\n  three\r\nb: 1\r\n");
+  expect(setLiteral(text, block, "one")).toBe("a: |\r\n  one\r\nb: 1\r\n");
+  const open = "a: |\r\n  one\r\n  two";
+  const last = at(parse(open), "a") as Scalar;
+  expect(setLiteral(open, last, "one\ntwo\nthree")).toBe("a: |\r\n  one\r\n  two\r\n  three");
+  expect(setLiteral(open, last, "one")).toBe("a: |\r\n  one");
 });
 
 test("text that looks like a number is quoted", () => {

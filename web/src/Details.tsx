@@ -61,10 +61,11 @@ export function Records(props: Shared & { wide: boolean; onFix: () => void; onEr
   const only = useMemo(() => filters.map((f) => f.clause), [filters]);
   const key = JSON.stringify([trial.trial, stage.name, only]);
   const size = wide ? 50 : 20;
-  const [page, setPage] = useState({ key, at: 0 });
+  // The first record shown, which stays in view when the size changes.
+  const [page, setPage] = useState({ key, from: 0 });
   const [sort, setSort] = useState<{ stage: string; field: string; descending: boolean }>();
   const [by, setBy] = useState<{ stage: string; field: string }>();
-  const at = page.key === key ? page.at : 0;
+  const at = page.key === key ? Math.floor(page.from / size) : 0;
   const order = sort?.stage === stage.name ? { field: sort.field, descending: sort.descending } : null;
   const field = by?.stage === stage.name ? by.field : null;
   const rows = useAnswer<Rows>(host, opened, trial.trial, { rows: { stage: stage.name, sort: order, offset: at * size, limit: size } }, only, gone);
@@ -108,7 +109,7 @@ export function Records(props: Shared & { wide: boolean; onFix: () => void; onEr
         </div>
       )}
       {!!data?.total && <Table data={data} counted={counted} order={order} onSort={(f) => setSort({ stage: stage.name, field: f, descending: order?.field === f && !order.descending })} onFilter={onFilter} stage={stage.name} dim={!rows.current} />}
-      <Pager at={at} size={size} total={data?.total ?? 0} onPage={(p) => setPage({ key, at: p })} />
+      <Pager at={at} size={size} total={data?.total ?? 0} onPage={(p) => setPage({ key, from: p * size })} />
     </>
   );
 }

@@ -505,8 +505,11 @@ fn opened_locked(
         data["github"] = json!(false);
     }
     #[cfg(feature = "debugger")]
-    if role == Role::Editor && host.preview_allowed(checkout) {
+    if role == Role::Editor {
         data["tests"] = json!(true);
+    }
+    #[cfg(feature = "debugger")]
+    if role == Role::Editor && host.preview_allowed(checkout) {
         let sources = host.locations.debug_inputs(checkout);
         if !sources.is_empty() {
             data["debug_inputs"] = json!(

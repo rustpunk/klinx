@@ -211,6 +211,9 @@ export function setScalar(text: string, node: Scalar, value: string, asText = fa
 export function setLiteral(text: string, node: Scalar, value: string) {
   const eol = newline(text);
   const raw = text.slice(node.from, node.to).split("\n");
+  // The last line has no break of its own here, only what precedes one.
+  const last = raw.at(-1)!.endsWith("\r") ? "\r" : "";
+  const kept = raw.map((line, i) => ({ text: line.replace(/\r$/, ""), end: i === raw.length - 1 ? eol : line.endsWith("\r") ? "\r\n" : "\n" }));
   const depth = raw.find((l) => l.trim())?.match(/^ */)?.[0] ?? "        ";
   const old = node.value.split("\n");
   const next = value.split("\n");
@@ -225,12 +228,9 @@ export function setLiteral(text: string, node: Scalar, value: string) {
     tail++;
   const middle = next
     .slice(head, next.length - tail)
-    .map((l) => (l.trim() ? depth + l : "") + (eol === "\r\n" ? "\r" : ""));
-  const after = raw.slice(old.length - tail);
-  // Without a final line break the last line must not gain one.
-  if (!after.length && eol === "\r\n" && !raw.at(-1)!.endsWith("\r") && middle.length)
-    middle.push(middle.pop()!.replace(/\r$/, ""));
-  return replace(text, node, [...raw.slice(0, head), ...middle, ...after].join("\n"));
+    .map((l) => ({ text: l.trim() ? depth + l : "", end: eol }));
+  const lines = [...kept.slice(0, head), ...middle, ...kept.slice(old.length - tail)];
+  return replace(text, node, lines.map((l, i) => l.text + (i === lines.length - 1 ? last : l.end)).join(""));
 }
 
 /** Change a key's value, or add the key when the file does not state it. */
@@ -328,7 +328,9 @@ function removeFlow(text: string, all: Span[], index: number) {
   }
   // YAML allows a comma to stay behind, which keeps a comment after it.
   const note = before && text.slice(before.to, from).includes("#");
-  return replace(text, { from: note || !before ? from : before.to, to }, "");
+  // The comma before that comment is enough, so one after the value goes.
+  const comma = note ? (/^\s*,/.exec(text.slice(to))?.[0].length ?? 0) : 0;
+  return replace(text, { from: note || !before ? from : before.to, to: to + comma }, "");
 }
 
 function removeLines(text: string, node: Pair | Item) {

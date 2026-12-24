@@ -167,10 +167,7 @@ pub(super) fn demo_routes(routes: Router<App>) -> Router<App> {
 
 fn allowed(host: &Host, headers: &HeaderMap, document: &DocumentId) -> Result<Arc<Checkout>> {
     let checkout = host.checkout(headers)?;
-    if checkout.document != *document
-        || host.role(headers)? != Role::Editor
-        || !host.preview_allowed(&checkout)
-    {
+    if checkout.document != *document || host.role(headers)? != Role::Editor {
         return Err(Error::Forbidden.into());
     }
     Ok(checkout)
@@ -187,26 +184,37 @@ async fn start(
         document: input.document.clone(),
     };
     let app = host.clone();
-    let result = execute(host.clone(), owner, input, move |stage, chosen| {
-        let assigned = app
-            .locations
-            .debug_inputs(&checkout)
-            .into_iter()
-            .find(|(id, _, binding)| {
-                binding.node == stage && chosen.is_none_or(|wanted| wanted == *id)
-            })
-            .map(|(id, path, _)| (id.to_owned(), path.to_owned()));
-        let Some((id, path)) = assigned else {
-            return if chosen.is_some() {
-                Err(Error::Forbidden)
-            } else {
-                Ok(None)
-            };
-        };
-        Ok(Some((path, app.locations.snapshot(&checkout, &id)?)))
+    execute(host, owner, input, move |stage, chosen| {
+        assigned(&app, &checkout, stage, chosen)
     })
-    .await?;
-    Ok(result)
+    .await
+}
+
+/// Data the operator assigned to a source, or its default when none is chosen.
+/// The operator assigned that data to the pipelines of this server. A linked
+/// repository may hold any pipeline, so the person testing supplies every file.
+fn assigned(
+    host: &Host,
+    checkout: &Checkout,
+    stage: &str,
+    chosen: Option<&str>,
+) -> std::result::Result<Option<(String, String)>, Error> {
+    let found = host
+        .preview_allowed(checkout)
+        .then(|| host.locations.debug_inputs(checkout))
+        .into_iter()
+        .flatten()
+        .find(|(id, _, binding)| {
+            binding.node == stage && chosen.is_none_or(|wanted| wanted == *id)
+        });
+    match found {
+        Some((id, path, _)) => Ok(Some((
+            path.to_owned(),
+            host.locations.snapshot(checkout, id)?,
+        ))),
+        None if chosen.is_some() => Err(Error::Forbidden),
+        None => Ok(None),
+    }
 }
 
 async fn ask(

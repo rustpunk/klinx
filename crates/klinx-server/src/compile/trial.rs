@@ -95,6 +95,10 @@ pub(crate) struct Stage {
     pub outputs: Vec<Output>,
     pub group_by: Vec<String>,
     pub leaves: Leaves,
+    /// A grouping that filters its records first. The engine does not say
+    /// which ones, so the members of a group are not known.
+    #[serde(default)]
+    pub selects: bool,
     /// Records of a lookup that found a match, when unmatched ones continue.
     pub matched: Option<usize>,
 }
@@ -274,8 +278,11 @@ fn run(most: u64, request: &Request, root: &Path) -> Outcome {
     }
     if together {
         // Listing every rejected record changes no decision about them.
+        // The limits are left out, because one would end the list early.
+        // Whether this run fails was settled above.
         let mut listed = config.clone();
         list_all(&mut listed);
+        lift_limits(&mut listed);
         let plan = listed
             .compile(&context)
             .map_err(|all| Refusal::Invalid(messages(&all)))?;
@@ -432,6 +439,7 @@ fn stage(node: &PipelineNode) -> Stage {
         }],
         group_by: vec![],
         leaves: Leaves::Unstated,
+        selects: false,
         matched: None,
     };
     let named = |port: &String| Output {
@@ -442,18 +450,7 @@ fn stage(node: &PipelineNode) -> Stage {
         PipelineNode::Source { .. } => result.kind = Kind::Source,
         PipelineNode::Transform { header, config } => {
             result.inputs = vec![read(&header.input.value, false)];
-            let has = |word| {
-                config
-                    .cxl
-                    .source
-                    .lines()
-                    .any(|line| line.split_whitespace().next() == Some(word))
-            };
-            result.leaves = match (has("filter"), has("distinct")) {
-                (true, false) => Leaves::Filter,
-                (false, true) => Leaves::Repeat,
-                _ => Leaves::Unstated,
-            };
+            result.leaves = rule(&config.cxl.source).unwrap_or(Leaves::Unstated);
         }
         PipelineNode::Aggregate { header, config } => {
             result.kind = Kind::Aggregate;
@@ -462,6 +459,7 @@ fn stage(node: &PipelineNode) -> Stage {
             if config.time_window.is_none() {
                 result.group_by = config.group_by.clone();
             }
+            result.selects = rule(&config.cxl.source).is_some();
         }
         PipelineNode::Route { header, config } => {
             result.kind = Kind::Route;
@@ -493,7 +491,11 @@ fn stage(node: &PipelineNode) -> Stage {
                 .iter()
                 .map(|(name, i)| read(&i.value, Some(name) != driver.as_ref()))
                 .collect();
-            result.leaves = Leaves::NoMatch;
+            result.leaves = match (rule(&config.cxl.source), config.on_miss) {
+                (None, _) => Leaves::NoMatch,
+                (Some(_), OnMiss::Skip) => Leaves::Unstated,
+                (Some(rule), _) => rule,
+            };
         }
         PipelineNode::Sink { header, .. } => {
             result.kind = Kind::Sink;
@@ -570,24 +572,47 @@ fn attach(text: &str, original: &PipelineConfig, taps: &[Tap]) -> Option<Pipelin
         if let PipelineNode::Combine { header, config } = &mut copy.value {
             header.name.clone_from(&tap.from);
             config.on_miss = OnMiss::Skip;
-            config.match_mode = MatchMode::First;
+            // One found record is enough to tell. Trying all of them matters
+            // where the draft does, because the first can fail.
+            if config.match_mode == MatchMode::Collect {
+                config.match_mode = MatchMode::First;
+            }
             config.max_output_rows = None;
         }
         config.nodes.push(copy);
     }
     config.nodes.extend(extra.nodes);
     list_all(&mut config);
-    // Each of these counts outputs or errors, of which this has more.
+    // This counts outputs or errors too, of which the attached run has more.
+    config.error_handling.max_group_buffer = Some(u64::from(u32::MAX));
+    lift_limits(&mut config);
+    Some(config)
+}
+
+/// Remove the limits on how many records may fail before a run does.
+fn lift_limits(config: &mut PipelineConfig) {
     let handling = &mut config.error_handling;
     handling.type_error_threshold = None;
-    handling.max_group_buffer = Some(u64::from(u32::MAX));
     if let Some(dlq) = &mut handling.dlq {
         dlq.max_rate = None;
         for source in dlq.per_source.values_mut() {
             source.max_rate = None;
         }
     }
-    Some(config)
+}
+
+/// The rule by which an expression leaves records out, when it has only one.
+fn rule(cxl: &str) -> Option<Leaves> {
+    let has = |word| {
+        cxl.lines()
+            .any(|line| line.split_whitespace().next() == Some(word))
+    };
+    match (has("filter"), has("distinct")) {
+        (false, false) => None,
+        (true, false) => Some(Leaves::Filter),
+        (false, true) => Some(Leaves::Repeat),
+        (true, true) => Some(Leaves::Unstated),
+    }
 }
 
 type Shared = Arc<Mutex<Vec<u8>>>;

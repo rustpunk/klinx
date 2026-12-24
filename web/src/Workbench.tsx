@@ -76,10 +76,10 @@ function whyRefused(why: Refused["refused"]): [string, string?] {
   if (why === "limit") return ["This test needed more time or memory than a test run may use. Test with a smaller file."];
   if (why === "too_large") return ["The test files are too large together. Use less than 32 MB."];
   if ("together" in why) {
-    const { first, rejected } = why.together;
+    const { first, rejected, failure } = why.together;
     const value = first.value ? ` (${first.value})` : "";
     return [
-      "Stage counts cannot be shown for this data. In this pipeline one failed record also rejects the others in its group or file.",
+      (failure ? `This run would fail. ${failure.split("\n")[0]} ` : "") + "Stage counts cannot be shown for this data. In this pipeline one failed record also rejects the others in its group or file.",
       `The first failure is record ${count(first.row)}${first.origin && first.origin !== first.stage ? ` of ${first.origin}` : ""} at ${first.stage ?? "a split"}: ${rejection(first.reason, first.field)}${value}. ${count(rejected)} ${rejected === 1 ? "record" : "records"} would be rejected.`,
     ];
   }

@@ -71,7 +71,7 @@ A test run evaluates one draft on given data and keeps what every stage did, so 
 
 The demo has the same routes under `demo/`. Conditions sent with a question narrow every stage to the records that meet them, before and after that stage.
 
-- The engine runs once, in the same limited process as a compile. The server adds a private output to each stage and reads those, so counts come from the engine and not from a second evaluation.
+- The engine runs in the same limited process as a compile. The server adds a private output to each stage and reads those, so counts come from the engine and not from a second evaluation.
 - Two runs work at a time, apart from the slots that compiles use, and a few more may wait. Beyond that the server answers 503.
 - Every record a run would list as an error is kept with its reason, value, source row and fields, and can be read in pages. The client lists them under Rejected, next to the records held back by filters, repeats, look-ups, removed groups and splits. Errors the pipeline names no file for are included and marked as listed nowhere.
 - When one failure withholds a whole group or file, stages cannot be counted. The rejected records can still be read.
@@ -80,8 +80,8 @@ The demo has the same routes under `demo/`. Conditions sent with a question narr
 - An engine that runs short of memory writes to the worker's private directory, up to 1 GiB. The server removes that directory when the run ends, even if it had to stop the worker.
 - Test files together must be under 32 MB.
 - A pipeline that uses compositions or other files is refused with a reason.
-- Limits on the share of failed records are judged by a second run of the draft without the added outputs, because those outputs would change the result.
+- Limits on the share of failed records are judged by a second run of the draft without the added outputs, because those outputs would change the result. A pipeline that rejects whole groups or files needs a third run, which lists every rejected record.
 - In a pipeline with a `correlation_key`, or one that rejects whole files, the engine withholds every record of a group in which one fails. Stage counts would then be wrong, so the run is refused and the reply names the first failure.
 - A reply marks a stage `followed: false` when the conditions sent cannot be answered there, for example past a look-up for conditions on the looked-up records.
-- Test runs are only available for local checkouts and the demo. The `open` reply has `tests: true` where they are allowed. Pipelines opened from a linked repository can be edited, checked and saved, but not tested.
+- Anyone who can edit a pipeline can test it. The `open` reply has `tests: true` where that is allowed. A pipeline opened from a linked repository runs only on files the person testing chooses. It cannot use data files assigned on the server, and asking for one is refused.
 - Grouping by time and grouping under a retraction key keep complete totals, but the records behind each group are not known.

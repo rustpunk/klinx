@@ -97,13 +97,15 @@ export type Errors = {
   files: { path: string | null; rows: number }[];
   kinds: { id: number; stage: string | null; reason: string; field: string; own: boolean; count: number }[];
   total: number;
+  /** Why a real run would fail, which leaves its error files unfinished. */
+  failure: string | null;
   fields: string[];
   rows: (Stop & { id: number; at: { stage: string; record: number } | null; cells: Cell[] })[];
 };
 export type Used = { stage: string; kind: "yours" | "assigned"; name?: string };
 export type Trial = Totals & { trial: string; inputs: Used[] };
 export type Refused = {
-  refused: "external" | "limit" | "too_large" | { invalid: string } | { missing_input: string } | { together: { first: Stop; rejected: number } };
+  refused: "external" | "limit" | "too_large" | { invalid: string } | { missing_input: string } | { together: { first: Stop; rejected: number; failure: string | null } };
   /** Kept when the rejected records can still be listed. */
   trial?: string;
 };

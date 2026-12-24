@@ -851,3 +851,97 @@ fn a_test_that_outgrows_its_limit_is_refused_and_not_called_a_failure() {
         assert!(matches!(refused, Some(Refusal::Limit)), "{handling}");
     }
 }
+
+/// Scans where a failed record rejects its parcel and a limit fails the run.
+#[test]
+fn a_run_that_fails_is_never_shown_as_one_that_finishes() {
+    let text = pipeline(&format!(
+        "{}{}{}",
+        source("scans", &[("parcel", "string"), ("weight", "string")]).replace(
+            "      schema:",
+            "      correlation_key: parcel\n      schema:"
+        ),
+        "  - type: transform\n    name: weighed\n    input: scans\n    config:\n      cxl: |\n        emit grams = weight.to_int()\n",
+        sink("out", "weighed"),
+    ));
+    let data = [("scans", "parcel,weight\nn,1\nn,x\nz,y\ns,4\ns,5\n")];
+    let handled = |limits: &str| {
+        text.replace(
+            "{ strategy: continue }",
+            &format!("{{ strategy: continue, {limits} }}"),
+        )
+    };
+    // The second limit counts only values that a source could not convert.
+    let typed: fn(String) -> String = |draft| {
+        draft
+            .replace("name: weight, type: string", "name: weight, type: int")
+            .replace("weight.to_int()", "weight")
+    };
+    let limits = "dlq: { path: ./e.csv, max_rate: 0.1, min_records: 1 }";
+    let types = "type_error_threshold: 0.1, dlq: { path: ./e.csv }";
+    let free = "dlq: { path: ./e.csv }";
+    let same: fn(String) -> String = |draft| draft;
+    for (shape, limits) in [(same, limits), (typed, limits), (typed, types)] {
+        let fine = attempt(&shape(handled(free)), &data).unwrap();
+        let fine = fine.withheld().unwrap();
+        assert_eq!(fine["failure"], Value::Null);
+        let capture = attempt(&shape(handled(limits)), &data).unwrap();
+        let why = capture.withheld().unwrap();
+        assert!(why["failure"].is_string(), "{limits}: {why}");
+        // The limit must not shorten the list either.
+        assert_eq!(why["rejected"], fine["rejected"], "{limits}");
+        let all = capture.errors(None, 0, 9).unwrap();
+        assert_eq!(
+            (&all["all"], &all["failure"]),
+            (&fine["rejected"], &why["failure"])
+        );
+    }
+}
+
+/// Parcels looked up by route, where the look-up has rules of its own.
+#[test]
+fn a_lookup_with_its_own_rules_says_which_one_left_a_record_out() {
+    let test = |mode: &str, miss: &str, rule: &str| {
+        let text = pipeline(&format!(
+            "{}{}{}{}",
+            source("parcels", &[("id", "string"), ("route", "string")]),
+            source("routes", &[("route", "string"), ("stop", "string")]),
+            format_args!(
+                "  - type: combine\n    name: routed\n    input: {{ p: parcels, r: routes }}\n    config:\n      where: 'p.route == r.route'\n      match: {mode}\n      on_miss: {miss}\n      cxl: |\n        {rule}\n        emit id = p.id\n        emit stop = r.stop\n      propagate_ck: driver\n"
+            ),
+            sink("out", "routed"),
+        ));
+        let data = [
+            ("parcels", "id,route\n1,A\n2,B\n3,C\n4,none\n"),
+            ("routes", "route,stop\nA,x\nA,1\nB,2\nC,3\n"),
+        ];
+        run(&text, &data).summary(&[]).unwrap()
+    };
+    // The first route found for parcel 1 is left out, and the second is not.
+    let all = test("all", "null_fields", "filter r.stop != \"x\"");
+    is(&all, "routed", &[("matched", 3), ("unmatched", 1)]);
+    let filtered = test("first", "null_fields", "filter p.id != \"2\"");
+    is(
+        &filtered,
+        "routed",
+        &[("matched", 2), ("unmatched", 1), ("left_out", 1)],
+    );
+    assert_eq!(filtered["stages"][2]["outcomes"][2]["reason"], "filter");
+    let either = test("first", "skip", "filter p.id != \"2\"");
+    is(&either, "routed", &[("matched", 2), ("left_out", 2)]);
+    assert_eq!(either["stages"][2]["outcomes"][1]["reason"], "unstated");
+}
+
+#[test]
+fn a_grouping_that_filters_does_not_claim_to_know_its_members() {
+    let text = pipeline(&format!(
+        "{}{}{}",
+        source("scans", &[("depot", "string"), ("weight", "int")]),
+        "  - type: aggregate\n    name: heavy\n    input: scans\n    config:\n      group_by: [depot]\n      cxl: |\n        filter weight > 1\n        emit n = count(*)\n",
+        sink("out", "heavy"),
+    ));
+    let capture = run(&text, &[("scans", "depot,weight\nN,1\nN,2\nN,3\n")]);
+    let all = capture.summary(&[]).unwrap();
+    is(&all, "heavy", &[("groups", 1)]);
+    assert_eq!(all["stages"][1]["traced"], false);
+}

@@ -685,6 +685,29 @@ nodes:
     input: dated
     config: { name: out, type: csv, path: ./out.csv }
 `;
+test("a run that would fail says so beside its errors", async ({ page }) => {
+  await workspace(async (at) => {
+    await signIn(page, at);
+    await button(page, "Choose a file").first().click();
+    const bad = Array.from({ length: 60 }, (_, i) => `${i},later`);
+    await row(page, "scans").locator("input[type=file]").setInputFiles({ name: "scans.csv", mimeType: "text/csv", buffer: Buffer.from(["parcel,at", ...bad].join("\n")) });
+    await expect(page.locator(".run")).toContainText("This run would fail.");
+    await button(page, "See the rejected records").click();
+    const view = details(page);
+    await expect(view.getByRole("heading", { name: "60 errors" })).toBeVisible();
+    await expect(view).toContainText("This run would fail, so it would finish no output and no errors file.");
+    await expect(view).not.toContainText("A real run would list");
+    // The records in view stay in view when more of them fit.
+    for (const start of [11, 21, 31, 41, 51]) {
+      await button(page, "Next").click();
+      await expect(view).toContainText(`${start} to ${start + 9} of 60`);
+    }
+    await button(page, "Expand").click();
+    await expect(view).toContainText("51 to 60 of 60");
+    await expect(view.getByRole("region", { name: "Records with errors" }).getByRole("row")).toHaveCount(11);
+  }, parcels.replace("path: ./errors.csv", "path: ./errors.csv, max_rate: 0.1, min_records: 1"));
+});
+
 test("records rejected together are explained instead of miscounted", async ({ page }) => {
   await workspace(async (at) => {
     await signIn(page, at);
@@ -786,4 +809,45 @@ test("errors and records held back by rules are listed apart, with where they go
     await expect(view).toContainText("Clinker says:");
     await expect(row(page, "attended")).toContainText("0 of 14 passed");
   }, visits);
+});
+
+test("rules inside a grouping or a look-up are not passed over", async ({ page }) => {
+  const start = "pipeline: { name: t }\nerror_handling: { strategy: continue }\nnodes:\n";
+  const read = (name: string) => `  - type: source\n    name: ${name}\n    config: { name: ${name}, type: csv, path: ./${name}.csv, options: { has_header: true }, schema: [{ name: depot, type: string }, { name: weight, type: int }] }\n`;
+  const write = (input: string) => `  - type: sink\n    name: out\n    input: ${input}\n    config: { name: out, type: csv, path: ./out.csv }\n`;
+  const send = async (name: string, text: string) => {
+    await row(page, name).locator(".stage-name").click();
+    await button(page, "Form").click();
+    await page.locator("input[type=file]").first().setInputFiles({ name: `${name}.csv`, mimeType: "text/csv", buffer: Buffer.from(text) });
+    await button(page, "Steps").click();
+  };
+  await workspace(async (at) => {
+    await signIn(page, at);
+    await send("scans", "depot,weight\nN,1\nN,2\n");
+    await tested(page);
+    await button(page, "Rejected").click();
+    await expect(details(page)).toContainText("What heavy left out could not be counted.");
+  }, `${start}${read("scans")}  - type: aggregate\n    name: heavy\n    input: scans\n    config:\n      group_by: [depot]\n      cxl: |\n        filter weight > 1\n        emit n = count(*)\n${write("heavy")}`);
+  await workspace(async (at) => {
+    await signIn(page, at);
+    await send("scans", "depot,weight\nN,1\nS,2\n");
+    await send("depots", "depot,weight\nN,1\n");
+    await expect(page.locator(".run")).toContainText("This run would fail.");
+    await button(page, "Rejected").click();
+    await expect(details(page)).toContainText("This run would fail before it lists any record.");
+    await expect(details(page)).not.toContainText("No record failed");
+  }, `${start}${read("scans")}${read("depots")}  - type: combine\n    name: placed\n    input: { s: scans, d: depots }\n    config:\n      where: s.depot == d.depot\n      match: first\n      on_miss: error\n      cxl: |\n        emit depot = s.depot\n      propagate_ck: driver\n${write("placed")}`);
+});
+
+test("typing on the last line of a step changes the draft", async ({ page }) => {
+  await workspace(async (at) => {
+    await signIn(page, at);
+    await button(page, "Choose a file").first().click();
+    await row(page, "scans").locator("input[type=file]").setInputFiles({ name: "scans.csv", mimeType: "text/csv", buffer: Buffer.from("parcel,at\nA,2026-01-01\n") });
+    await tested(page);
+    // The counts of the next step follow this line directly. Version 6.44.4
+    // of the editor never finished reading a change made there.
+    await typeInYaml(page, "emit day", " ");
+    await expect(page.locator("header")).toContainText("Unsaved draft");
+  }, parcels);
 });

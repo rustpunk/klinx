@@ -57,11 +57,13 @@ export function Rejected(props: Props) {
   );
 }
 
-function ErrorList({ host, opened, pipeline, trial, totals, gone, onFilter, wide, stale }: Props) {
+function ErrorList({ host, opened, pipeline, trial, gone, onFilter, wide, stale }: Props) {
   const [kind, setKind] = useState<number | null>(null);
-  const [page, setPage] = useState(0);
+  // The first record shown, which stays in view when the size changes.
+  const [from, setFrom] = useState(0);
   const [read, setRead] = useState<number>();
   const size = wide ? 50 : 10;
+  const page = Math.floor(from / size);
   const answer = useAnswer<Errors>(host, opened, trial, { errors: { kind, offset: page * size, limit: size } }, [], gone);
   const data = answer.value;
   const stops = string(pipeline.root, "error_handling", "strategy") !== "continue";
@@ -69,7 +71,7 @@ function ErrorList({ host, opened, pipeline, trial, totals, gone, onFilter, wide
   if (!data) return <Heading title="Errors">{answer.current ? "The errors could not be loaded." : "Loading…"}</Heading>;
   const choose = (id: number) => {
     setKind(kind === id ? null : id);
-    setPage(0);
+    setFrom(0);
   };
   const along = data.all - data.own;
   const named = data.files.filter((f) => f.path && f.rows);
@@ -80,18 +82,18 @@ function ErrorList({ host, opened, pipeline, trial, totals, gone, onFilter, wide
   if (!data.all)
     return (
       <Heading title="No errors">
-        {totals?.failure && stops
-          ? `This pipeline stops at the first record that fails, so it lists no errors. ${totals.failure.split("\n")[0]}`
+        {data.failure
+          ? `${stops ? "This pipeline stops at the first record that fails, so it lists no errors." : "This run would fail before it lists any record."} ${data.failure.split("\n")[0]}`
           : "No record failed with this test data."}
       </Heading>
     );
   return (
     <>
       <Heading title={`${count(data.all)} ${data.all === 1 ? "error" : "errors"}`}>
-        {named.length > 0 && `A real run would list ${list(named.map((f) => `${count(f.rows)} in ${file(f.path!)}`))}. `}
-        {unlisted > 0 && `${named.length ? count(unlisted) : unlisted === 1 ? "It" : "They"} would be left out without being listed, because no file is named for ${unlisted === 1 ? "it" : "them"}. `}
+        {data.failure && `This run would fail, so it would finish no output and no errors file. ${data.failure.split("\n")[0]} `}
+        {!data.failure && named.length > 0 && `A real run would list ${list(named.map((f) => `${count(f.rows)} in ${file(f.path!)}`))}. `}
+        {!data.failure && unlisted > 0 && `${named.length ? count(unlisted) : unlisted === 1 ? "It" : "They"} would be left out without being listed, because no file is named for ${unlisted === 1 ? "it" : "them"}. `}
         {along > 0 && `${count(along)} did not fail but ${along === 1 ? "is" : "are"} rejected along with a record that did. `}
-        {totals?.failure && "This run would fail, so no file would be finished."}
       </Heading>
       <div className="breakdown kinds">
         {data.kinds.map((k) => (
@@ -167,7 +169,7 @@ function ErrorList({ host, opened, pipeline, trial, totals, gone, onFilter, wide
           </tbody>
         </table>
       </div>
-      <Pager at={page} size={size} total={data.total} onPage={setPage} />
+      <Pager at={page} size={size} total={data.total} onPage={(p) => setFrom(p * size)} />
     </>
   );
 }
@@ -233,7 +235,9 @@ function Rules({ pipeline, totals, onFilter, onStage, dim }: Props & { totals: T
     const cxl = statements(string(stage.config, "cxl") ?? "");
     const rule =
       cxl.some((s) => s.word === "filter" || s.word === "distinct") || (stage.kind === "combine" && string(stage.config, "on_miss") === "skip");
-    if (rule && (!c.traced || !c.seen || totals.failure)) unknown.push(stage.name);
+    // The engine groups what a filter keeps, without saying what it left out.
+    const inside = stage.kind === "aggregate" && rule;
+    if (inside || (rule && (!c.traced || !c.seen || totals.failure))) unknown.push(stage.name);
   }
   const total = held.reduce((n, h) => n + h.outcome.total, 0);
   if (!held.length && !splits.length && !unknown.length) return null;
@@ -305,6 +309,7 @@ function Rules({ pipeline, totals, onFilter, onStage, dim }: Props & { totals: T
 function why(stage: Stage, o: Outcome) {
   if (o.reason === "repeat") return "leaves out repeats.";
   if (o.reason === "no_match") return "leaves out records without a match.";
+  if (stage.kind === "combine") return o.reason === "filter" ? "leaves out matched records that do not fit its filter." : "leaves out records without a match, or that do not fit its filter.";
   const says = does(stage);
   return `${says[0].toLowerCase()}${says.slice(1)}.`;
 }
