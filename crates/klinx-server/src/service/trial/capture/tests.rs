@@ -1784,7 +1784,7 @@ fn counts_after_a_total_that_cannot_be_worked_out_are_not_vouched_for() {
         .as_array()
         .unwrap()
         .iter()
-        .filter(|s| s["varies"] == true)
+        .filter(|s| s["varies"] == "total")
         .map(|s| {
             assert_eq!(s["seen"], false, "{s}");
             s["name"].as_str().unwrap()
@@ -1861,4 +1861,113 @@ fn a_draft_that_fails_does_not_differ_from_itself() {
     for _ in 0..5 {
         assert_eq!(first.compare(&attempt(&text, &inputs).unwrap()), json!([]));
     }
+}
+
+/// The engine keeps groups in a hash table, and reads both inputs of an
+/// interleaved merge at once. A later step that keeps the first of something
+/// then keeps another one each time.
+#[test]
+fn steps_that_go_by_an_order_that_is_not_fixed_are_not_vouched_for() {
+    let table = |name: &str| source(name, &[("k", "string"), ("v", "int")]);
+    let totals = "  - type: aggregate\n    name: totals\n    input: a\n    config:\n      group_by: [k]\n      cxl: |\n        emit n = sum(v)\n";
+    let merge = |config: &str| {
+        format!(
+            "  - type: merge\n    name: totals\n    inputs: [a, b]\n    config: {{ {config} }}\n"
+        )
+    };
+    let find = |mode: &str| {
+        format!(
+            "  - type: combine\n    name: found\n    input: {{ b: b, totals: totals }}\n    config:\n      where: 'b.k == totals.k'\n      match: {mode}\n      on_miss: skip\n      cxl: |\n        emit k = b.k\n      propagate_ck: driver\n"
+        )
+    };
+    let once = step("once", "totals", "distinct by k");
+    let after = step("after", "once", "filter k != \"1\"");
+    let window = step("ranked", "totals", "emit first = $window.first().k").replace(
+        "      cxl: |",
+        "      analytic_window: { group_by: [k] }\n      cxl: |",
+    );
+    let collected = "  - type: aggregate\n    name: ranked\n    input: totals\n    config:\n      group_by: []\n      cxl: |\n        emit all = collect(k)\n";
+    let counted = collected.replace("collect(k)", "count(*)");
+    let inputs = [("a", "k,v\n1,1\n2,5\n"), ("b", "k,v\n1,4\n3,6\n")];
+    let doubted = |steps: &[&str], last: &str| {
+        let nodes = [
+            table("a"),
+            table("b"),
+            steps.concat(),
+            sink("out", last).replace("csv", "json"),
+        ];
+        let capture = run(&pipeline(&nodes.concat()), &inputs);
+        let all = capture.summary(&[]).unwrap();
+        let stages = all["stages"].as_array().unwrap();
+        for stage in stages.iter().filter(|s| s["varies"] == "order") {
+            assert_eq!(stage["seen"], false, "{stage}");
+        }
+        let names: Vec<String> = stages
+            .iter()
+            .filter(|s| !s["varies"].is_null())
+            .map(|s| s["name"].as_str().unwrap().into())
+            .collect();
+        // Comparing a draft with itself never reports a change.
+        let changed = capture.compare(&run(&pipeline(&nodes.concat()), &inputs));
+        let expected: Vec<_> = names
+            .iter()
+            .map(|n| json!({"stage": n, "change": "unknown"}))
+            .collect();
+        assert_eq!(changed, json!(expected));
+        names
+    };
+    let interleaved = merge("mode: interleave");
+    for start in [totals, &interleaved] {
+        assert_eq!(
+            doubted(&[start, &once, &after], "after"),
+            ["once", "after", "out"]
+        );
+        assert_eq!(doubted(&[start, collected], "ranked"), ["ranked", "out"]);
+        assert_eq!(doubted(&[start, &find("first")], "found"), ["found", "out"]);
+        // Totals and matches of every kind do not go by the order.
+        assert!(doubted(&[start, &counted], "ranked").is_empty());
+        assert!(doubted(&[start, &find("all")], "found").is_empty());
+    }
+    // A window cannot follow a merge.
+    assert_eq!(doubted(&[totals, &window], "ranked"), ["ranked", "out"]);
+    // These merges have the same order every time.
+    for config in ["mode: concat", "mode: interleave, interleave_seed: 7"] {
+        assert!(doubted(&[&merge(config), &once, &after], "after").is_empty());
+    }
+}
+
+/// JSON has no infinity, but a CSV output does and such a run finishes.
+#[test]
+fn a_result_that_is_not_a_finite_number_is_shown() {
+    let text = |emit: &str| {
+        pipeline(&[
+            source("sales", &[("shop", "string"), ("cost", "float"), ("units", "int")]),
+            "  - type: aggregate\n    name: means\n    input: sales\n    config:\n      group_by: [shop]\n      cxl: |\n        emit mean = sum(cost) / sum(units)\n".into(),
+            step("after", "means", emit),
+            sink("out", "after"),
+        ].concat())
+    };
+    let data = [("sales", "shop,cost,units\na,3,2\nb,1,0\nc,-1,0\nd,0,0\n")];
+    let capture = run(
+        &text(
+            "emit twice = mean * 2\n        emit mixed = if shop == \"\" then \"none\" else mean",
+        ),
+        &data,
+    );
+    for (stage, field) in [("means", "mean"), ("after", "twice"), ("after", "mixed")] {
+        let page = capture.rows(stage, &[], None, 0, 10).unwrap();
+        let text = page.to_string();
+        for value in ["\"inf\"", "\"-inf\"", "\"NaN\""] {
+            assert!(text.contains(value), "{field}: {text}");
+        }
+    }
+    is(&capture.summary(&[]).unwrap(), "out", &[("written", 4)]);
+    // Nothing can stand in for one inside a list, which only the count reads.
+    let count = "  - type: aggregate\n    name: count\n    input: after\n    config:\n      group_by: []\n      cxl: |\n        emit n = count(*)\n";
+    let listed =
+        text("emit all = [mean]").replace("    input: after\n", "    input: count\n") + count;
+    assert!(matches!(
+        attempt(&listed, &data).err(),
+        Some(Refusal::Unwritable)
+    ));
 }

@@ -61,7 +61,7 @@ function entry(step: NewStep, from: string) {
     .split("\n")
     .map((l) => "    " + l)
     .join("\n");
-  return `- type: ${step.kind}\n  name: ${step.name}\n  ${input}\n  config:\n${body}`;
+  return `- type: ${step.kind}\n  name: ${scalar(step.name, true)}\n  ${input}\n  config:\n${body}`;
 }
 
 /** Add a step that takes over the records leaving `after`, or one of its

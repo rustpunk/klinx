@@ -26,7 +26,7 @@ use clinker_exec::{
 };
 use clinker_plan::{
     config::{
-        ConfigError, DlqConfig, DlqGranularity, IfExistsPolicy, NodeInput, NullOrder,
+        ConfigError, DlqConfig, DlqGranularity, IfExistsPolicy, MergeMode, NodeInput, NullOrder,
         SortFieldSpec, SourceConfig,
         path_template::{TemplateContext, resolve_output_path_templates_in_place},
         pipeline_node::{MatchMode, OnMiss},
@@ -35,7 +35,7 @@ use clinker_plan::{
     plan::{execution::PlanNode, properties::PartitioningKind},
     security::validate_path,
 };
-use klinx_core::snapshot::Needs;
+use klinx_core::{pipeline_view::relies_on_order, snapshot::Needs};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -49,6 +49,8 @@ use std::{
 
 /// Names no authored pipeline is expected to use. A draft that does is refused.
 const TAP: &str = "klinx_tap_";
+/// How the engine says that a value cannot be written as JSON.
+const NOT_JSON: &str = "no valid JSON representation";
 /// Collects the rejected records that the draft names no file for.
 const UNLISTED: &str = "./klinx_tap_unlisted.csv";
 pub(crate) const ROW: &str = "klinx_tap_row";
@@ -140,6 +142,16 @@ pub(crate) struct Stage {
     /// The fields an output sorts by that leave out records without a value.
     #[serde(default)]
     pub sorts: Vec<String>,
+    /// Passes its records on in an order that is not the same in every run.
+    #[serde(default)]
+    pub shuffles: bool,
+    /// Which records or values it gives depends on the order they arrive in.
+    #[serde(default)]
+    pub relies: bool,
+    /// Takes the first match, or all of them in one value, so the order of the
+    /// records it looks up decides too.
+    #[serde(default)]
+    pub picks: bool,
 }
 
 /// One row of the engine's error output.
@@ -203,6 +215,8 @@ pub(crate) enum Refusal {
     Limit,
     /// The engine met a fault of its own, which a real run may not.
     Engine,
+    /// A stage gives a value that the attached outputs cannot write.
+    Unwritable,
 }
 
 /// What one worker found, and whether that leaves something to ask another.
@@ -235,7 +249,7 @@ pub(crate) fn conduct(
         Err(refusal) => return Ok(Err(refusal)),
     };
     let mut report = first.report;
-    let failed = report.failure.is_some();
+    let failed = report.failure.take();
     // Only a run of the draft as written tells whether it fails.
     let written = match ask(Pass::Written)? {
         Ok((written, _)) => written.report,
@@ -264,8 +278,15 @@ pub(crate) fn conduct(
     }
     // Only the attached outputs failed, so the draft is not at fault. What they
     // hold is incomplete and must not be counted.
-    if failed && report.failure.is_none() && !report.together {
-        return Ok(Err(Refusal::Engine));
+    if let Some(why) = failed
+        && report.failure.is_none()
+        && !report.together
+    {
+        return Ok(Err(if why.contains(NOT_JSON) {
+            Refusal::Unwritable
+        } else {
+            Refusal::Engine
+        }));
     }
     Ok(Ok((report, records)))
 }
@@ -419,10 +440,16 @@ fn run(most: u64, pass: Pass, request: &Request, root: &Path) -> Outcome {
             // Try every attachment together. One the planner rejects must not
             // cost the others, so only then is each checked on its own.
             let mut taps = attachments(&stages);
+            for tap in &mut taps {
+                tap.decimals = decimals(&written, &stages[tap.stage].name);
+            }
             if attach(&request.text, &config, &taps)
                 .and_then(|c| c.compile(&context).ok())
                 .is_none()
             {
+                for tap in &mut taps {
+                    tap.decimals.clear();
+                }
                 taps.retain(|tap| {
                     attach(&request.text, &config, std::slice::from_ref(tap))
                         .is_some_and(|c| c.compile(&context).is_ok())
@@ -869,6 +896,9 @@ fn stage(node: &PipelineNode) -> Stage {
         selects: false,
         matched: None,
         sorts: vec![],
+        shuffles: false,
+        relies: false,
+        picks: false,
     };
     let named = |port: &String| Output {
         port: Some(port.clone()),
@@ -881,6 +911,7 @@ fn stage(node: &PipelineNode) -> Stage {
             let rule = rule(&config.cxl.source);
             result.selects = rule.is_some();
             result.leaves = rule.unwrap_or(Leaves::Unstated);
+            result.relies = relies_on_order(&config.cxl.source);
         }
         PipelineNode::Aggregate { header, config } => {
             result.kind = Kind::Aggregate;
@@ -890,6 +921,10 @@ fn stage(node: &PipelineNode) -> Stage {
                 result.group_by = config.group_by.clone();
             }
             result.selects = rule(&config.cxl.source).is_some();
+            // Groups are kept in a hash table. Without any there is one total.
+            result.shuffles = !config.group_by.is_empty() || config.time_window.is_some();
+            // Whether a record is too late for its window depends on the others.
+            result.relies = config.time_window.is_some() || relies_on_order(&config.cxl.source);
         }
         PipelineNode::Route { header, config } => {
             result.kind = Kind::Route;
@@ -901,8 +936,11 @@ fn stage(node: &PipelineNode) -> Stage {
                 .map(named)
                 .collect();
         }
-        PipelineNode::Merge { header, .. } => {
+        PipelineNode::Merge { header, config } => {
             result.kind = Kind::Merge;
+            // Without a seed, whichever source is read first goes first.
+            result.shuffles =
+                config.mode == MergeMode::Interleave && config.interleave_seed.is_none();
             result.inputs = header
                 .inputs
                 .iter()
@@ -929,6 +967,8 @@ fn stage(node: &PipelineNode) -> Stage {
                 (Some(_), OnMiss::Skip) => Leaves::Unstated,
                 (Some(rule), _) => rule,
             };
+            result.relies = relies_on_order(&config.cxl.source);
+            result.picks = config.match_mode != MatchMode::All;
         }
         PipelineNode::Sink { header, config } => {
             result.kind = Kind::Sink;
@@ -947,14 +987,26 @@ fn stage(node: &PipelineNode) -> Stage {
             result.inputs = vec![read(&header.input.value, false)];
             result.outputs.clear();
         }
-        PipelineNode::Reshape { header, .. } => {
+        PipelineNode::Reshape { header, config } => {
             result.kind = Kind::Reshape;
+            result.relies = config.rules.iter().any(|rule| {
+                let set = rule.mutate.iter().flat_map(|m| m.set.values());
+                let made = rule.synthesize.iter().flat_map(|s| s.overrides.values());
+                std::iter::once(&rule.when)
+                    .chain(set)
+                    .chain(made)
+                    .any(|cxl| relies_on_order(&cxl.source))
+            });
             result.inputs = vec![read(&header.input.value, false)];
         }
         PipelineNode::Cull { header, config } => {
             result.kind = Kind::Cull;
             result.inputs = vec![read(&header.input.value, false)];
             result.outputs.push(named(&config.removed_to));
+            result.relies = config
+                .rules
+                .iter()
+                .any(|rule| relies_on_order(&rule.drop_group_when.source));
         }
         PipelineNode::Envelope { header, .. } => {
             result.kind = Kind::Envelope;
@@ -972,6 +1024,27 @@ struct Tap {
     /// Reads a copy of a lookup that keeps only matched records.
     matched: bool,
     from: String,
+    /// Fields that can hold infinity.
+    decimals: Vec<String>,
+}
+
+/// The fields of a stage that can hold infinity or a result that is not a
+/// number, such as a total divided by zero. JSON has no such numbers. Only
+/// names that an expression can use as they are.
+fn decimals(plan: &clinker_plan::plan::CompiledPlan, stage: &str) -> Vec<String> {
+    let plain = |name: &str| {
+        name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    };
+    plan.output_row(stage)
+        .into_iter()
+        .flat_map(|row| row.fields())
+        .filter(|(name, kind)| {
+            let kind = klinx_core::pipeline_view::compact_type(kind);
+            ["float", "numeric", "any"].contains(&kind.trim_end_matches('?')) && plain(&name.name)
+        })
+        .map(|(name, _)| name.name.to_string())
+        .collect()
 }
 
 fn attachments(stages: &[Stage]) -> Vec<Tap> {
@@ -986,6 +1059,7 @@ fn attachments(stages: &[Stage]) -> Vec<Tap> {
                     Some(port) => format!("{}.{port}", stage.name),
                     None => stage.name.clone(),
                 },
+                decimals: vec![],
             });
         }
         if stage.kind == Kind::Combine {
@@ -994,6 +1068,7 @@ fn attachments(stages: &[Stage]) -> Vec<Tap> {
                 output: 0,
                 matched: true,
                 from: format!("{TAP}copy_{index}"),
+                decimals: vec![],
             });
         }
     }
@@ -1059,8 +1134,18 @@ fn attach(text: &str, original: &PipelineConfig, taps: &[Tap]) -> Option<Pipelin
     let mut extra = String::from("pipeline: { name: t }\nnodes:\n");
     for (index, tap) in taps.iter().enumerate() {
         let from = serde_json::to_string(&tap.from).ok()?;
+        // Written as text, which is what a CSV output of the engine writes.
+        let guards: String = tap
+            .decimals
+            .iter()
+            .map(|f| {
+                let is = |text| format!("{f}.to_string() == \"{text}\"");
+                let odd = ["inf", "-inf", "NaN"].map(is).join(" or ");
+                format!("        emit {f} = if {odd} then {f}.to_string() else {f}\n")
+            })
+            .collect();
         extra.push_str(&format!(
-            "  - type: transform\n    name: {TAP}{index}\n    input: {from}\n    config:\n      cxl: |\n        emit {ROW} = $source.row\n        emit {ORIGIN} = $source.name\n  - type: sink\n    name: {TAP}{index}_out\n    input: {TAP}{index}\n    config:\n      name: {TAP}{index}_out\n      type: json\n      path: ./{TAP}{index}.ndjson\n      include_unmapped: true\n      preserve_nulls: true\n      options: {{ format: ndjson }}\n"
+            "  - type: transform\n    name: {TAP}{index}\n    input: {from}\n    config:\n      cxl: |\n{guards}        emit {ROW} = $source.row\n        emit {ORIGIN} = $source.name\n  - type: sink\n    name: {TAP}{index}_out\n    input: {TAP}{index}\n    config:\n      name: {TAP}{index}_out\n      type: json\n      path: ./{TAP}{index}.ndjson\n      include_unmapped: true\n      preserve_nulls: true\n      options: {{ format: ndjson }}\n"
         ));
     }
     let extra: PipelineConfig = clinker_plan::yaml::from_str(&extra).ok()?;

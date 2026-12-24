@@ -94,7 +94,7 @@ export function AddStep(props: FormProps) {
         "propagate_ck: driver",
       ].join("\n");
     }
-  } else body = `name: ${name}\ntype: csv\npath: ./output/${name}.csv`;
+  } else body = `name: ${scalar(name, true)}\ntype: csv\npath: ./output/${name}.csv`;
 
   const apply = () => {
     const engine = { filter: "transform", calculate: "transform", look_up: "combine", total: "aggregate", output: "sink" }[kind];

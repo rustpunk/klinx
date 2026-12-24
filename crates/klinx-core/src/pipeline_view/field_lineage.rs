@@ -15,6 +15,7 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
+use cxl::analyzer::visitor::{Visitor, walk_expr, walk_statement};
 use cxl::ast::{BinOp, EmitTarget, Expr, LiteralValue, Program, Statement, UnaryOp};
 use cxl::builtins::BuiltinRegistry;
 use cxl::parser::Parser;
@@ -593,6 +594,44 @@ pub fn selections(cxl: &str) -> Option<Vec<Selection>> {
     let mut found = vec![];
     find(&parse_clean(cxl)?.statements, &mut found);
     Some(found)
+}
+
+/// Whether an expression can give another result when the same records reach it
+/// in another order. True when it cannot be read.
+pub fn relies_on_order(cxl: &str) -> bool {
+    struct Search(bool);
+    impl Visitor for Search {
+        fn visit_statement(&mut self, statement: &Statement) {
+            self.0 |= matches!(
+                statement,
+                // Keeps the first of its repeats.
+                Statement::Distinct { .. }
+                    // The last record to set a shared variable decides it.
+                    | Statement::Emit {
+                        target: EmitTarget::Pipeline | EmitTarget::Source,
+                        ..
+                    }
+            );
+            walk_statement(self, statement);
+        }
+
+        fn visit_expr(&mut self, expr: &Expr) {
+            self.0 |= match expr {
+                Expr::WindowCall { .. } => true,
+                // Sums and averages are exact in the engine, in any order.
+                Expr::AggCall { name, .. } => &**name == "collect",
+                _ => false,
+            };
+            walk_expr(self, expr);
+        }
+    }
+    parse_clean(cxl).is_none_or(|program| {
+        let mut search = Search(false);
+        for statement in &program.statements {
+            search.visit_statement(statement);
+        }
+        search.0
+    })
 }
 
 /// A short, lowercase datatype label for inline display on a field row, e.g.
@@ -1381,6 +1420,27 @@ mod tests {
             Some(vec![Each])
         );
         assert_eq!(selections("filter ("), None);
+    }
+
+    #[test]
+    fn expressions_that_rely_on_the_order_of_records_are_found() {
+        for relies in [
+            "distinct by a",
+            "emit each t in tags { distinct }",
+            "emit n = if $window.count() > 1 then 1 else 0",
+            "emit all = collect(a)",
+            "emit $pipeline.last = a",
+            "emit a = (",
+        ] {
+            assert!(relies_on_order(relies), "{relies}");
+        }
+        for free in [
+            "emit t = sum(a) / count(*)",
+            "filter a > 1",
+            "# distinct\nemit a = \"distinct\"",
+        ] {
+            assert!(!relies_on_order(free), "{free}");
+        }
     }
 
     #[test]

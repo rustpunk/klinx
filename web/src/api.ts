@@ -71,7 +71,8 @@ export type Counted = {
   /** Everything this stage does could be counted. */
   seen: boolean;
   /** Another run over the same data could give other counts here. */
-  varies: boolean;
+  /** Why another run over the same data can give other records here. */
+  varies: "total" | "order" | null;
   /** False when the conditions asked for cannot be answered at this stage. */
   followed?: boolean;
 };
@@ -109,7 +110,7 @@ export type Errors = {
 export type Used = { stage: string; kind: "yours" | "assigned"; name?: string };
 export type Trial = Totals & { trial: string; inputs: Used[] };
 export type Refused = {
-  refused: "file_names" | "limit" | "engine" | "too_large" | { invalid: string } | { missing_input: string } | { external: { stage: string | null; needs: "shared_steps" | "other_data" | "path" | "schema" | "rules" | "environment" } } | { together: { first: Stop; rejected: number; failure: string | null } };
+  refused: "file_names" | "limit" | "engine" | "unwritable" | "too_large" | { invalid: string } | { missing_input: string } | { external: { stage: string | null; needs: "shared_steps" | "other_data" | "path" | "schema" | "rules" | "environment" } } | { together: { first: Stop; rejected: number; failure: string | null } };
   /** Kept when the rejected records can still be listed. */
   trial?: string;
 };

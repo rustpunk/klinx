@@ -330,6 +330,9 @@ test("a new step reads from a step whose name needs quotes", () => {
   const next = insert(text, all, all.stages[0], undefined, { name: "step", kind: "transform", body: "cxl: |\n  emit a = a" })!;
   expect(next).toContain('    name: step\n    input: "12"\n');
   expect(next).toContain('    name: out\n    input: "step"\n');
+  // And can have such a name itself.
+  const named = insert(text, all, all.stages[0], undefined, { name: "null", kind: "transform", body: "cxl: |\n  emit a = a" })!;
+  expect(read(named)!.stages.map((s) => s.name)).toEqual(["12", "null", "out"]);
 });
 
 test("text that looks like a number is quoted", () => {

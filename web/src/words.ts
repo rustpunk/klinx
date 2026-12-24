@@ -163,12 +163,14 @@ export function outcome(o: Outcome, kind: string): string {
 }
 
 /** Why the counts of a stage are not the whole story, if they are not. */
-export const doubt = (c: { seen: boolean; varies: boolean }) =>
-  c.varies
-    ? "These counts can differ in a real run, because a total could not be worked out."
-    : c.seen
-      ? undefined
-      : "Some records could not be counted here.";
+export const doubt = (c: Pick<Counted, "seen" | "varies">) =>
+  c.varies === "order"
+    ? "A real run can keep other records here. This goes by the order of the records, and a step before it passes them on in no fixed order."
+    : c.varies
+      ? "These counts can differ in a real run, because a total could not be worked out."
+      : c.seen
+        ? undefined
+        : "Some records could not be counted here.";
 
 /** Outcomes that mean something went wrong, not that a rule was applied. */
 export const isProblem = (o: Outcome) =>

@@ -169,11 +169,23 @@ struct Level {
     traced: bool,
     /// Records could be counted here at all.
     seen: bool,
-    /// Another run over the same data could give other records here.
-    varies: bool,
+    /// Why another run over the same data could give other records here.
+    varies: Option<Varies>,
+    /// Another run could pass these records on in another order.
+    loose: bool,
     received: u64,
     /// Which rejected record an event is.
     stops: HashMap<u32, u32>,
+}
+
+/// Why the records of a stage are not the same in every run.
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Varies {
+    /// A total before it could not be worked out.
+    Total,
+    /// It goes by the order of its records, which is not fixed.
+    Order,
 }
 
 pub(super) struct Capture {
@@ -500,13 +512,27 @@ impl Capture {
                 }
                 let mut level =
                     capture.level(stage, &built, &names, stops.get(stage.name.as_str()));
+                let before = |i: &Input| built[names[&i.stage]].as_ref();
                 // A looked-up row counts as well: it decides what matches.
-                level.varies = capture.unsettled(stops.get(stage.name.as_str()))
+                level.varies = stage.inputs.iter().find_map(|i| before(i)?.varies);
+                if capture.unsettled(stops.get(stage.name.as_str())) {
+                    level.varies = Some(Varies::Total);
+                }
+                let mut loose = stage
+                    .inputs
+                    .iter()
+                    .filter(|i| before(i).is_some_and(|l| l.loose));
+                if level.varies.is_none()
+                    && loose.any(|i| stage.relies || (stage.picks && i.lookup))
+                {
+                    level.varies = Some(Varies::Order);
+                }
+                level.loose = stage.shuffles
                     || stage
                         .inputs
                         .iter()
-                        .any(|i| built[names[&i.stage]].as_ref().is_some_and(|l| l.varies));
-                level.seen &= !level.varies;
+                        .any(|i| before(i).is_some_and(|l| l.loose));
+                level.seen &= level.varies.is_none();
                 left = left.checked_sub(level.weight()).ok_or(Problem::TooLarge)?;
                 built[at] = Some(level);
             }
@@ -622,7 +648,8 @@ impl Capture {
             joined: HashMap::new(),
             traced: true,
             seen: known,
-            varies: false,
+            varies: None,
+            loose: false,
             received: arrived.len() as u64,
             stops: HashMap::new(),
         };
@@ -1697,7 +1724,7 @@ impl Capture {
                 continue;
             };
             // Two runs of one draft would differ here as well.
-            if old.varies || level.varies {
+            if old.varies.is_some() || level.varies.is_some() {
                 all.push(json!({"stage": name, "change": "unknown"}));
                 continue;
             }
@@ -1709,7 +1736,8 @@ impl Capture {
             };
             let (before, after) = (count(old), count(level));
             // Compare as sets. The engine does not promise an order for
-            // groups, so position says nothing about what changed.
+            // groups, so position says nothing about what changed. Stages that
+            // go by that order were left out above.
             let mut fields = level.fields.clone();
             fields.extend(
                 old.fields

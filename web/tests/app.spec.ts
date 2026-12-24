@@ -934,7 +934,7 @@ nodes:
     await button(page, "Review 1 line and save").click();
     const effect = details(page).getByRole("listitem");
     await expect(effect).toHaveCount(2);
-    await expect(effect.filter({ hasText: "out" }).first()).toContainText("Cannot be compared, because a total could not be worked out");
+    await expect(effect.filter({ hasText: "out" }).first()).toContainText("Cannot be compared, because it can differ between runs");
   }, text);
 });
 

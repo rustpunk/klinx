@@ -481,7 +481,7 @@ export function Changes({
                   : e.change === "removed"
                     ? "Removed"
                     : e.change === "unknown"
-                      ? "Cannot be compared, because a total could not be worked out"
+                      ? "Cannot be compared, because it can differ between runs of the same draft"
                       : e.change === "count"
                         ? `${count(e.before!)} → ${count(e.after!)} out`
                         : `${count(e.differ!)} of ${count(e.after!)} have different values`}
