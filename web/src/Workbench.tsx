@@ -18,7 +18,7 @@ import { Steps } from "./Steps";
 import type { Mark } from "./Steps";
 import { useCompiled, useRuns } from "./useRuns";
 import type { Inputs } from "./useRuns";
-import { count, does, hasProblem, list, outcome, rejection } from "./words";
+import { again, count, does, fails, hasProblem, list, outcome, rejection } from "./words";
 import { YamlPane, units } from "./YamlPane";
 import type { Problem } from "./YamlPane";
 import { at, string } from "./yaml";
@@ -76,13 +76,14 @@ function whyRefused(why: Refused["refused"]): [string, string?] {
   if (why === "limit") return ["This test needed more time or memory than a test run may use. Test with a smaller file. If the pipeline sets a low memory limit, raise it."];
   if (why === "engine") return ["Clinker met a fault of its own in this test, so there are no records to show. A real run may meet it too, or may finish."];
   if (why === "unwritable") return ["A step gives a value that a test run cannot show, such as the result of a division by zero inside a list. A real run may finish."];
+  if (why === "varies") return [`This pipeline failed in one run of this test and not in another, so there are no records to show. ${again("order")}`];
   if (why === "too_large") return ["The test files are too large together. Use less than 32 MB."];
   if ("together" in why) {
-    const { first, rejected, failure } = why.together;
+    const { first, rejected, failure, varies } = why.together;
     const value = first.value ? ` (${first.value})` : "";
     return [
-      (failure ? `This run would fail. ${failure.split("\n")[0]} ` : "") + "Stage counts cannot be shown for this data. In this pipeline one failed record also rejects the others in its group or file.",
-      `The first failure is record ${count(first.row)}${first.origin && first.origin !== first.stage ? ` of ${first.origin}` : ""} at ${first.stage ?? "a split"}: ${rejection(first.reason, first.field)}${value}. ${count(rejected)} ${rejected === 1 ? "record" : "records"} would be rejected.`,
+      (failure ? `${fails(varies)}. ${failure.split("\n")[0]} ` : "") + "Stage counts cannot be shown for this data. In this pipeline one failed record also rejects the others in its group or file.",
+      `The first failure is record ${count(first.row)}${first.origin && first.origin !== first.stage ? ` of ${first.origin}` : ""} at ${first.stage ?? "a split"}: ${rejection(first.reason, first.field)}${value}. ${count(rejected)} ${rejected === 1 ? "record" : "records"} ${varies ? `${rejected === 1 ? "was" : "were"} rejected in this test. ${again(varies)}` : "would be rejected."}`,
     ];
   }
   if ("external" in why) {
@@ -332,6 +333,7 @@ export function Workbench({
   const withheld = run.state === "refused" && !!run.trial;
   const listed = run.state === "refused" ? run.trial : shown?.result.trial;
   const failure = shown?.result.failure;
+  const varies = shown?.result.varies ?? null;
   const lineCount = dirty ? new Set(diffLines(saved, text)).size : 0;
   const broken = !parsed;
   const troubled = pipeline?.stages.filter((s) => hasProblem(counted.get(s.name))) ?? [];
@@ -381,11 +383,11 @@ export function Workbench({
           </span>
         ) : failure ? (
           <span>
-            <strong>This run would fail.</strong> No output would be finished. {failure.split(/\n/)[0]}
+            <strong>{fails(varies)}.</strong> No output would be finished. {failure.split(/\n/)[0]} {again(varies)}
           </span>
         ) : (
           <span>
-            <strong>{which}</strong> {tested} Nothing was written to the outputs.
+            <strong>{which}</strong> {tested} Nothing was written to the outputs. {again(varies)}
           </span>
         )}
         {(run.state === "failed" || runs.waiting) && <button onClick={runs.start}>Test {runs.waiting ? "this draft" : "again"}</button>}

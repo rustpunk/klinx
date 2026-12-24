@@ -114,7 +114,7 @@ test("shared settings name every stage that reads them", () => {
   const pipeline = read(orders)!;
   const limit = pipeline.settings.find((s) => s.name === "high_value_threshold")!;
   expect(limit.uses).toEqual(["product_lookup"]);
-  const [gone, came] = changed(orders, setting(orders, limit, "200")!);
+  const [gone, came] = changed(orders, setting(orders, limit, "200 ")!);
   expect(gone).toHaveLength(1);
   expect(came).toEqual(["    high_value_threshold: { type: int, default: 200 }"]);
 });

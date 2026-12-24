@@ -422,6 +422,7 @@ fn records_that_share_no_fields_cannot_use_up_memory() {
             files: vec![],
             written: None,
             together: false,
+            varies: false,
             failure: None,
         };
         Capture::within(4 << 20, report, rows.as_bytes()).err()
@@ -1970,4 +1971,190 @@ fn a_result_that_is_not_a_finite_number_is_shown() {
         attempt(&listed, &data).err(),
         Some(Refusal::Unwritable)
     ));
+}
+
+/// Which groups come first decides which record is kept, and so what fails.
+#[test]
+fn what_a_run_rejects_is_not_called_final_when_it_goes_by_an_order() {
+    let table = |name: &str| source(name, &[("k", "string"), ("w", "string")]);
+    let merged =
+        "  - type: merge\n    name: both\n    inputs: [a, b]\n    config: { mode: interleave }\n";
+    let text = |sources: &str, rule: &str| {
+        listed(&pipeline(
+            &[
+                sources,
+                merged,
+                &step("dated", "both", &format!("{rule}emit day = w.to_int()")),
+                &sink("out", "dated"),
+            ]
+            .concat(),
+        ))
+    };
+    let inputs = [("a", "k,w\n1,x\n2,5\n"), ("b", "k,w\n1,y\n3,6\n")];
+    let plain = table("a") + &table("b");
+    let once = "distinct by k\n        ";
+    let capture = run(&text(&plain, once), &inputs);
+    assert_eq!(capture.summary(&[]).unwrap()["varies"], "order");
+    assert_eq!(capture.errors(None, 0, 9).unwrap()["varies"], "order");
+    let sure = run(&text(&plain, ""), &inputs);
+    assert_eq!(sure.summary(&[]).unwrap()["varies"], Value::Null);
+    assert_eq!(sure.errors(None, 0, 9).unwrap()["varies"], Value::Null);
+    // The errors so far are compared with the records read so far.
+    let limit = |text: String| text.replace("errors.csv }", "errors.csv, max_rate: 0.9 }");
+    let limited = run(&limit(text(&plain, "")), &inputs);
+    assert_eq!(limited.summary(&[]).unwrap()["varies"], "order");
+    // Stages are not counted here, but the reply still has to say it.
+    let grouped = plain.replace("      schema:", "      correlation_key: k\n      schema:");
+    let withheld = |rule: &str| {
+        let capture = run(&text(&grouped, rule), &inputs);
+        capture.withheld().expect("records were withheld")["varies"].clone()
+    };
+    assert_eq!(withheld(once), "order");
+    assert_eq!(withheld(""), Value::Null);
+    // Rows of one group that do not follow each other count as two groups.
+    let split = |policy: &str| {
+        let nodes = [
+            plain.as_str(),
+            merged,
+            &sink("out", "both").replace(
+                "path: ./out.csv",
+                &format!("path: ./out.csv, split: {{ max_records: 9, group_key: k, oversize_group: {policy} }}"),
+            ),
+        ];
+        run(&pipeline(&nodes.concat()), &inputs)
+            .summary(&[])
+            .unwrap()["varies"]
+            .clone()
+    };
+    assert_eq!(split("error"), "order");
+    assert_eq!(split("warn"), Value::Null);
+}
+
+/// The time of the run is another one in every test, whatever was edited.
+#[test]
+fn values_from_the_time_of_the_run_are_not_called_an_effect_of_a_change() {
+    let nodes = |stamp: &str, after: &str| {
+        pipeline(
+            &[
+                source("a", &[("id", "string"), ("v", "int")]),
+                step("stamped", "a", stamp),
+                step("next", "stamped", after),
+                sink("out", "next"),
+            ]
+            .concat(),
+        )
+    };
+    let inputs = [("a", "id,v\n1,5\n2,6\n")];
+    let compared = |old: (&str, &str), new: (&str, &str)| {
+        let old = run(&nodes(old.0, old.1), &inputs);
+        old.compare(&run(&nodes(new.0, new.1), &inputs))
+    };
+    for clock in ["now", "$pipeline.start_time", "$source.ingestion_timestamp"] {
+        let stamp = format!("emit at = {clock}\n        emit w = v");
+        let plain = (stamp.as_str(), "emit x = v");
+        let only = json!({"stage": "stamped", "change": "time", "timed": ["at"]});
+        assert_eq!(compared(plain, plain), json!([only]), "{clock}");
+        // A real change beside it is still found, there and later.
+        let more = stamp.replace("w = v", "w = v + 1");
+        let changed = |stage: &str| json!({"stage": stage, "change": "values", "before": 2, "after": 2, "differ": 2});
+        let mut first = changed("stamped");
+        first["timed"] = json!(["at"]);
+        assert_eq!(
+            compared(plain, (&more, "emit x = v")),
+            json!([first, changed("next"), changed("out")]),
+            "{clock}"
+        );
+        // A value worked out from it is not compared either.
+        let worked = (stamp.as_str(), "emit at = v\n        emit y = at.is_null()");
+        assert_eq!(
+            compared(worked, worked),
+            json!([only, {"stage": "next", "change": "time", "timed": ["y"]}]),
+            "{clock}"
+        );
+        // Where it decides which records stay, nothing later can be compared.
+        let kept = (stamp.as_str(), "filter not at.is_null()");
+        let unknown = |stage: &str| json!({"stage": stage, "change": "unknown"});
+        assert_eq!(
+            compared(kept, kept),
+            json!([only, unknown("next"), unknown("out")]),
+            "{clock}"
+        );
+    }
+    let kept = run(&nodes("emit at = now", "filter not at.is_null()"), &inputs);
+    let stages = kept.summary(&[]).unwrap()["stages"].clone();
+    let by_time: Vec<_> = (stages.as_array().unwrap().iter())
+        .map(|s| s["by_time"].clone())
+        .collect();
+    assert_eq!(by_time, [false, false, true, true]);
+}
+
+/// Every other kind of stage that can go by a time or carry it on.
+#[test]
+fn the_time_of_the_run_is_followed_through_every_kind_of_stage() {
+    let start = [
+        source("a", &[("id", "string"), ("v", "int")]),
+        source("b", &[("id", "string")]),
+        step("stamped", "a", "emit at = now"),
+    ]
+    .concat();
+    let inputs = [("a", "id,v\n1,5\n2,6\n"), ("b", "id\n1\n2\n")];
+    // What a comparison of a draft with itself says about its last step.
+    let last = |node: &str, from: &str| {
+        let text = pipeline(&[&start, node, &sink("out", from).replace("csv", "json")].concat());
+        let changes = run(&text, &inputs).compare(&run(&text, &inputs));
+        let changes = changes.as_array().unwrap().clone();
+        let of = |stage: &str| {
+            let found = changes.iter().find(|c| c["stage"] == stage);
+            found.map(|c| c["change"].as_str().unwrap().to_owned())
+        };
+        (of("s"), of("out"))
+    };
+    let unknown = || (Some("unknown".to_owned()), Some("unknown".to_owned()));
+    let time = || (Some("time".to_owned()), None);
+    let group = |by: &str, cxl: &str| {
+        format!(
+            "  - type: aggregate\n    name: s\n    input: stamped\n    config:\n      group_by: [{by}]\n      cxl: |\n        {cxl}\n"
+        )
+    };
+    assert_eq!(last(&group("id", "emit last = max(at)"), "s"), time());
+    assert_eq!(last(&group("id", "emit n = count(*)"), "s"), (None, None));
+    assert_eq!(last(&group("at", "emit n = count(*)"), "s"), unknown());
+    let join = |on: &str, cxl: &str| {
+        format!(
+            "  - type: combine\n    name: s\n    input: {{ b: b, l: stamped }}\n    config:\n      where: '{on}'\n      match: first\n      on_miss: null_fields\n      cxl: |\n        {cxl}\n      propagate_ck: driver\n"
+        )
+    };
+    let same = "b.id == l.id";
+    assert_eq!(last(&join(same, "emit seen = l.at"), "s"), time());
+    assert_eq!(last(&join(same, "emit v = l.v"), "s"), (None, None));
+    let recent = "b.id == l.id and not l.at.is_null()";
+    assert_eq!(last(&join(recent, "emit v = l.v"), "s"), unknown());
+    let route = |rule: &str| {
+        format!(
+            "  - type: route\n    name: s\n    input: stamped\n    config: {{ mode: exclusive, conditions: {{ new: '{rule}' }}, default: rest }}\n"
+        )
+    };
+    let rest = sink("other", "s.rest");
+    let recent = route("not at.is_null()") + &rest;
+    assert_eq!(last(&recent, "s.new"), unknown());
+    assert_eq!(last(&(route("v > 1") + &rest), "s.new"), (None, None));
+    let cull = |rule: &str| {
+        format!(
+            "  - type: cull\n    name: s\n    input: stamped\n    config:\n      partition_by: [id]\n      removed_to: gone\n      rules: [{{ name: r, drop_group_when: '{rule}' }}]\n"
+        )
+    };
+    let gone = sink("other", "s.gone");
+    assert_eq!(last(&(cull("max(at) < min(at)") + &gone), "s"), unknown());
+    assert_eq!(last(&(cull("max(v) > 5") + &gone), "s"), (None, None));
+    let reshape = |when: &str, value: &str| {
+        format!(
+            "  - type: reshape\n    name: s\n    input: stamped\n    config:\n      partition_by: [id]\n      rules: [{{ name: r, when: '{when}', mutate: {{ set: {{ v: '{value}' }} }} }}]\n"
+        )
+    };
+    assert_eq!(last(&reshape("v > 5", "v + 1"), "s"), (None, None));
+    assert_eq!(
+        last(&reshape("v > 5", "if at.is_null() then 1 else 0"), "s"),
+        time()
+    );
+    assert_eq!(last(&reshape("not at.is_null()", "v + 1"), "s"), unknown());
 }

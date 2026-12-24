@@ -21,7 +21,7 @@ export function note(text: string, stage: Stage, value: string): Edit {
 }
 
 export function setting(text: string, target: Setting, value: string): Edit {
-  return setKey(text, target.node, "default", value, target.type === "string");
+  return setKey(text, target.node, "default", target.type === "string" ? value : value.trim(), target.type === "string");
 }
 
 /** Say what happens to a record that fails, or which file lists it. */

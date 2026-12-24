@@ -71,14 +71,20 @@ export type Counted = {
   /** Everything this stage does could be counted. */
   seen: boolean;
   /** Why another run over the same data can give other records here. */
-  varies: "total" | "order" | null;
+  varies: Varies;
+  /** It goes by the time of the run, so a later run can give other records. */
+  by_time: boolean;
   /** False when the conditions asked for cannot be answered at this stage. */
   followed?: boolean;
 };
 
+/** Why two runs over the same data can differ, if they can. */
+export type Varies = "total" | "order" | null;
 export type Totals = {
   stages: Counted[];
   failure: string | null;
+  /** Why another run can reject other records, or fail where this one did not. */
+  varies: Varies;
   errors: number;
 };
 export type Stop = {
@@ -103,13 +109,14 @@ export type Errors = {
   total: number;
   /** Why a real run would fail, which leaves its error files unfinished. */
   failure: string | null;
+  varies: Varies;
   fields: string[];
   rows: (Stop & { id: number; at: { stage: string; record: number } | null; cells: Cell[] })[];
 };
 export type Used = { stage: string; kind: "yours" | "assigned"; name?: string };
 export type Trial = Totals & { trial: string; inputs: Used[] };
 export type Refused = {
-  refused: "file_names" | "limit" | "engine" | "unwritable" | "too_large" | { invalid: string } | { missing_input: string } | { external: { stage: string | null; needs: "shared_steps" | "other_data" | "path" | "schema" | "rules" | "environment" } } | { together: { first: Stop; rejected: number; failure: string | null } };
+  refused: "file_names" | "limit" | "engine" | "unwritable" | "varies" | "too_large" | { invalid: string } | { missing_input: string } | { external: { stage: string | null; needs: "shared_steps" | "other_data" | "path" | "schema" | "rules" | "environment" } } | { together: { first: Stop; rejected: number; failure: string | null; varies: Varies } };
   /** Kept when the rejected records can still be listed. */
   trial?: string;
 };
@@ -133,7 +140,10 @@ export type Record_ = {
 };
 export type Effect = {
   stage: string;
-  change: "added" | "removed" | "count" | "values" | "unknown";
+  /** `time` when nothing but the fields in `timed` could differ. */
+  change: "added" | "removed" | "count" | "values" | "unknown" | "time";
+  /** Fields set here from the time of the run, which are not compared. */
+  timed?: string[];
   before?: number;
   after?: number;
   differ?: number;

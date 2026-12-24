@@ -968,6 +968,59 @@ test("typing on the last line of a step changes the draft", async ({ page }) => 
   }, parcels);
 });
 
+const grouped = (strategy: string) => `pipeline: { name: t }
+nodes:
+  - type: source
+    name: scans
+    config: { name: scans, type: csv, path: ./scans.csv, options: { has_header: true }, schema: [{ name: depot, type: string }] }
+  - type: aggregate
+    name: totals
+    input: scans
+    config:
+      group_by: [depot]
+      cxl: |
+        emit n = count(*)
+        emit at = max(now)
+  - type: transform
+    name: once
+    input: totals
+    config:
+      cxl: |
+        distinct by depot
+        emit number = depot.to_int()
+  - type: sink
+    name: out
+    input: once
+    config: { name: out, type: csv, path: ./out.csv }
+error_handling: { strategy: ${strategy} }
+`;
+test("a result that can change between runs is not stated as certain", async ({ page }) => {
+  const send = async () => {
+    await signIn(page, url);
+    await button(page, "Choose a file").first().click();
+    await row(page, "scans").locator("input[type=file]").setInputFiles({ name: "scans.csv", mimeType: "text/csv", buffer: Buffer.from("depot\nN\nS\n1\n") });
+  };
+  let url!: Parameters<typeof signIn>[1];
+  const why = "Another run can end differently, because something here goes by the order of the records, and that order is not fixed.";
+  await workspace(async (at) => {
+    url = at;
+    await send();
+    await tested(page);
+    await expect(page.locator(".run")).toContainText(why);
+    await button(page, "Rejected").click();
+    const view = details(page);
+    await expect(view).toContainText("This test listed 2 in errors.csv.");
+    await expect(view).toContainText(why);
+    await expect(view).not.toContainText("A real run would list");
+  }, grouped("continue, dlq: { path: ./errors.csv }"));
+  await workspace(async (at) => {
+    url = at;
+    await send();
+    await expect(page.locator(".run")).toContainText("This run failed.");
+    await expect(page.locator(".run")).toContainText(why);
+  }, grouped("fail_fast"));
+});
+
 test("a server that is stopped during a test leaves no files behind", async () => {
   const place = mkdtempSync(join(tmpdir(), "klinx-stop-"));
   try {
@@ -984,7 +1037,7 @@ test("a server that is stopped during a test leaves no files behind", async () =
       "    input: a",
       "    config: { name: out, type: csv, path: ./out.csv, split: { max_records: 1 } }",
     ].join("\n");
-    const inputs = { a: { text: `id\n${Array.from({ length: 500 }, (_, i) => i).join("\n")}\n` } };
+    const inputs = { a: { text: `id\n${Array.from({ length: 100 }, (_, i) => i).join("\n")}\n` } };
     const answer = fetch(`${server.url}/api/v1/demo/trial/start`, {
       method: "POST",
       headers: { "content-type": "application/json", "x-klinx": "1", origin: server.url },

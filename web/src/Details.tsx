@@ -1,12 +1,12 @@
 import { useMemo, useState } from "react";
-import type { Clause, Compiled, Counted, Effect, Groups, Outcome, Record_, Row, Rows, Trial } from "./api";
+import type { Clause, Compiled, Counted, Effect, Groups, Outcome, Record_, Row, Rows, Totals, Trial } from "./api";
 import { diff } from "./diff";
 import type { Host, Opened } from "./host";
 import { Pager, Pick } from "./parts";
 import { statements, unread } from "./pipeline";
 import type { Stage } from "./pipeline";
 import { useAnswer } from "./useRuns";
-import { count, doubt, driver, isDigits, isProblem, isQuiet, outcome, share, show, unit } from "./words";
+import { count, doubt, driver, fails, isDigits, isProblem, isQuiet, list, outcome, share, show, unit } from "./words";
 import { string } from "./yaml";
 
 export type Filter = { id: string; label: string; clause: Clause };
@@ -47,18 +47,19 @@ function headline(counted: Counted, rows: Rows | undefined, filtered: boolean): 
 const says = (o: Outcome, kind: string) => (o.kind === "unmatched" ? "found no match" : outcome(o, kind));
 
 /** What a real run would do with these records. `row` is given for a single one. */
-function consequence(o: Outcome, stage: Stage, failure: string | null, row?: Row) {
+function consequence(o: Outcome, stage: Stage, { failure, varies }: Totals, row?: Row) {
   const one = !!row;
   const they = one ? "It" : "They";
   const them = one ? "it" : "them";
   if (o.kind === "unmatched") return `${they} ${one ? "continues" : "continue"} with the looked-up fields empty.`;
   if (o.kind === "stopped") {
-    if (failure) return "This run would fail, so it would finish no output and no errors file.";
+    if (failure) return `${fails(varies)}, so it would finish no output and no errors file.`;
     const listed = row ? Number(!!row.listed) : (o.listed ?? 0);
     const total = row ? 1 : o.total;
-    if (!listed) return `A real run would carry on without ${them}. This pipeline names no file for ${one ? "this error" : "these errors"}, so nothing would list ${them}.`;
-    if (listed === total) return `A real run would list ${them} in an errors file and carry on without ${them}.`;
-    return `A real run would carry on without ${them}. It would list ${count(listed)} of the ${count(total)} in an errors file. The pipeline names no file for the others.`;
+    const would = varies ? "If it goes as this test did, a real run would" : "A real run would";
+    if (!listed) return `${would} carry on without ${them}. This pipeline names no file for ${one ? "this error" : "these errors"}, so nothing would list ${them}.`;
+    if (listed === total) return `${would} list ${them} in an errors file and carry on without ${them}.`;
+    return `${would} carry on without ${them}. It would list ${count(listed)} of the ${count(total)} in an errors file. The pipeline names no file for the others.`;
   }
   if (o.reason === "unsorted") return `${stage.name} sorts by a field that has no value in ${one ? "this record" : "these records"}, and leaves ${them} out.`;
   if (o.reason === "no_match") return `${stage.name} does not pass ${them} on, and ${they.toLowerCase()} ${one ? "is not listed as an error" : "are not listed as errors"}.`;
@@ -84,7 +85,7 @@ export function Records(props: Shared & { wide: boolean; onFix: () => void; onEr
   const [head] = headline(counted, data, filters.length > 0);
   const shownOutcomes = counted.outcomes.filter((o) => o.shown > 0);
   const focus = shownOutcomes.find(isProblem) ?? (filters.length && shownOutcomes.length === 1 ? shownOutcomes[0] : undefined);
-  const effect = focus && consequence(focus, stage, trial.failure);
+  const effect = focus && consequence(focus, stage, trial);
 
   if (single) return <One {...props} row={single} />;
   return (
@@ -265,7 +266,7 @@ function One({ host, opened, trial, stage, counted, gone, row, onFix }: Shared &
   const { value } = useAnswer<Record_>(host, opened, trial.trial, { record: { stage: stage.name, id: row.id } }, [], gone);
   const [all, setAll] = useState(false);
   const o = counted.outcomes.find((x) => x.key === row.outcome);
-  const effect = o && consequence(o, stage, trial.failure, row);
+  const effect = o && consequence(o, stage, trial, row);
   if (!value || value.after.id !== row.id) return <h2>{stage.name}</h2>;
   const before = new Map(value.before_fields?.map((f, i) => [f, value.before!.cells[i]]) ?? []);
   const lines = value.fields.map((name, i) => {
@@ -484,7 +485,10 @@ export function Changes({
                       ? "Cannot be compared, because it can differ between runs of the same draft"
                       : e.change === "count"
                         ? `${count(e.before!)} → ${count(e.after!)} out`
-                        : `${count(e.differ!)} of ${count(e.after!)} have different values`}
+                        : e.change === "values"
+                          ? `${count(e.differ!)} of ${count(e.after!)} have different values`
+                          : "No other difference"}
+                {e.timed && `. Not compared, because it comes from the time of the run: ${list(e.timed)}`}
               </span>
             </li>
           ))}

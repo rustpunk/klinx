@@ -171,12 +171,13 @@ struct Level {
     seen: bool,
     /// Why another run over the same data could give other records here.
     varies: Option<Varies>,
-    /// Another run could pass these records on in another order.
-    loose: bool,
     received: u64,
     /// Which rejected record an event is.
     stops: HashMap<u32, u32>,
 }
+
+/// The engine could not work out the total of a group.
+const UNSETTLED: &str = "aggregate_finalize";
 
 /// Why the records of a stage are not the same in every run.
 #[derive(Clone, Copy, Serialize)]
@@ -203,6 +204,8 @@ pub(super) struct Capture {
     spots: HashMap<u32, (u32, u32)>,
     files: Vec<Option<String>>,
     together: bool,
+    /// Why another run could reject other records or end differently.
+    varies: Option<Varies>,
     failure: Option<String>,
 }
 
@@ -489,8 +492,13 @@ impl Capture {
             spots: HashMap::new(),
             files: report.files,
             together: report.together,
+            varies: report.varies.then_some(Varies::Order),
             failure: report.failure,
         };
+        // A draft that fails for it fails every time.
+        if capture.failure.is_none() && capture.stops.iter().any(|s| s.reason == UNSETTLED) {
+            capture.varies = Some(Varies::Total);
+        }
         // Authors may declare stages in any order. Build each one after the
         // stages it reads, and keep the authored order for display.
         let names: HashMap<_, _> = report
@@ -518,20 +526,9 @@ impl Capture {
                 if capture.unsettled(stops.get(stage.name.as_str())) {
                     level.varies = Some(Varies::Total);
                 }
-                let mut loose = stage
-                    .inputs
-                    .iter()
-                    .filter(|i| before(i).is_some_and(|l| l.loose));
-                if level.varies.is_none()
-                    && loose.any(|i| stage.relies || (stage.picks && i.lookup))
-                {
+                if level.varies.is_none() && stage.varies {
                     level.varies = Some(Varies::Order);
                 }
-                level.loose = stage.shuffles
-                    || stage
-                        .inputs
-                        .iter()
-                        .any(|i| before(i).is_some_and(|l| l.loose));
                 level.seen &= level.varies.is_none();
                 left = left.checked_sub(level.weight()).ok_or(Problem::TooLarge)?;
                 built[at] = Some(level);
@@ -571,7 +568,7 @@ impl Capture {
             .into_iter()
             .flat_map(HashMap::values)
             .flatten()
-            .any(|s| self.stops[*s as usize].reason == "aggregate_finalize")
+            .any(|s| self.stops[*s as usize].reason == UNSETTLED)
     }
 
     fn number(&self, cell: u32) -> Option<u64> {
@@ -649,7 +646,6 @@ impl Capture {
             traced: true,
             seen: known,
             varies: None,
-            loose: false,
             received: arrived.len() as u64,
             stops: HashMap::new(),
         };
@@ -1428,19 +1424,20 @@ impl Capture {
                     "received": level.received, "out": out, "outcomes": outcomes,
                     "fields": fields, "selects": level.stage.selects,
                     "traced": level.traced, "seen": level.seen, "varies": level.varies,
+                    "by_time": level.stage.by_time,
                     "followed": !lost[at],
                 })
             })
             .collect();
         Some(json!({"stages": stages, "failure": self.failure,
-            "errors": self.stops.len()}))
+            "varies": self.varies, "errors": self.stops.len()}))
     }
 
     /// The first failure, when it withheld the records of every stage.
     pub(super) fn withheld(&self) -> Option<Value> {
         let first = self.stops.iter().find(|s| s.own).or(self.stops.first());
         self.together
-            .then(|| json!({"first": first, "rejected": self.stops.len(), "failure": self.failure}))
+            .then(|| json!({"first": first, "rejected": self.stops.len(), "failure": self.failure, "varies": self.varies}))
     }
 
     /// The rows a run would write to its error files, a page at a time.
@@ -1504,6 +1501,7 @@ impl Capture {
         Some(json!({
             "all": self.stops.len(), "own": self.stops.iter().filter(|s| s.own).count(),
             "files": files, "kinds": kinds, "total": chosen.len(), "failure": self.failure,
+            "varies": self.varies,
             "fields": columns.iter().map(|c| &c.name).collect::<Vec<_>>(), "rows": rows,
         }))
     }
@@ -1724,7 +1722,8 @@ impl Capture {
                 continue;
             };
             // Two runs of one draft would differ here as well.
-            if old.varies.is_some() || level.varies.is_some() {
+            let differs = |l: &Level| l.varies.is_some() || l.stage.by_time;
+            if differs(old) || differs(level) {
                 all.push(json!({"stage": name, "change": "unknown"}));
                 continue;
             }
@@ -1745,6 +1744,12 @@ impl Capture {
                     .filter(|f| !level.fields.contains(f))
                     .cloned(),
             );
+            // Nor can values taken from the time of the run show an effect.
+            fields.retain(|f| !old.stage.timed.contains(f) && !level.stage.timed.contains(f));
+            let mut timed = level.stage.stamps.clone();
+            timed.extend(old.stage.stamps.iter().cloned());
+            timed.sort();
+            timed.dedup();
             let mut known: HashMap<_, u64> = HashMap::new();
             for event in &old.events {
                 *known.entry(self.identity(old, event, &fields)).or_default() += 1;
@@ -1763,11 +1768,17 @@ impl Capture {
                 )
                 .count();
             let same = differ == 0 && old.events.len() == level.events.len();
-            if !same {
-                all.push(
-                    json!({"stage": name, "change": if before == after {"values"} else {"count"},
-                    "before": before, "after": after, "differ": differ}),
-                );
+            let mut effect = if same {
+                json!({"stage": name, "change": "time"})
+            } else {
+                json!({"stage": name, "change": if before == after {"values"} else {"count"},
+                    "before": before, "after": after, "differ": differ})
+            };
+            if !timed.is_empty() {
+                effect["timed"] = json!(timed);
+            }
+            if !same || !timed.is_empty() {
+                all.push(effect);
             }
         }
         for level in &self.levels {

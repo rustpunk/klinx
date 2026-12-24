@@ -1,6 +1,6 @@
 // Every sentence about stages and records. Only the built-in words appear
 // here. Any other noun comes from the pipeline itself.
-import type { Cell, Counted, Outcome } from "./api";
+import type { Cell, Counted, Outcome, Varies } from "./api";
 import { condition, matches, statements, unread } from "./pipeline";
 import type { Condition, Stage } from "./pipeline";
 import { at, string, strings } from "./yaml";
@@ -163,14 +163,27 @@ export function outcome(o: Outcome, kind: string): string {
 }
 
 /** Why the counts of a stage are not the whole story, if they are not. */
-export const doubt = (c: Pick<Counted, "seen" | "varies">) =>
+export const doubt = (c: Pick<Counted, "seen" | "varies" | "by_time">) =>
   c.varies === "order"
     ? "A real run can keep other records here. This goes by the order of the records, and a step before it passes them on in no fixed order."
     : c.varies
       ? "These counts can differ in a real run, because a total could not be worked out."
-      : c.seen
-        ? undefined
-        : "Some records could not be counted here.";
+      : !c.seen
+        ? "Some records could not be counted here."
+        : c.by_time
+          ? "This goes by the time of the run, so a later run can give other records here."
+          : undefined;
+
+/** Why another run could end differently, to add after what this one did. */
+export const again = (varies: Varies) =>
+  varies === "order"
+    ? "Another run can end differently, because something here goes by the order of the records, and that order is not fixed."
+    : varies
+      ? "Another run can end differently, because a total could not be worked out."
+      : "";
+
+/** That a draft fails, said no more firmly than is known. */
+export const fails = (varies: Varies) => (varies ? "This run failed" : "This run would fail");
 
 /** Outcomes that mean something went wrong, not that a rule was applied. */
 export const isProblem = (o: Outcome) =>

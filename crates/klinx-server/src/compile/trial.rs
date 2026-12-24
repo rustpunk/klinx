@@ -27,7 +27,7 @@ use clinker_exec::{
 use clinker_plan::{
     config::{
         ConfigError, DlqConfig, DlqGranularity, IfExistsPolicy, MergeMode, NodeInput, NullOrder,
-        SortFieldSpec, SourceConfig,
+        SortFieldSpec, SourceConfig, SplitOversizeGroupPolicy,
         path_template::{TemplateContext, resolve_output_path_templates_in_place},
         pipeline_node::{MatchMode, OnMiss},
     },
@@ -35,10 +35,13 @@ use clinker_plan::{
     plan::{execution::PlanNode, properties::PartitioningKind},
     security::validate_path,
 };
-use klinx_core::{pipeline_view::relies_on_order, snapshot::Needs};
+use klinx_core::{
+    pipeline_view::{Timed, relies_on_order, timed},
+    snapshot::Needs,
+};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     fs::File,
     io::{BufWriter, Cursor, Write},
     sync::{
@@ -142,16 +145,30 @@ pub(crate) struct Stage {
     /// The fields an output sorts by that leave out records without a value.
     #[serde(default)]
     pub sorts: Vec<String>,
+    /// It goes by an order that is not the same in every run, or a stage
+    /// before it does, so another run can give other records here.
+    #[serde(default)]
+    pub varies: bool,
+    /// It goes by the time of the run, or a stage before it does, so a later
+    /// run can give other records here.
+    #[serde(default)]
+    pub by_time: bool,
+    /// The fields of its records whose values come from the time of the run.
+    #[serde(default)]
+    pub timed: Vec<String>,
+    /// Those of them that this stage sets.
+    #[serde(default)]
+    pub stamps: Vec<String>,
     /// Passes its records on in an order that is not the same in every run.
-    #[serde(default)]
-    pub shuffles: bool,
+    #[serde(skip)]
+    shuffles: bool,
     /// Which records or values it gives depends on the order they arrive in.
-    #[serde(default)]
-    pub relies: bool,
+    #[serde(skip)]
+    relies: bool,
     /// Takes the first match, or all of them in one value, so the order of the
     /// records it looks up decides too.
-    #[serde(default)]
-    pub picks: bool,
+    #[serde(skip)]
+    picks: bool,
 }
 
 /// One row of the engine's error output.
@@ -194,6 +211,10 @@ pub(crate) struct Report {
     /// the attached ones, so nothing true can be said about single stages.
     /// Only the rejected records are reported.
     pub together: bool,
+    /// Another run of the draft can reject other records or end differently,
+    /// because something goes by an order that is not fixed.
+    #[serde(default)]
+    pub varies: bool,
     pub failure: Option<String>,
 }
 
@@ -217,6 +238,9 @@ pub(crate) enum Refusal {
     Engine,
     /// A stage gives a value that the attached outputs cannot write.
     Unwritable,
+    /// The draft failed in one run and not in another, because it goes by an
+    /// order that is not fixed.
+    Varies,
 }
 
 /// What one worker found, and whether that leaves something to ask another.
@@ -264,7 +288,11 @@ pub(crate) fn conduct(
         };
         // An unfinished list says nothing about the records missing from it.
         if listed.failure.is_some() && report.failure.is_none() {
-            return Ok(Err(Refusal::Engine));
+            return Ok(Err(if report.varies {
+                Refusal::Varies
+            } else {
+                Refusal::Engine
+            }));
         }
         report.stops = listed.stops;
         report.columns = listed.columns;
@@ -276,14 +304,16 @@ pub(crate) fn conduct(
             records.clear();
         }
     }
-    // Only the attached outputs failed, so the draft is not at fault. What they
-    // hold is incomplete and must not be counted.
+    // Only the run with attached outputs failed. What they hold is incomplete
+    // and must not be counted.
     if let Some(why) = failed
         && report.failure.is_none()
         && !report.together
     {
         return Ok(Err(if why.contains(NOT_JSON) {
             Refusal::Unwritable
+        } else if report.varies {
+            Refusal::Varies
         } else {
             Refusal::Engine
         }));
@@ -417,6 +447,8 @@ fn run(most: u64, pass: Pass, request: &Request, root: &Path) -> Outcome {
     let named = config.clone();
     use_own_files(&mut config);
     let mut stages: Vec<Stage> = config.nodes.iter().map(|n| stage(&n.value)).collect();
+    trace(&config, &mut stages);
+    let varies = varies(&config, &stages);
     let written = compile(&config)?;
     let data = Data {
         most,
@@ -494,6 +526,7 @@ fn run(most: u64, pass: Pass, request: &Request, root: &Path) -> Outcome {
                 tables: tables.iter().map(|t| t.len() as u64).collect(),
                 written,
                 together: false,
+                varies,
                 failure,
             },
         },
@@ -896,6 +929,10 @@ fn stage(node: &PipelineNode) -> Stage {
         selects: false,
         matched: None,
         sorts: vec![],
+        varies: false,
+        by_time: false,
+        timed: vec![],
+        stamps: vec![],
         shuffles: false,
         relies: false,
         picks: false,
@@ -1016,6 +1053,168 @@ fn stage(node: &PipelineNode) -> Stage {
         PipelineNode::Composition { .. } => {}
     }
     result
+}
+
+/// Mark the stages whose records or values can differ between two runs over
+/// the same data, by the order the engine gives them or by the time of the run.
+fn trace(config: &PipelineConfig, stages: &mut [Stage]) {
+    struct Leaving {
+        loose: bool,
+        varies: bool,
+        by_time: bool,
+        timed: HashSet<String>,
+    }
+    let mut known: HashMap<String, Leaving> = HashMap::new();
+    // Stages may be declared in any order. Each is read after its inputs.
+    for _ in 0..stages.len() {
+        for (stage, node) in stages.iter_mut().zip(&config.nodes) {
+            if known.contains_key(&stage.name)
+                || stage.inputs.iter().any(|i| !known.contains_key(&i.stage))
+            {
+                continue;
+            }
+            let before = |i: &Input| &known[&i.stage];
+            // A looked-up record counts as well: it decides what matches.
+            let any = |of: fn(&Leaving) -> bool| stage.inputs.iter().any(|i| of(before(i)));
+            let loose = any(|l| l.loose);
+            let picks = stage.picks && stage.inputs.iter().any(|i| i.lookup && before(i).loose);
+            stage.varies = any(|l| l.varies) || (loose && stage.relies) || picks;
+            let arriving = stage.inputs.iter().flat_map(|i| &before(i).timed);
+            let arriving: HashSet<String> = arriving.cloned().collect();
+            let own = by_time(&node.value, &arriving, |name| {
+                known.get(name).map(|l| &l.timed)
+            });
+            stage.by_time = any(|l| l.by_time) || own.decides;
+            let kept = arriving.into_iter().filter(|f| !own.clears.contains(f));
+            let timed: HashSet<String> = kept.chain(own.sets.iter().cloned()).collect();
+            let fields = |all: &HashSet<String>| {
+                let mut all: Vec<_> = all
+                    .iter()
+                    .filter(|f| !f.starts_with('$'))
+                    .cloned()
+                    .collect();
+                all.sort();
+                all
+            };
+            stage.timed = fields(&timed);
+            stage.stamps = fields(&own.sets);
+            let leaving = Leaving {
+                loose: loose || stage.shuffles,
+                varies: stage.varies,
+                by_time: stage.by_time,
+                timed,
+            };
+            known.insert(stage.name.clone(), leaving);
+        }
+    }
+}
+
+/// What a stage makes of the time of the run, when these fields of the records
+/// that reach it hold it. `of` gives the ones that leave a stage.
+fn by_time<'a>(
+    node: &PipelineNode,
+    arriving: &HashSet<String>,
+    of: impl Fn(&str) -> Option<&'a HashSet<String>>,
+) -> Timed {
+    let mut all = Timed::default();
+    let holds = |fields: &[String]| fields.iter().any(|f| arriving.contains(f));
+    match node {
+        PipelineNode::Transform { config, .. } => all = timed(&config.cxl.source, arriving),
+        PipelineNode::Aggregate { config, .. } => {
+            all = timed(&config.cxl.source, arriving);
+            all.decides |= holds(&config.group_by);
+            // A window goes by a time field that its source names.
+            all.decides |= config.time_window.is_some() && !arriving.is_empty();
+        }
+        PipelineNode::Route { config, .. } => {
+            let mut conditions = config.conditions.values();
+            all.decides = conditions.any(|c| decides(&c.source, arriving));
+        }
+        PipelineNode::Combine { header, config } => {
+            let mut known = arriving.clone();
+            for (name, input) in &header.input {
+                let (NodeInput::Single(from) | NodeInput::Port { node: from, .. }) = &input.value;
+                if of(from).is_some_and(|fields| !fields.is_empty()) {
+                    known.insert(format!("{name}.*"));
+                }
+            }
+            all = timed(&config.cxl.source, &known);
+            all.decides |= decides(&config.where_expr.source, &known);
+        }
+        PipelineNode::Reshape { config, .. } => {
+            all.decides = holds(&config.partition_by);
+            for rule in &config.rules {
+                all.decides |= decides(&rule.when.source, arriving);
+                let set = rule.mutate.iter().flat_map(|m| &m.set);
+                let made = rule.synthesize.iter().flat_map(|s| &s.overrides);
+                let late = set
+                    .chain(made)
+                    .filter(|(_, c)| decides(&c.source, arriving));
+                all.sets.extend(late.map(|(field, _)| field.clone()));
+            }
+        }
+        PipelineNode::Cull { config, .. } => {
+            all.decides = holds(&config.partition_by)
+                || (config.rules.iter()).any(|r| decides(&r.drop_group_when.source, arriving));
+        }
+        PipelineNode::Envelope { config, .. } => {
+            for (section, fields) in config.header.iter().chain(&config.footer) {
+                let late = fields.iter().filter(|(_, c)| decides(&c.source, arriving));
+                all.sets
+                    .extend(late.map(|(field, _)| format!("$doc.{section}.{field}")));
+            }
+        }
+        PipelineNode::Source { .. }
+        | PipelineNode::Merge { .. }
+        | PipelineNode::Sink { .. }
+        | PipelineNode::Composition { .. } => {}
+    }
+    all
+}
+
+/// Whether the result of a single condition or value goes by the time.
+fn decides(cxl: &str, known: &HashSet<String>) -> bool {
+    timed(&format!("filter {cxl}"), known).decides
+}
+
+/// Whether two runs over the same data can reject other records, or one fail
+/// and the other finish.
+fn varies(config: &PipelineConfig, stages: &[Stage]) -> bool {
+    let loose = |from: &str| {
+        let mut reached = vec![from];
+        let mut at = 0;
+        while let Some(name) = reached.get(at).copied() {
+            at += 1;
+            let Some(stage) = stages.iter().find(|s| s.name == name) else {
+                continue;
+            };
+            if stage.shuffles {
+                return true;
+            }
+            for input in &stage.inputs {
+                if !reached.contains(&input.stage.as_str()) {
+                    reached.push(&input.stage);
+                }
+            }
+        }
+        false
+    };
+    let handling = &config.error_handling;
+    let limited = handling.type_error_threshold.is_some()
+        || handling.dlq.as_ref().is_some_and(|dlq| {
+            dlq.max_rate.is_some() || dlq.per_source.values().any(|s| s.max_rate.is_some())
+        });
+    stages.iter().any(|s| s.varies)
+        // The engine compares the errors so far with the records read so far,
+        // and a merge that reads its sources at once decides how many that is.
+        || (limited && stages.iter().any(|s| s.kind == Kind::Merge && s.shuffles))
+        // Only records of a group that follow each other count as one.
+        || config.sink_configs().any(|sink| {
+            let split = sink.split.as_ref();
+            split.is_some_and(|s| {
+                s.group_key.is_some() && s.oversize_group == SplitOversizeGroupPolicy::Error
+            }) && loose(&sink.name)
+        })
 }
 
 struct Tap {

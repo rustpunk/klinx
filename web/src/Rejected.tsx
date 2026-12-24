@@ -9,7 +9,7 @@ import type { Host, Opened } from "./host";
 import { Entry, Line, Pager, Pick } from "./parts";
 import type { Pipeline, Stage } from "./pipeline";
 import { useAnswer } from "./useRuns";
-import { count, does, doubt, isDigits, isQuiet, list, namesFile, rejection, sayRoute, show } from "./words";
+import { again, count, does, doubt, fails, isDigits, isQuiet, list, namesFile, rejection, sayRoute, show } from "./words";
 import { at, string } from "./yaml";
 
 type Props = {
@@ -82,17 +82,19 @@ function ErrorList({ host, opened, pipeline, trial, gone, onFilter, wide, stale 
     return (
       <Heading title="No errors">
         {data.failure
-          ? `${stops ? "This pipeline stops at the first record that fails, so it lists no errors." : "This run would fail before it lists any record."} ${data.failure.split("\n")[0]}`
-          : "No record failed with this test data."}
+          ? `${stops ? "This pipeline stops at the first record that fails, so it lists no errors." : `${fails(data.varies)} before it lists any record.`} ${data.failure.split("\n")[0]}`
+          : "No record failed with this test data."}{" "}
+        {again(data.varies)}
       </Heading>
     );
   return (
     <>
       <Heading title={`${count(data.all)} ${data.all === 1 ? "error" : "errors"}`}>
-        {data.failure && `This run would fail, so it would finish no output and no errors file. ${data.failure.split("\n")[0]} `}
-        {!data.failure && named.length > 0 && `A real run would list ${list(named.map((f) => `${count(f.rows)} in ${file(f.path!)}`))}. `}
+        {data.failure && `${fails(data.varies)}, so it would finish no output and no errors file. ${data.failure.split("\n")[0]} `}
+        {!data.failure && named.length > 0 && `${data.varies ? "This test listed" : "A real run would list"} ${list(named.map((f) => `${count(f.rows)} in ${file(f.path!)}`))}. `}
         {!data.failure && unlisted > 0 && `${named.length ? count(unlisted) : unlisted === 1 ? "It" : "They"} would be left out without being listed, because no file is named for ${unlisted === 1 ? "it" : "them"}. `}
         {along > 0 && `${count(along)} did not fail but ${along === 1 ? "is" : "are"} rejected along with a record that did. `}
+        {again(data.varies)}
       </Heading>
       <div className="breakdown kinds">
         {data.kinds.map((k) => (
@@ -254,7 +256,7 @@ function Rules({ pipeline, totals, onFilter, onStage, dim }: Props & { totals: T
       <Heading title={total ? `${records(total)} held back by rules` : unknown.length ? "Held back by rules" : "No records held back by rules"}>
         These did not fail. The pipeline's own rules left them out, so they are not in the errors file.
       </Heading>
-      {varies && <p className="hint">{doubt({ seen: false, varies })}</p>}
+      {varies && <p className="hint">{doubt({ seen: false, varies, by_time: false })}</p>}
       {held.length > 0 && (
         <ul className="ruled">
           {held.map(({ stage, outcome }) => (
@@ -276,7 +278,7 @@ function Rules({ pipeline, totals, onFilter, onStage, dim }: Props & { totals: T
       )}
       {unknown.length > 0 && (
         <p>
-          What {list(unknown)} left out could not be counted{totals.failure ? ", because this run would fail" : ""}.
+          What {list(unknown)} left out could not be counted{totals.failure ? ", because this run fails" : ""}.
         </p>
       )}
       {splits.map(({ stage, counted: c }) => (

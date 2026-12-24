@@ -634,6 +634,121 @@ pub fn relies_on_order(cxl: &str) -> bool {
     })
 }
 
+/// What an expression makes of the time of the run.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Timed {
+    /// The fields and variables it sets from the time.
+    pub sets: HashSet<String>,
+    /// Those it sets from anything else, which replaces a time they had.
+    pub clears: HashSet<String>,
+    /// The time decides which records it passes on.
+    pub decides: bool,
+}
+
+/// Find what depends on when an expression runs. `known` names the fields and
+/// variables that already hold the time of the run where its records arrive.
+/// Variables are named with their scope, as in `$record.at`, and `l.*` stands
+/// for the whole records of an input `l` that have such a field.
+///
+/// It can name too much but not too little. An expression that cannot be read
+/// is taken to depend on the time.
+pub fn timed(cxl: &str, known: &HashSet<String>) -> Timed {
+    struct Reads<'a>(&'a HashSet<String>, bool);
+    impl Visitor for Reads<'_> {
+        fn visit_expr(&mut self, expr: &Expr) {
+            let has = |name: &str| self.0.contains(name);
+            self.1 |= match expr {
+                Expr::Now { .. } => true,
+                Expr::PipelineAccess { field, .. } => {
+                    &**field == "start_time" || has(&format!("$pipeline.{field}"))
+                }
+                Expr::SourceAccess { field, .. } | Expr::QualifiedSourceAccess { field, .. } => {
+                    &**field == "ingestion_timestamp" || has(&format!("$source.{field}"))
+                }
+                Expr::RecordAccess { field, .. } => has(&format!("$record.{field}")),
+                Expr::DocAccess { section, field, .. } => has(&format!("$doc.{section}.{field}")),
+                Expr::FieldRef { name, .. } => has(name) || has(&format!("{name}.*")),
+                Expr::QualifiedFieldRef { parts, .. } => {
+                    has(&parts.join(".")) || parts.iter().any(|part| has(part))
+                }
+                // A window can read any field of its records, or go by them.
+                Expr::WindowCall { .. } => !self.0.is_empty(),
+                _ => false,
+            };
+            walk_expr(self, expr);
+        }
+    }
+    fn reads(expr: &Expr, known: &HashSet<String>) -> bool {
+        let mut reads = Reads(known, false);
+        reads.visit_expr(expr);
+        reads.1
+    }
+    fn follow(statements: &[Statement], known: &mut HashSet<String>, found: &mut Timed) {
+        for statement in statements {
+            match statement {
+                Statement::Let { name, expr, .. } => {
+                    if reads(expr, known) {
+                        known.insert(name.to_string());
+                    }
+                }
+                Statement::Emit {
+                    name, expr, target, ..
+                } => {
+                    let name = match target {
+                        EmitTarget::Field => name.to_string(),
+                        EmitTarget::Pipeline => format!("$pipeline.{name}"),
+                        EmitTarget::Source => format!("$source.{name}"),
+                        EmitTarget::Record => format!("$record.{name}"),
+                    };
+                    if reads(expr, known) {
+                        known.insert(name.clone());
+                        found.sets.insert(name);
+                    } else {
+                        found.clears.insert(name);
+                    }
+                }
+                Statement::Filter { predicate, .. } => found.decides |= reads(predicate, known),
+                Statement::Distinct { field, .. } => {
+                    found.decides |= match field {
+                        Some(field) => known.contains(&**field),
+                        None => !known.is_empty(),
+                    };
+                }
+                Statement::EmitEach {
+                    binding,
+                    source,
+                    body,
+                    ..
+                }
+                | Statement::ExplodeOuter {
+                    binding,
+                    source,
+                    body,
+                    ..
+                } => {
+                    // How long the list is decides how many records there are.
+                    if reads(source, known) {
+                        found.decides = true;
+                        known.insert(binding.to_string());
+                    }
+                    follow(body, known, found);
+                }
+                Statement::Trace { .. }
+                | Statement::UseStmt { .. }
+                | Statement::ExprStmt { .. } => {}
+            }
+        }
+    }
+    let mut found = Timed::default();
+    match parse_clean(cxl) {
+        Some(program) => follow(&program.statements, &mut known.clone(), &mut found),
+        None => found.decides = true,
+    }
+    let Timed { sets, clears, .. } = &mut found;
+    clears.retain(|name| !sets.contains(name));
+    found
+}
+
 /// A short, lowercase datatype label for inline display on a field row, e.g.
 /// `float`, `string`, `datetime`, and `int?` for `Nullable(Int)`. The engine's
 /// `Display`/`display_name` are unsuitable: `display_name` drops the inner type
@@ -1441,6 +1556,42 @@ mod tests {
         ] {
             assert!(!relies_on_order(free), "{free}");
         }
+    }
+
+    #[test]
+    fn what_depends_on_the_time_of_the_run_is_found() {
+        let names = |all: &[&str]| all.iter().map(|n| n.to_string()).collect::<HashSet<_>>();
+        let known = names(&["at", "l.seen", "l.*", "$record.when"]);
+        for (cxl, sets, clears, decides) in [
+            ("emit a = now", &["a"][..], &[][..], false),
+            ("emit a = $pipeline.start_time", &["a"], &[], false),
+            ("emit a = $source.ingestion_timestamp", &["a"], &[], false),
+            ("let t = now\nemit a = t\nemit b = v", &["a"], &["b"], false),
+            ("emit a = if at == v then 1 else 0", &["a"], &[], false),
+            ("emit a = l.seen\nemit b = r.seen", &["a"], &["b"], false),
+            ("emit a = l", &["a"], &[], false),
+            ("emit a = $record.when", &["a"], &[], false),
+            ("emit $record.b = now", &["$record.b"], &[], false),
+            // A plain value replaces the time that a field had.
+            ("emit at = v", &[], &["at"], false),
+            ("filter at > v", &[], &[], true),
+            ("filter v > 1", &[], &[], false),
+            ("distinct by at", &[], &[], true),
+            ("distinct by v", &[], &[], false),
+            ("distinct", &[], &[], true),
+            ("emit each t in tags { emit a = now }", &["a"], &[], false),
+            ("emit a = \"now\" # now", &[], &["a"], false),
+            ("emit a = (", &[], &[], true),
+        ] {
+            let expected = Timed {
+                sets: names(sets),
+                clears: names(clears),
+                decides,
+            };
+            assert_eq!(timed(cxl, &known), expected, "{cxl}");
+        }
+        // Nothing holds the time here, so repeats do not go by it.
+        assert!(!timed("distinct", &HashSet::new()).decides);
     }
 
     #[test]
