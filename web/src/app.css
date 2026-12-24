@@ -375,3 +375,6 @@ dialog .scroll { overflow-x: auto; border: 1px solid var(--line-1); border-radiu
 .named input { width: 100%; min-width: 80px; }
 .named td:last-child { width: 45%; padding-right: 0; white-space: normal; overflow-wrap: anywhere; font-size: 13px; }
 input.places { width: 90px; }
+.label-row > input { flex: 1 1 100px; min-width: 0; }
+.channel-settings { padding: 8px 0; max-height: 45vh; overflow: auto; }
+.channel-settings textarea { width: 100%; resize: vertical; }

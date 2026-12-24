@@ -34,6 +34,7 @@ npm test        # editing rules, then every screen against the real server
 | `StageForm.tsx`, `AddStep.tsx` | Forms for one stage and for a new one |
 | `formats.ts`, `start.ts`, `PickFile.tsx`, `NewPipeline.tsx` | Which format a file has, and a pipeline or an input step from it |
 | `outputs.ts` | The formats an output can write, and the settings each one needs |
+| `Channels.tsx`, `overlay.ts` | Choosing, adding and changing a channel, and edits to the text of its file |
 | `YamlPane.tsx` | The YAML, with each stage's counts above it |
 | `Details.tsx` | Records, one record, fields and the effect of a change |
 | `Git.tsx`, `Versions.tsx`, `Repositories.tsx` | Commit and push, earlier versions, linked accounts |

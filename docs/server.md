@@ -38,10 +38,12 @@ A channel is one customer, site or account that runs the pipelines of a workspac
 
 - `channels` returns up to 50 channels that run the open pipeline. A query can hold words to find in names and labels, a setting that the channel changes, and the last name of the page before. The reply counts all matches and says what they change.
 - The first request reads the files of every channel, which takes about 3 seconds for 5,000 in a debug build. The server keeps a summary of up to 64 MiB for each checkout, and later requests read only files that changed. It looks for changes at most every two seconds.
-- `channel` returns what one channel changes and the revision of everything its run reads. A compile for that channel names both (`channel` and `inputs_revision`) and is refused as stale when one of those files changed since. A test names only the channel, and uses its files as they are.
+- `channel` returns what one channel changes and the revision of everything its run reads. A compile for that channel names both (`channel` and `inputs_revision`) and is refused as stale when one of those files changed since. A test names only the channel, and uses its files as they are. Both take `channel_text`, an unsaved text of the channel's file for the pipeline, and use it in place of the saved one.
+- `channel-save` writes the channel's file for the open pipeline, for editors only. It is refused as a conflict when the file changed since it was read.
+- `channel-create` adds a channel that runs the open pipeline, with a name and labels. It writes the channel's manifest and an empty file for the pipeline, because the engine needs one for each pipeline that a manifest names. It then adds one line to `clinker.toml`, and removes the new files if that fails.
 - Changes apply in the order of the command line: groups by priority, then the channel, then its file for the pipeline. A channel that does not fit the draft is refused with the message of the engine. A variable that the channel's file for the pipeline sets, and that the pipeline does not have, is listed as `unknown`, because the engine passes over it.
 - A pipeline that runs shared steps for a channel is refused for now.
-- Local mode and linked repositories always allow this. In sign-in mode an account's own checkout does with `"channels": true`, because the reply shows settings of every channel. The files of channels and groups are not among the pipelines of a linked repository.
+- Local mode and linked repositories always allow reading channels. In sign-in mode an account's own checkout does with `"channels": true`, because the reply shows settings of every channel. Changing or adding one also needs `"edit_channels": true` there, which includes reading. Channels of a linked repository cannot be changed yet. The files of channels and groups are not among the pipelines of a linked repository.
 
 ## Sign-in configuration
 
@@ -67,7 +69,7 @@ Register a public client using the authorization code flow, S256 PKCE and RS256 
 
 Sign-in mode reads trusted certificate authorities from `/etc/ssl/certs/ca-certificates.crt`, even for an `http` issuer, and does not start without that file. Debian, Ubuntu and Alpine provide it in the `ca-certificates` package; other distributions may need a link to their own bundle.
 
-Unknown keys are rejected. Access depends on the issuer and exact subject. Names and email addresses grant nothing. `history` permits reading committed versions, `pipelines` adds existing files, `create_pipelines` names files an editor may create, and `channels` permits reading every channel of the workspace. Optional `group_roles`, `github`, `tangled` and `public_origin` settings cover roles, repository accounts and an HTTPS origin. Their exact fields are the `Config` types under `crates/klinx-server/src/service/`.
+Unknown keys are rejected. Access depends on the issuer and exact subject. Names and email addresses grant nothing. `history` permits reading committed versions, `pipelines` adds existing files, `create_pipelines` names files an editor may create, `channels` permits reading every channel of the workspace, and `edit_channels` lets an editor also change and add them. Optional `group_roles`, `github`, `tangled` and `public_origin` settings cover roles, repository accounts and an HTTPS origin. Their exact fields are the `Config` types under `crates/klinx-server/src/service/`.
 
 ## Safety boundaries
 

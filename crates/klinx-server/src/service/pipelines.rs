@@ -369,6 +369,91 @@ pub(super) async fn channel(
     browse(host, headers, catalog, Operation::Channel(request.id)).await
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ChannelSave {
+    document: DocumentId,
+    id: String,
+    expected: WriteCondition,
+    text: String,
+}
+
+pub(super) async fn channel_save(
+    State(host): State<App>,
+    headers: HeaderMap,
+    Json(request): Json<ChannelSave>,
+) -> Result<Json<SavedDocument>> {
+    let ChannelSave {
+        document,
+        id,
+        expected,
+        text,
+    } = request;
+    channel_write(host, headers, document, move |checkout| {
+        channels::save(checkout, &id, text, expected, &compile::channels::read)
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ChannelCreate {
+    document: DocumentId,
+    id: String,
+    labels: Vec<(String, String)>,
+}
+
+/// Add a channel that runs the open pipeline.
+pub(super) async fn channel_create(
+    State(host): State<App>,
+    headers: HeaderMap,
+    Json(request): Json<ChannelCreate>,
+) -> Result<Json<Value>> {
+    channel_write(host, headers, request.document, move |checkout| {
+        channels::create(
+            checkout,
+            &request.id,
+            &request.labels,
+            &compile::channels::read,
+        )?;
+        Ok(json!({ "id": request.id }))
+    })
+    .await
+}
+
+/// Change the files of channels in an account's own checkout. A linked
+/// repository commits one pipeline at a time and has no place for them yet.
+async fn channel_write<T: serde::Serialize + Send + 'static>(
+    host: App,
+    headers: HeaderMap,
+    document: DocumentId,
+    write: impl FnOnce(&Checkout) -> std::result::Result<T, Error> + Send + 'static,
+) -> Result<Json<T>> {
+    let checkout = host.checkout(&headers)?;
+    let guard = github::actions::review_lock(&checkout).await?;
+    let active = github::checkout::accessible(&host, &headers).await?;
+    if !Arc::ptr_eq(&active, &checkout)
+        || checkout.document != document
+        || checkout.remote.is_some()
+    {
+        return Err(Error::Forbidden.into());
+    }
+    let slot = (host.compilers.clone())
+        .try_acquire_owned()
+        .map_err(|_| Error::Unavailable)?;
+    blocking(move || {
+        let _held = (guard, slot);
+        if !host
+            .checkout(&headers)
+            .is_ok_and(|c| Arc::ptr_eq(&c, &checkout))
+        {
+            return Err(Error::Forbidden);
+        }
+        write(&checkout)
+    })
+    .await
+}
+
 pub(super) async fn schemas(
     State(host): State<App>,
     headers: HeaderMap,
@@ -786,6 +871,7 @@ async fn browse(
                 let chosen = channels::select(&active, &id, &compile::channels::read)?;
                 let mut about = channels::about(&active, &id, &compile::channels::read)?;
                 about["inputs_revision"] = json!(chosen.revision());
+                about["file"] = channels::own(&active, &chosen)?;
                 about["document"] = json!(active.document);
                 (about, None)
             }

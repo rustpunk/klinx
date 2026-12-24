@@ -164,12 +164,17 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
                 .unwrap_or_default(),
             creatable: creatable.into(),
             pipelines: pipelines.into(),
-            channels: oidc
-                .as_ref()
-                .map_or(args[0] == "--local", |config| {
-                    config.accounts[index].channels
-                })
-                .then(Default::default),
+            channels: {
+                let local = args[0] == "--local";
+                let (read, editable) = oidc.as_ref().map_or((local, local), |config| {
+                    let account = &config.accounts[index];
+                    (
+                        account.channels || account.edit_channels,
+                        account.edit_channels,
+                    )
+                });
+                read.then(|| service::channels::Shelf::new(editable).into())
+            },
             owner: oidc.as_ref().map(|c| c.accounts[index].owner(&c.issuer)),
             remote: None,
             store,

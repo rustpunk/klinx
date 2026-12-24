@@ -42,6 +42,9 @@ pub(crate) struct Account {
     /// Whether the account may read every channel of its workspace.
     #[serde(default)]
     pub(crate) channels: bool,
+    /// Whether it may also change and add channels, if it is an editor.
+    #[serde(default)]
+    pub(crate) edit_channels: bool,
 }
 
 impl Account {

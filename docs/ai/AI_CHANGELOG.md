@@ -4,6 +4,14 @@
 
 This file is lightweight architecture/change memory for future agents. It should record durable facts, major changes, and resolved uncertainty. Do not invent past decisions.
 
+## 2026-12-24: Channels Can Be Changed and Added
+
+- **A change for a channel goes to its file for the open pipeline, never to its manifest or a group.** `web/src/overlay.ts` edits the text of that file and keeps the rest of its bytes. A change it cannot make for certain is refused, and the file can be edited as text.
+- **An unsaved change is tried before it is saved.** `channel_text` replaces the saved file in a compile and in a test, after the check of `inputs_revision`.
+- **The engine needs a file for every pipeline that a manifest names, even an empty one.** `create` in `service/channels.rs` writes it, and a channel that lacks one is listed with that problem.
+- **Changing channels is a grant of its own, `edit_channels`.** A change to a pipeline is shared by all channels, and a change to a channel shows and sets the values of one customer.
+- **Not covered:** adding the open pipeline to an existing channel, changing which steps run for it by form, editing groups and manifests, and channels of linked repositories.
+
 ## 2026-12-24: Any File Format in the Browser
 
 - **`recognise` in `web/src/formats.ts` tells the format of a file from its content.** It knows CSV, JSON, XML, fixed width, X12, EDIFACT, HL7 and SWIFT. It gives one `Reading` for each way to take records from the file, and `PickFile` asks only if there are several or if columns must be marked.

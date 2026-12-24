@@ -3257,6 +3257,7 @@ fn north(overlay: &str) -> crate::compile::channels::Selection {
         id: "north".into(),
         pipeline: "t".into(),
         path: "t.yaml".into(),
+        own: Some("channel/north/t.channel.yaml".into()),
         files: files.map(|(path, text)| (path.into(), text.into())).into(),
     }
 }

@@ -3,8 +3,9 @@
 use super::*;
 use crate::compile::channels::{Change, MANIFEST, Selection, Sheet};
 use crate::storage::Stamp;
-use klinx_api::WorkspacePath;
+use klinx_api::{SavedDocument, WorkspacePath, WriteCondition};
 use serde::Serialize;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 use std::io;
 
@@ -27,17 +28,31 @@ const MAX_PLACES: usize = 200;
 const MAX_BESIDE: usize = 2_000;
 const MAX_TEXT: usize = 1024 * 1024;
 
+impl Shelf {
+    pub(crate) fn new(editable: bool) -> Self {
+        Self {
+            index: Mutex::default(),
+            editable,
+        }
+    }
+}
+
 type Read = dyn Fn(Vec<(bool, String)>) -> io::Result<Vec<std::result::Result<Sheet, String>>>;
 
 /// Kept with a checkout whose user may read its channels.
 #[derive(Default)]
-pub(crate) struct Shelf(Mutex<Option<Index>>);
+pub(crate) struct Shelf {
+    index: Mutex<Option<Index>>,
+    /// Whether an editor may also change and add channels.
+    pub(crate) editable: bool,
+}
 
 struct Index {
     /// The folder of the workspace file, empty or with a slash at the end.
     root: String,
     settings: Stamp,
-    checked: Instant,
+    /// When, or none if something was written since.
+    checked: Option<Instant>,
     pipelines: BTreeMap<String, String>,
     channels: BTreeMap<String, Channel>,
 }
@@ -78,7 +93,7 @@ struct Row<'a> {
     changes: Vec<&'a Change>,
     total: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
-    problem: Option<&'a str>,
+    problem: Option<Cow<'a, str>>,
 }
 
 /// The workspace file that applies to a document: the nearest one above it.
@@ -161,20 +176,44 @@ impl Channel {
         })
     }
 
-    fn problem(&self, id: &str) -> Option<&str> {
+    /// The name of its file for one pipeline, or the name to give it. There is
+    /// none while a file that cannot be read may be the one.
+    fn own(&self, pipeline: &str) -> Option<String> {
+        let usual = format!("{pipeline}.channel.yaml");
+        let mut free = true;
+        for (name, _, sheet) in self.files.iter().filter(|(name, ..)| name != MANIFEST) {
+            match sheet {
+                Ok(sheet) if sheet.targets.iter().any(|target| target == pipeline) => {
+                    return Some(name.clone());
+                }
+                Ok(_) => free &= *name != usual,
+                Err(_) => free = false,
+            }
+        }
+        (free && self.problem.is_none()).then_some(usual)
+    }
+
+    fn problem(&self, id: &str) -> Option<Cow<'_, str>> {
         if let Some(problem) = self.problem {
-            return Some(problem);
+            return Some(problem.into());
         }
         if let Some(problem) = (self.files.iter()).find_map(|(.., sheet)| sheet.as_ref().err()) {
-            return Some(problem);
+            return Some(problem.into());
         }
-        match self.manifest() {
-            None => Some("Its folder has no channel.cfg.yaml."),
-            Some(Ok(sheet)) if sheet.name.as_deref() != Some(id) => {
-                Some("Its channel.cfg.yaml has another name than the workspace file.")
-            }
-            _ => None,
+        let Some(Ok(manifest)) = self.manifest() else {
+            return Some("Its folder has no channel.cfg.yaml.".into());
+        };
+        if manifest.name.as_deref() != Some(id) {
+            return Some("Its channel.cfg.yaml has another name than the workspace file.".into());
         }
+        // The engine wants a file for each pipeline, also if it changes nothing.
+        let has = |target: &&String| {
+            (self.files.iter())
+                .filter(|(name, ..)| name != MANIFEST)
+                .any(|(.., sheet)| sheet.as_ref().is_ok_and(|own| own.targets.contains(target)))
+        };
+        let missing = manifest.targets.iter().find(|target| !has(target))?;
+        Some(format!("It has no file for the pipeline {missing}, which Clinker needs.").into())
     }
 
     fn kept(&self) -> usize {
@@ -271,7 +310,7 @@ impl Index {
         Ok(Self {
             root,
             settings,
-            checked: Instant::now(),
+            checked: Some(Instant::now()),
             pipelines,
             channels,
         })
@@ -387,13 +426,14 @@ fn with<T>(
     act: impl FnOnce(&Index, &str) -> std::result::Result<T, Error>,
 ) -> std::result::Result<Option<T>, Error> {
     let shelf = checkout.channels.as_ref().ok_or(Error::Forbidden)?;
-    let mut shelf = shelf.0.lock().map_err(|_| Error::Unavailable)?;
+    let mut shelf = shelf.index.lock().map_err(|_| Error::Unavailable)?;
     let Some((root, settings)) = find(checkout, &checkout.document.path)? else {
         *shelf = None;
         return Ok(None);
     };
     let current = shelf.as_ref().is_some_and(|index| {
-        index.root == root && index.settings == settings && index.checked.elapsed() < FRESH
+        let recent = index.checked.is_some_and(|at| at.elapsed() < FRESH);
+        index.root == root && index.settings == settings && recent
     });
     if !current {
         // A failure leaves nothing behind that later requests could trust.
@@ -461,11 +501,12 @@ pub(super) fn select(
         Ok((
             index.root.clone(),
             pipeline.to_owned(),
+            channel.own(pipeline).map(|name| format!("{folder}/{name}")),
             folder,
             files.collect::<Vec<_>>(),
         ))
     })?;
-    let (root, pipeline, folder, names) = found.ok_or(Error::NotFound)?;
+    let (root, pipeline, own, folder, names) = found.ok_or(Error::NotFound)?;
     // The engine admits only paths that lead somewhere, so the other channels,
     // which a run does not open, are left out of the copy.
     let text = (checkout.store).text(&format!("{root}clinker.toml"), MAX_SETTINGS)?;
@@ -531,7 +572,222 @@ pub(super) fn select(
         id: id.to_owned(),
         pipeline,
         path,
+        own,
         files,
+    })
+}
+
+/// The folder of the workspace file that lists a chosen channel.
+fn root_of<'a>(checkout: &'a Checkout, chosen: &Selection) -> &'a str {
+    let path = checkout.document.path.as_str();
+    path.strip_suffix(&chosen.path).unwrap_or_default()
+}
+
+/// The file in which a channel changes the open pipeline, for a user who may
+/// edit it. Its text is null while there is none.
+pub(super) fn own(
+    checkout: &Checkout,
+    chosen: &Selection,
+) -> std::result::Result<serde_json::Value, Error> {
+    let editable = checkout.channels.as_ref().is_some_and(|all| all.editable);
+    let Some(own) = chosen.own.as_ref().filter(|_| editable) else {
+        return Ok(serde_json::Value::Null);
+    };
+    let path = format!("{}{own}", root_of(checkout, chosen));
+    // What a compile uses, so the draft starts from the text that was tested.
+    let text = chosen.files.get(own);
+    Ok(json!({
+        "path": path, "text": text, "target": chosen.pipeline,
+        "hash": text.map(|text| crate::storage::hash(text)),
+    }))
+}
+
+/// Save the file in which a channel changes the open pipeline.
+pub(super) fn save(
+    checkout: &Checkout,
+    id: &str,
+    text: String,
+    expected: WriteCondition,
+    read: &Read,
+) -> std::result::Result<SavedDocument, Error> {
+    if !checkout.channels.as_ref().is_some_and(|all| all.editable) {
+        return Err(Error::Forbidden);
+    }
+    let chosen = select(checkout, id, read)?;
+    // Only what the engine reads as the file of this channel and pipeline.
+    let sheets = read(vec![(false, text.clone())]).map_err(|_| Error::Unavailable)?;
+    let fits = |sheet: &std::result::Result<Sheet, String>| {
+        (sheet.as_ref()).is_ok_and(|sheet| sheet.targets == [chosen.pipeline.clone()])
+    };
+    if text.len() > MAX_FILE || !sheets.first().is_some_and(fits) {
+        return Err(Error::InvalidRequest);
+    }
+    let own = chosen.own.as_ref().ok_or(Error::Forbidden)?;
+    let path = format!("{}{own}", root_of(checkout, &chosen));
+    let document = DocumentId {
+        workspace: checkout.document.workspace.clone(),
+        path: WorkspacePath::try_from(path.as_str()).map_err(|_| Error::InvalidPath)?,
+    };
+    let operation = match expected {
+        WriteCondition::Create => audit::Operation::Create,
+        WriteCondition::Match(_) => audit::Operation::Save,
+    };
+    let saved = checkout.audit_target_of(&document).run(operation, || {
+        checkout.store.save(&WriteRequest {
+            document: document.clone(),
+            text,
+            expected,
+        })
+    })?;
+    look_again(checkout);
+    Ok(saved)
+}
+
+/// Let the next request see what was just written.
+fn look_again(checkout: &Checkout) {
+    let shelf = checkout.channels.as_ref().map(|shelf| shelf.index.lock());
+    if let Some(Ok(mut index)) = shelf
+        && let Some(index) = index.as_mut()
+    {
+        index.checked = None;
+    }
+}
+
+/// The workspace file with one more channel. Only a line is added.
+fn listed(text: &str, id: &str, folder: &str) -> Option<String> {
+    let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let quoted = |text: &str| toml::Value::from(text).to_string();
+    let line = format!("{} = {}{eol}", quoted(id), quoted(folder));
+    let mut end = None;
+    let mut inside = false;
+    let mut at = 0;
+    for part in text.split_inclusive('\n') {
+        at += part.len();
+        let part = part.trim();
+        if part.starts_with('[') {
+            let name = part.split(']').next().unwrap_or_default();
+            let name: String = name.chars().filter(|c| !" \t[\"'".contains(*c)).collect();
+            inside = name == "catalog.channels";
+        }
+        // After the last entry, so a comment before the next table stays there.
+        if inside && !part.is_empty() && !part.starts_with('#') {
+            end = Some(at);
+        }
+    }
+    let (before, after) = text.split_at(end.unwrap_or(text.len()));
+    let gap = if before.is_empty() || before.ends_with('\n') {
+        ""
+    } else {
+        eol
+    };
+    let header = match end {
+        Some(_) => String::new(),
+        None => format!(
+            "{}[catalog.channels]{eol}",
+            if before.is_empty() { "" } else { eol }
+        ),
+    };
+    let next = format!("{before}{gap}{header}{line}{after}");
+    // However the file is written, it must now say the same and one thing more.
+    let mut wanted: toml::Value = toml::from_str(text).ok()?;
+    let empty = || toml::Value::Table(toml::Table::new());
+    let catalog = wanted
+        .as_table_mut()?
+        .entry("catalog")
+        .or_insert_with(empty);
+    let channels = catalog
+        .as_table_mut()?
+        .entry("channels")
+        .or_insert_with(empty);
+    let known = (channels.as_table_mut()?).insert(id.to_owned(), folder.into());
+    (known.is_none() && toml::from_str::<toml::Value>(&next).ok()? == wanted).then_some(next)
+}
+
+/// Add a channel for the open pipeline: its folder and two files, then its line
+/// in the workspace file. Until that is there, nothing knows of the folder.
+pub(super) fn create(
+    checkout: &Checkout,
+    id: &str,
+    labels: &[(String, String)],
+    read: &Read,
+) -> std::result::Result<(), Error> {
+    if !checkout.channels.as_ref().is_some_and(|all| all.editable) {
+        return Err(Error::Forbidden);
+    }
+    if clinker_plan::resources::LogicalResourceId::parse(id).is_err() || id.len() > 200 {
+        return Err(Error::InvalidRequest);
+    }
+    let found = with(checkout, read, |index, pipeline| {
+        Ok((
+            index.root.clone(),
+            pipeline.to_owned(),
+            index.channels.len(),
+        ))
+    })?;
+    let (root, pipeline, count) = found.ok_or(Error::NotFound)?;
+    if count >= MAX_CHANNELS {
+        return Err(Error::InvalidRequest);
+    }
+    let file = format!("{root}clinker.toml");
+    let text = checkout.store.text(&file, MAX_SETTINGS)?;
+    let settings: toml::Value = toml::from_str(&text).map_err(|_| Error::InvalidRequest)?;
+    let named = settings.get("channel").and_then(|all| all.get("root"));
+    let place = plain(
+        named
+            .map_or(Some("channel"), toml::Value::as_str)
+            .unwrap_or_default(),
+    )
+    .ok_or(Error::InvalidPath)?;
+    if table(&settings, "channels").contains_key(id) {
+        return Err(Error::Conflict { current: None });
+    }
+    let folder = format!("{place}/{id}");
+    let next = listed(&text, id, &folder).ok_or(Error::InvalidRequest)?;
+    // JSON strings are YAML strings, whatever they hold.
+    let mut manifest = format!(
+        "channel:\n  name: {}\n  targets: [{}]\n",
+        json!(id),
+        json!(pipeline)
+    );
+    for (at, (key, value)) in labels.iter().enumerate() {
+        if at == 0 {
+            manifest.push_str("labels:\n");
+        }
+        manifest.push_str(&format!("  {}: {}\n", json!(key), json!(value)));
+    }
+    let own = format!("channel:\n  target: {}\n", json!(pipeline));
+    let sheets = read(vec![(true, manifest.clone()), (false, own.clone())])
+        .map_err(|_| Error::Unavailable)?;
+    if !matches!(&sheets[..], [Ok(sheet), Ok(_)] if sheet.labels.len() == labels.len()) {
+        return Err(Error::InvalidRequest);
+    }
+    let document = |name: &str| {
+        let path = WorkspacePath::try_from(format!("{root}{folder}/{name}").as_str());
+        path.map_err(|_| Error::InvalidPath).map(|path| DocumentId {
+            workspace: checkout.document.workspace.clone(),
+            path,
+        })
+    };
+    let names = [MANIFEST, &format!("{pipeline}.channel.yaml")];
+    let files = [(document(names[0])?, manifest), (document(names[1])?, own)];
+    (checkout.audit_target_of(&files[0].0)).run(audit::Operation::Create, || {
+        checkout.store.folder(&format!("{root}{place}"), id)?;
+        let written = files
+            .iter()
+            .try_for_each(|(document, text)| {
+                let request = WriteRequest {
+                    document: document.clone(),
+                    text: text.clone(),
+                    expected: WriteCondition::Create,
+                };
+                checkout.store.save(&request).map(drop)
+            })
+            .and_then(|()| checkout.store.replace(&file, &text, &next, MAX_SETTINGS));
+        look_again(checkout);
+        if written.is_err() {
+            (checkout.store).discard(&format!("{root}{place}"), id, &names);
+        }
+        written
     })
 }
 
@@ -595,7 +851,7 @@ mod tests {
                 templates: Arc::default(),
                 creatable: Arc::default(),
                 pipelines: Arc::default(),
-                channels: Some(Arc::default()),
+                channels: Some(Arc::new(Shelf::new(true))),
                 store: Storage::open(&root, workspace.clone()).unwrap(),
                 document: DocumentId {
                     workspace,
@@ -609,8 +865,8 @@ mod tests {
             fs::write(self.root.join("etl").join(path), text).unwrap();
             // Look again at once.
             let shelf = self.checkout.channels.as_ref().unwrap();
-            if let Some(index) = shelf.0.lock().unwrap().as_mut() {
-                index.checked = Instant::now().checked_sub(2 * FRESH).unwrap();
+            if let Some(index) = shelf.index.lock().unwrap().as_mut() {
+                index.checked = None;
             }
         }
 
@@ -713,8 +969,11 @@ mod tests {
         let (page, read) = few.page(json!({}));
         assert_eq!(read, 2);
         assert_eq!(ids(&page), ["hidden", "lost", "out", "t00004", "t00005"]);
-        assert_eq!(page["problems"], 4);
-        assert_eq!(page["channels"][3].get("problem"), None);
+        assert_eq!(page["problems"], 5);
+        assert_eq!(
+            page["channels"][3]["problem"],
+            "It has no file for the pipeline daily, which Clinker needs."
+        );
         assert_eq!(page["channels"][3]["total"], 1);
         assert_eq!(
             page["channels"][4]["problem"],
@@ -787,5 +1046,155 @@ mod tests {
             select(&few.checkout, "nobody", &read).err(),
             Some(Error::NotFound)
         );
+    }
+
+    fn sheets(files: Vec<(bool, String)>) -> io::Result<Vec<std::result::Result<Sheet, String>>> {
+        Ok((files.iter())
+            .map(|(manifest, text)| sheet(*manifest, text))
+            .collect())
+    }
+
+    #[test]
+    fn a_channel_file_is_saved_for_its_pipeline_and_no_other() {
+        let few = Workspace::new(3);
+        let own = |id: &str| {
+            let chosen = select(&few.checkout, id, &sheets).unwrap();
+            super::own(&few.checkout, &chosen).unwrap()
+        };
+        let known = own("t00001");
+        assert_eq!(known["path"], "etl/channel/t00001/daily.channel.yaml");
+        assert_eq!(known["target"], "daily");
+        let hash = |file: &serde_json::Value| serde_json::from_value(file["hash"].clone()).unwrap();
+        let save = |id: &str, text: &str, expected| {
+            save(&few.checkout, id, text.to_owned(), expected, &sheets)
+        };
+        let next =
+            "channel: { target: daily }\nvars: { static: { limit: { type: int, default: 7 } } }\n";
+        for wrong in [
+            "channel: { target: other }\n",
+            "nothing",
+            &" ".repeat(MAX_FILE + 1),
+        ] {
+            let refused = save("t00001", wrong, WriteCondition::Match(hash(&known)));
+            assert_eq!(refused, Err(Error::InvalidRequest));
+        }
+        save("t00001", next, WriteCondition::Match(hash(&known))).unwrap();
+        // The text it was based on is gone.
+        let late = save("t00001", next, WriteCondition::Match(hash(&known)));
+        assert!(matches!(late, Err(Error::Conflict { .. })), "{late:?}");
+
+        // Another name serves as well, and a missing file is made.
+        let folder = few.root.join("etl/channel/t00002");
+        fs::rename(folder.join("daily.channel.yaml"), folder.join("mine.yaml")).unwrap();
+        few.write("channel/t00000/daily.channel.yaml", next);
+        assert_eq!(own("t00002")["path"], "etl/channel/t00002/mine.yaml");
+        fs::remove_file(folder.join("mine.yaml")).unwrap();
+        few.write("channel/t00000/daily.channel.yaml", next);
+        let missing = own("t00002");
+        assert_eq!(missing["path"], "etl/channel/t00002/daily.channel.yaml");
+        assert!(missing["text"].is_null() && missing["hash"].is_null());
+        save("t00002", next, WriteCondition::Create).unwrap();
+        assert_eq!(
+            fs::read_to_string(folder.join("daily.channel.yaml")).unwrap(),
+            next
+        );
+
+        // Nobody can tell which pipeline a broken file is for.
+        few.write("channel/t00000/daily.channel.yaml", "[");
+        assert!(own("t00000").is_null());
+    }
+
+    #[test]
+    fn channels_that_may_only_be_read_are_not_changed() {
+        let mut few = Workspace::new(1);
+        few.checkout.channels = Some(Arc::new(Shelf::new(false)));
+        let chosen = select(&few.checkout, "t00000", &sheets).unwrap();
+        assert!(super::own(&few.checkout, &chosen).unwrap().is_null());
+        let text = "channel: { target: daily }\n".to_owned();
+        let saved = save(
+            &few.checkout,
+            "t00000",
+            text,
+            WriteCondition::Create,
+            &sheets,
+        );
+        assert_eq!(saved, Err(Error::Forbidden));
+        let made = create(&few.checkout, "north", &[], &sheets);
+        assert_eq!(made, Err(Error::Forbidden));
+    }
+
+    #[test]
+    fn a_new_channel_has_its_labels_and_is_listed() {
+        let few = Workspace::new(2);
+        let labels = [
+            ("region".to_owned(), "yes".to_owned()),
+            ("tier: \"x\"".to_owned(), "é # 1".to_owned()),
+        ];
+        let before = fs::read_to_string(few.root.join("etl/clinker.toml")).unwrap();
+        create(&few.checkout, "tenant.north-1", &labels, &sheets).unwrap();
+        let after = fs::read_to_string(few.root.join("etl/clinker.toml")).unwrap();
+        let line = "\"tenant.north-1\" = \"channel/tenant.north-1\"\n";
+        assert_eq!(after, format!("{before}{line}"));
+        few.write("daily.yaml", "");
+        let (page, _) = few.page(json!({"words": "tenant"}));
+        let row = &page["channels"][0];
+        assert_eq!(row["id"], "tenant.north-1");
+        assert_eq!(
+            row["labels"],
+            json!([["region", "yes"], ["tier: \"x\"", "é # 1"]])
+        );
+        assert_eq!(row.get("problem"), None);
+
+        let again = create(&few.checkout, "tenant.north-1", &[], &sheets);
+        assert!(matches!(again, Err(Error::Conflict { .. })), "{again:?}");
+        for wrong in ["", "a b", "a..b", "../b", "a/b"] {
+            let refused = create(&few.checkout, wrong, &[], &sheets);
+            assert_eq!(refused, Err(Error::InvalidRequest), "{wrong}");
+        }
+        // A folder that nobody listed can hold the work of someone.
+        fs::create_dir(few.root.join("etl/channel/lost")).unwrap();
+        let lost = create(&few.checkout, "lost", &[], &sheets);
+        assert!(matches!(lost, Err(Error::Conflict { .. })), "{lost:?}");
+        assert_eq!(
+            fs::read_to_string(few.root.join("etl/clinker.toml")).unwrap(),
+            after
+        );
+        assert!(few.root.join("etl/channel/lost").exists());
+    }
+
+    #[test]
+    fn a_channel_that_cannot_be_listed_leaves_nothing_behind() {
+        use std::os::unix::fs::PermissionsExt;
+        let few = Workspace::new(1);
+        let settings = few.root.join("etl/clinker.toml");
+        fs::set_permissions(&settings, fs::Permissions::from_mode(0o444)).unwrap();
+        let made = create(&few.checkout, "north", &[], &sheets);
+        assert_eq!(made, Err(Error::Forbidden));
+        assert!(!few.root.join("etl/channel/north").exists());
+    }
+
+    #[test]
+    fn a_line_is_added_to_the_list_of_channels_and_nothing_else_changes() {
+        let add = |text: &str| listed(text, "n", "channel/n");
+        let line = "\"n\" = \"channel/n\"\n";
+        assert_eq!(add("").unwrap(), format!("[catalog.channels]\n{line}"));
+        assert_eq!(
+            add("[group]\nroot = \"g\"").unwrap(),
+            format!("[group]\nroot = \"g\"\n\n[catalog.channels]\n{line}")
+        );
+        let head = "[ catalog . \"channels\" ] # all\na = \"x\" # one\n";
+        let tail = "\n# groups\n[group]\nroot = \"g\"\n";
+        assert_eq!(
+            add(&format!("{head}{tail}")).unwrap(),
+            format!("{head}{line}{tail}")
+        );
+        assert_eq!(
+            add("[catalog.channels]\r\na = \"x\"\r\n").unwrap(),
+            "[catalog.channels]\r\na = \"x\"\r\n\"n\" = \"channel/n\"\r\n"
+        );
+        // Written in a way that a line does not fit, or there already.
+        assert_eq!(add("catalog = { channels = { a = \"x\" } }\n"), None);
+        assert_eq!(add("[catalog.channels]\nn = \"x\"\n"), None);
+        assert_eq!(add("[catalog.channels]\na = \"\"\"\n[x]\n\"\"\"\n"), None);
     }
 }

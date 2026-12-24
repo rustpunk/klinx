@@ -20,6 +20,10 @@ export type Opened = {
   channels?: boolean;
   /** Show and test it as it runs for this one. */
   channel?: string;
+  /** A draft of the file in which that one changes this pipeline. */
+  channel_text?: string;
+  /** Channels can be changed and added here. */
+  edit_channels?: boolean;
   provider?: string;
   browse?: boolean;
   repository?: string | null;
@@ -51,6 +55,8 @@ export type Host = {
   check: (from: Opened, draft: { text: string; pipelines: { path: string; text: string }[]; renames: [string, string][] }, signal: AbortSignal) => Promise<SchemaCheck>;
   channels: (from: Opened, query: { words: string; place?: string; after?: string }, signal?: AbortSignal) => Promise<ChannelPage>;
   channel: (from: Opened, id: string) => Promise<Channel>;
+  saveChannel: (from: Opened, id: string, text: string, hash: string | null) => Promise<unknown>;
+  createChannel: (from: Opened, id: string, labels: [string, string][]) => Promise<unknown>;
   start: (
     from: Opened,
     text: string,
@@ -82,6 +88,7 @@ export function host(demo: boolean): Host {
           },
           text,
           schemas,
+          channel_text: from.channel_text,
         },
         signal,
       ),
@@ -93,8 +100,10 @@ export function host(demo: boolean): Host {
     check: ({ document, git_ref }, draft, signal) => post("schema-check", { document: document.id, git_ref: git_ref ?? undefined, path: document.id.path, ...draft }, signal),
     channels: ({ document, git_ref }, query, signal) => post("channels", { document: document.id, git_ref: git_ref ?? undefined, query }, signal),
     channel: ({ document, git_ref }, id) => post("channel", { document: document.id, git_ref: git_ref ?? undefined, id }),
-    start: ({ document, channel }, text, inputs, schemas, signal) =>
-      post(`${at}trial/start`, { document: document.id, text, inputs, schemas, channel }, signal),
+    saveChannel: ({ document }, id, text, hash) => post("channel-save", { document: document.id, id, text, expected: hash === null ? "create" : { match: hash } }),
+    createChannel: ({ document }, id, labels) => post("channel-create", { document: document.id, id, labels }),
+    start: ({ document, channel, channel_text }, text, inputs, schemas, signal) =>
+      post(`${at}trial/start`, { document: document.id, text, inputs, schemas, channel, channel_text }, signal),
     versions: (document) => post<{ details: Version[] }>("git/history", { document }).then((r) => r.details),
     version: (document, revision) => post<{ text: string }>("git/version", { document, revision }).then((r) => r.text),
     ask: (document, trial, ask, only, signal) =>

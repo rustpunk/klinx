@@ -2,6 +2,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
+import { blank, give, own, release } from "../src/overlay";
+import { read } from "../src/pipeline";
 import { setting } from "../src/words";
 import { accessible, expect, serve, test } from "./server";
 
@@ -169,4 +171,135 @@ test("what a channel changes is said in words", () => {
   expect(says("steps.keep.set", "config.cxl: filter a > 1")).toEqual(["Rules of keep", "filter a > 1"]);
   expect(says("steps.keep.all.bypass", "")).toEqual(["Leaves out keep.all"]);
   expect(says("config.check.limit", "5")).toEqual(["Setting limit of check", "5"]);
+});
+
+test("a channel gets a value of its own, tried before it is saved", async ({ page }) => {
+  test.setTimeout(90_000);
+  await workspace(page, async ({ file }) => {
+    const press = (name: string) => page.getByRole("button", { name, exact: true }).click();
+    const run = page.locator(".run");
+    const out = page.locator(".steps > li", { has: page.getByText("out", { exact: true }) }).locator(".out");
+    const dialog = page.getByRole("dialog");
+    const about = page.getByRole("region", { name: "Channel" });
+    await press("Choose a file");
+    await page.locator(".form input[type=file]").first().setInputFiles({ name: "readings.csv", mimeType: "text/csv", buffer: Buffer.from("sensor,level\na,5\nb,12\nc,60\n") });
+    await press("Choose a channel");
+    await dialog.getByLabel("Find a channel by its name or a label").fill("4335");
+    await dialog.getByRole("button", { name: name(4335) }).click();
+    await expect(out).toHaveText("2 out");
+
+    const overlay = file(`channel/${name(4335)}/daily.channel.yaml`);
+    const before = readFileSync(overlay, "utf8");
+    await press("Change its settings");
+    const least = about.getByLabel(`least for ${name(4335)}`);
+    await expect(about).toContainText("The group gold sets it.");
+    await least.fill("lots");
+    await expect(about).toContainText("Enter a number.");
+    await least.fill("100");
+    await least.press("Enter");
+    // All three are at least 10 once doubled, and one is at least 100.
+    await expect(out).toHaveText("1 out");
+    expect(readFileSync(overlay, "utf8")).toBe(before);
+    await expect(run).toContainText(`The saved version with unsaved changes for ${name(4335)}.`);
+    await expect(about).toContainText("Before your changes: no changes of its own");
+    await accessible(page, "the settings of a channel");
+    await press("Discard");
+    await expect(out).toHaveText("2 out");
+    await least.fill("8");
+    await least.press("Enter");
+    await expect(out).toHaveText("3 out");
+    await press(`Save for ${name(4335)}`);
+    await expect(about.getByRole("button", { name: "Another channel" })).toBeVisible();
+    expect(readFileSync(overlay, "utf8")).toBe(`${before}vars:\n  static:\n    least: { type: int, default: 8 }\n`);
+    await expect(run).toContainText(`The saved version for ${name(4335)}.`);
+    await expect(out).toHaveText("3 out");
+    await expect(about).toContainText("1 change of its own");
+
+    // A mistake in the file is said before it is saved, and refused then.
+    await press("Edit its file");
+    const raw = about.getByLabel(`File of ${name(4335)} for this pipeline`);
+    await raw.fill("channel: { target: other }\n");
+    await expect(run).toContainText("cannot run for this channel");
+    await press(`Save for ${name(4335)}`);
+    await expect(page.locator(".said")).toContainText("must be complete and name this pipeline");
+    await press("Discard");
+
+    // Someone else was faster.
+    await least.fill("9");
+    await least.press("Enter");
+    await expect(out).toHaveText("3 out");
+    writeFileSync(overlay, `${before}# theirs\n`);
+    await press(`Save for ${name(4335)}`);
+    await expect(page.locator(".said")).toContainText("Someone else changed them since you started.");
+    expect(readFileSync(overlay, "utf8")).toBe(`${before}# theirs\n`);
+    expect(readFileSync(file("daily.yaml"), "utf8")).toBe(pipeline);
+  });
+});
+
+test("a new channel is added and set up without YAML", async ({ page }) => {
+  test.setTimeout(90_000);
+  await workspace(page, async ({ file }) => {
+    const press = (name: string) => page.getByRole("button", { name, exact: true }).click();
+    const dialog = page.getByRole("dialog");
+    const about = page.getByRole("region", { name: "Channel" });
+    const settings = readFileSync(file("clinker.toml"), "utf8");
+    await press("Choose a channel");
+    await press("New channel");
+    const id = dialog.getByLabel("Name", { exact: true });
+    await id.fill("Köln");
+    await expect(dialog).toContainText("Use letters without accents");
+    await id.fill(name(1));
+    await press("Add channel");
+    await expect(dialog.getByRole("alert")).toContainText("There is a channel or a folder of that name already.");
+    await id.fill("tenant.north");
+    await dialog.getByLabel("Label 1", { exact: true }).fill("tier");
+    await expect(dialog).toContainText("A label needs a name and a value.");
+    await dialog.getByLabel("Value of label 1").fill("gold");
+    await accessible(page, "a new channel");
+    await press("Add channel");
+    await expect(about).toContainText("Shown for tenant.north (tier: gold)");
+    expect(readFileSync(file("clinker.toml"), "utf8")).toBe(`${settings}"tenant.north" = "channel/tenant.north"\n`);
+    const overlay = file("channel/tenant.north/daily.channel.yaml");
+    const start = readFileSync(overlay, "utf8");
+    expect(start).toBe('channel:\n  target: "daily"\n');
+    await press("Change its settings");
+    // Its label puts it in the group at once.
+    await expect(about).toContainText("The group gold sets it.");
+    const least = about.getByLabel("least for tenant.north");
+    await least.fill("70");
+    await least.press("Enter");
+    await press("Save for tenant.north");
+    await expect(about).toContainText("1 change of its own");
+    expect(readFileSync(overlay, "utf8")).toBe(`${start}vars:\n  static:\n    least: { type: int, default: 70 }\n`);
+    await press("Another channel");
+    await expect(dialog.getByRole("status")).toHaveText("5,001 channels");
+  });
+});
+
+test("a value of a channel changes only its own characters", () => {
+  const settings = read(pipeline.replace("least: { type: int, default: 1 }", "least: { type: int, default: 1 }\n    unit: { type: string, default: kg }\n    from: { type: date, default: \"2024-01-01\" }"))!.settings;
+  const [least, unit, from] = settings;
+  const start = blank("daily");
+  const one = give(start, least, " 5 ")!;
+  expect(one).toBe("channel:\n  target: daily\nvars:\n  static:\n    least: { type: int, default: 5 }\n");
+  const two = give(one, unit, "7")!;
+  expect(two).toBe(`${one}    unit: { type: string, default: "7" }\n`);
+  expect(give(two, from, "2025-02-03")).toContain('from: { type: date, default: "2025-02-03" }');
+  expect(own(two, "unit")).toBe("7");
+  expect(give(two, least, "6")).toBe(two.replace("default: 5", "default: 6"));
+  expect(release(two, "unit")).toBe(one);
+  expect(release(one, "least")).toBe(start);
+  expect(release(start, "least")).toBeUndefined();
+
+  // Everything else in the file stays as it is written.
+  const theirs = `# north\r\nchannel: { target: daily }\r\nvars:\r\n  static:   # ours\r\n    # why\r\n    unit: { type: string, default: 'g', fixed: true } # grams\r\n    least: { type: int, default: 2 }\r\noverrides: [{ op: bypass, target: doubled }]\r\n`;
+  expect(give(theirs, unit, "it's")).toBe(theirs.replace("'g'", "'it''s'"));
+  expect(release(theirs, "least")).toBe(theirs.replace("    least: { type: int, default: 2 }\r\n", ""));
+  const flow = "{ channel: { target: daily }, vars: { static: { a: { type: int, default: 1 } } } }\n";
+  expect(give(flow, least, "3")).toBe("{ channel: { target: daily }, vars: { static: { a: { type: int, default: 1 }, least: { type: int, default: 3 } } } }\n");
+  expect(release(flow, "a")).toBe("{ channel: { target: daily } }\n");
+  expect(give("{ channel: { target: daily } }\n", least, "3")).toBe("{ channel: { target: daily }, vars: { static: { least: { type: int, default: 3 } } } }\n");
+  // A value that another place repeats cannot go, and one that is no map stays.
+  expect(release("channel: { target: daily }\nvars:\n  static:\n    a: &x { type: int, default: 1 }\n    b: *x\n", "a")).toBeUndefined();
+  expect(give("channel: { target: daily }\nvars: 3\n", least, "3")).toBeUndefined();
 });

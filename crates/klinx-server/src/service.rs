@@ -188,6 +188,14 @@ impl Host {
                 post(pipelines::schema_save).layer(DefaultBodyLimit::max(4 * 1024 * 1024)),
             )
             .route(
+                "/channel-save",
+                post(pipelines::channel_save).layer(DefaultBodyLimit::max(2 * 1024 * 1024)),
+            )
+            .route(
+                "/channel-create",
+                post(pipelines::channel_create).layer(DefaultBodyLimit::max(64 * 1024)),
+            )
+            .route(
                 "/create",
                 post(starters::create).layer(DefaultBodyLimit::max(8192)),
             );
@@ -508,6 +516,10 @@ fn opened_locked(
         "clone":role == Role::Editor && github::enabled(host),
         "repository":checkout.remote.as_ref().map(|r|&r.repository.name),
     });
+    if role == Role::Editor && checkout.remote.is_none() {
+        let editable = checkout.channels.as_ref().is_some_and(|all| all.editable);
+        data["edit_channels"] = json!(editable);
+    }
     if role == Role::Editor
         && checkout.remote.is_none()
         && let Some(provider) = &host.tangled
@@ -617,6 +629,9 @@ struct Build {
     text: String,
     #[serde(default)]
     schemas: compile::Schemas,
+    /// A draft of the file in which the channel changes this pipeline.
+    #[serde(default)]
+    channel_text: Option<String>,
 }
 
 impl Build {
@@ -633,8 +648,9 @@ async fn build(
     State(host): State<App>,
     headers: HeaderMap,
     axum::extract::RawQuery(query): axum::extract::RawQuery,
-    Json(request): Json<Build>,
+    Json(mut request): Json<Build>,
 ) -> Result<impl IntoResponse> {
+    let channel_text = request.channel_text.take();
     let (request, schemas) = request.split();
     let checkout = host.checkout(&headers)?;
     if checkout.document != request.identity.document
@@ -652,17 +668,24 @@ async fn build(
         headers,
         checkout.clone(),
         "compile",
-        run_projection(host, request, schemas, projection, Some(checkout.clone())),
+        run_projection(
+            host,
+            request,
+            schemas,
+            projection,
+            Some((checkout.clone(), channel_text)),
+        ),
     )
     .await
 }
 
 async fn run_projection(
     host: App,
-    request: CompileRequest,
+    mut request: CompileRequest,
     schemas: compile::Schemas,
     projection: compile::Projection,
-    checkout: Option<Arc<Checkout>>,
+    // Where channels are, and a draft of the one asked for.
+    checkout: Option<(Arc<Checkout>, Option<String>)>,
 ) -> Result<Json<impl serde::Serialize>> {
     let permit = host
         .compilers
@@ -671,12 +694,23 @@ async fn run_projection(
         .map_err(|_| Error::Unavailable)?;
     blocking(move || {
         let _permit = permit;
-        let channel = (request.identity.channel.as_ref())
-            .map(|id| {
-                let checkout = checkout.as_ref().ok_or(Error::Forbidden)?;
-                channels::select(checkout, id, &compile::channels::read)
-            })
-            .transpose()?;
+        let channel = match request.identity.channel.clone() {
+            None => None,
+            Some(id) => {
+                let (checkout, draft) = checkout.ok_or(Error::Forbidden)?;
+                let mut chosen = channels::select(&checkout, &id, &compile::channels::read)?;
+                if let Some(draft) = draft {
+                    // The request names the files that the draft is based on,
+                    // and the reply those that it was compiled with.
+                    if request.identity.inputs_revision != chosen.revision() {
+                        return Err(Error::StaleInputs);
+                    }
+                    chosen.redraft(draft).ok_or(Error::InvalidRequest)?;
+                    request.identity.inputs_revision = chosen.revision();
+                }
+                Some(chosen)
+            }
+        };
         compile::project(request, schemas, projection, channel)
     })
     .await

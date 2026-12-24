@@ -112,12 +112,21 @@ pub(crate) struct Selection {
     /// The name of the pipeline in the workspace file, and its path from there.
     pub pipeline: String,
     pub path: String,
+    /// The file of the channel for this pipeline alone, or where one would be.
+    #[serde(default)]
+    pub own: Option<String>,
     /// The text of files by their path. The pipeline itself is not among them,
     /// because its draft takes its place.
     pub files: BTreeMap<String, String>,
 }
 
 impl Selection {
+    /// Put a draft in place of its file for this pipeline.
+    pub(crate) fn redraft(&mut self, text: String) -> Option<()> {
+        self.files.insert(self.own.clone()?, text);
+        Some(())
+    }
+
     /// Tells whether any of it changed.
     pub(crate) fn revision(&self) -> String {
         let mut hash = blake3::Hasher::new();
@@ -162,9 +171,8 @@ impl Selection {
     /// Variables that its file for this pipeline sets and the draft does not
     /// have. A manifest or a group may set some for other pipelines.
     pub(super) fn unknown(&self, config: &PipelineConfig) -> Vec<String> {
-        let own = (self.files.iter())
-            .filter(|(path, _)| path.ends_with(".channel.yaml"))
-            .filter_map(|(_, text)| sheet(false, text).ok())
+        let own = (self.own.iter())
+            .filter_map(|path| sheet(false, self.files.get(path)?).ok())
             .flat_map(|sheet| sheet.changes);
         own.filter_map(|change| {
             let mut parts = change.place.strip_prefix("vars.")?.split('.');
@@ -403,6 +411,7 @@ mod tests {
                 id: "north".into(),
                 pipeline: "t".into(),
                 path: "t.yaml".into(),
+                own: Some("channel/north/t.channel.yaml".into()),
                 files: [
                     ("channel/north/t.channel.yaml".into(), vars(&inner)),
                     ("group/g.group.yaml".into(), group.into()),

@@ -1,15 +1,24 @@
 // See and test a pipeline as it runs for one channel. A workspace can have
 // thousands of them, so the server searches and sends a page at a time.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Failed } from "./api";
 import type { Channel, ChannelPage } from "./api";
 import { explain } from "./host";
 import type { Host, Opened } from "./host";
+import { blank, give, own, release } from "./overlay";
+import { Entry, Line } from "./parts";
+import type { Setting } from "./pipeline";
 import { count, list, setting } from "./words";
+
+/** A changed file of the chosen channel, and the one it was made from. */
+type Draft = { text: string; hash: string | null; from: string };
 
 /** The pipeline as it runs for the chosen channel, or alone. */
 export function useChannel(host: Host, opened: Opened) {
   const [chosen, setChosen] = useState<Channel>();
   const [problem, setProblem] = useState("");
+  const [draft, setDraft] = useState<Draft>();
+  const [saving, setSaving] = useState(false);
   const asked = useRef(0);
   const choose = useCallback(
     (id?: string) => {
@@ -30,8 +39,37 @@ export function useChannel(host: Host, opened: Opened) {
   const id = chosen?.id;
   const again = useCallback(() => choose(id), [choose, id]);
   const revision = chosen?.inputs_revision;
-  const run = useMemo(() => (id && revision ? { ...opened, channel: id, inputs_revision: revision } : opened), [opened, id, revision]);
-  return { chosen, choose, again, problem, run };
+  const edited = draft?.text;
+  const run = useMemo(() => (id && revision ? { ...opened, channel: id, inputs_revision: revision, channel_text: edited } : opened), [opened, id, revision, edited]);
+  const file = chosen?.file;
+  const change = (text: string) => {
+    if (!file) return;
+    // What it was made from stays the same while others change the file.
+    const from = draft ?? { hash: file.hash, from: file.text ?? blank(file.target) };
+    setDraft(text === from.from ? undefined : { hash: from.hash, from: from.from, text });
+  };
+  const save = async () => {
+    if (!id || !draft) return;
+    setSaving(true);
+    setProblem("");
+    try {
+      await host.saveChannel(opened, id, draft.text, draft.hash);
+      const next = await host.channel(opened, id);
+      asked.current++;
+      // Both at once, so nothing is tested with the old file in between.
+      setChosen(next);
+      setDraft(undefined);
+    } catch (e) {
+      const status = e instanceof Failed ? e.status : 0;
+      setProblem(
+        `The settings of ${id} were not saved. ${
+          status === 409 ? "Someone else changed them since you started. Copy what you need, discard your changes and start again." : status === 400 ? "Its file must be complete and name this pipeline as its target." : explain(e)
+        }`,
+      );
+    }
+    setSaving(false);
+  };
+  return { chosen, choose, again, problem, run, draft, change, save, saving, discard: () => setDraft(undefined) };
 }
 
 const labelled = (labels: [string, string][]) => labels.map(([k, v]) => `${k}: ${v}`).join(", ");
@@ -69,6 +107,7 @@ export function ChooseChannel({ host, opened, chosen, onChoose, onClose }: { hos
   const [busy, setBusy] = useState(true);
   const [problem, setProblem] = useState("");
   const [tries, setTries] = useState(0);
+  const [adding, setAdding] = useState(false);
   useEffect(() => dialog.current?.showModal(), []);
   const query = useMemo(() => ({ words, place: place || undefined }), [words, place]);
   const current = useRef(query);
@@ -120,11 +159,22 @@ export function ChooseChannel({ host, opened, chosen, onChoose, onClose }: { hos
     <dialog ref={dialog} className="tall" aria-labelledby="channels" onClose={onClose}>
       <div className="row">
         <h2 id="channels" className="grow">
-          Choose a channel
+          {adding ? "New channel" : "Choose a channel"}
         </h2>
+        {opened.edit_channels && pipeline && !adding && <button onClick={() => setAdding(true)}>New channel</button>}
         <button onClick={() => dialog.current?.close()}>Close</button>
       </div>
-      {page && pipeline === null ? (
+      {adding ? (
+        <NewChannel
+          host={host}
+          opened={opened}
+          onBack={() => setAdding(false)}
+          onMade={(id) => {
+            onChoose(id);
+            dialog.current?.close();
+          }}
+        />
+      ) : page && pipeline === null ? (
         <p>The workspace file, clinker.toml, does not list this pipeline, so no channel can run it.</p>
       ) : page && !total ? (
         <p>No channel runs this pipeline yet. A channel is one customer, site or account that runs it with settings of its own.</p>
@@ -183,13 +233,141 @@ export function ChooseChannel({ host, opened, chosen, onChoose, onClose }: { hos
           )}
         </>
       )}
-      {problem && (
+      {problem && !adding && (
         <p role="alert" className="row">
           <span className="grow">The channels could not be listed. {problem}</span>
           <button onClick={() => setTries((n) => n + 1)}>Try again</button>
         </p>
       )}
     </dialog>
+  );
+}
+
+const NAME = /^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$/;
+
+/** Name a new channel for this pipeline, and say what is known about it. */
+function NewChannel({ host, opened, onBack, onMade }: { host: Host; opened: Opened; onBack: () => void; onMade: (id: string) => void }) {
+  const [id, setId] = useState("");
+  const [labels, setLabels] = useState<[string, string][]>([["", ""]]);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState("");
+  const name = id.trim();
+  const given = labels.map(([k, v]): [string, string] => [k.trim(), v.trim()]).filter(([k, v]) => k || v);
+  const wrong = name && !NAME.test(name) ? "Use letters without accents, numbers, _ and -. A dot can stand between two parts." : undefined;
+  const half = given.some(([k, v]) => !k || !v);
+  const twice = given.find(([k], i) => given.findIndex(([other]) => other === k) < i)?.[0];
+  const put = (at: number, next: [string, string]) => setLabels((all) => all.map((l, i) => (i === at ? next : l)));
+  const add = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!name || wrong || half || twice) return;
+    setBusy(true);
+    setProblem("");
+    try {
+      await host.createChannel(opened, name, given);
+      onMade(name);
+    } catch (error) {
+      const status = error instanceof Failed ? error.status : 0;
+      setProblem(
+        status === 409
+          ? `${name} was not added. There is a channel or a folder of that name already.`
+          : status === 400
+            ? `${name} was not added. The workspace file, clinker.toml, is written in a way that Klinx cannot add to.`
+            : `${name} was not added. ${explain(error)}`,
+      );
+      setBusy(false);
+    }
+  };
+  return (
+    <form className="stack" onSubmit={add}>
+      <p>A channel is one customer, site or account that runs this pipeline with settings of its own. You can change those once it is there.</p>
+      <label className="stack tight">
+        <span>Name</span>
+        <input className="code" value={id} autoFocus autoComplete="off" spellCheck={false} aria-invalid={!!wrong || undefined} aria-describedby={wrong ? "channel-name" : undefined} onChange={(e) => setId(e.target.value)} />
+      </label>
+      {wrong && (
+        <p id="channel-name" className="problem-text">
+          {wrong}
+        </p>
+      )}
+      <fieldset className="stack tight">
+        <legend>Labels</legend>
+        <span className="hint">For example region: north. Groups of channels that share settings are chosen by their labels, and you can search for them.</span>
+        {labels.map(([k, v], i) => (
+          <div key={i} className="row label-row">
+            <input aria-label={`Label ${i + 1}`} value={k} onChange={(e) => put(i, [e.target.value, v])} />
+            <input aria-label={`Value of label ${i + 1}`} value={v} onChange={(e) => put(i, [k, e.target.value])} />
+            <button type="button" aria-label={`Remove label ${i + 1}`} disabled={labels.length === 1} onClick={() => setLabels((all) => all.filter((_, n) => n !== i))}>
+              Remove
+            </button>
+          </div>
+        ))}
+        <div className="row">
+          <button type="button" disabled={labels.length >= 20} onClick={() => setLabels((all) => [...all, ["", ""]])}>
+            Another label
+          </button>
+        </div>
+      </fieldset>
+      {(half || twice) && <p className="hint">{twice ? `Two labels are called ${twice}.` : "A label needs a name and a value."}</p>}
+      {problem && (
+        <p role="alert" className="problem-text">
+          {problem}
+        </p>
+      )}
+      <div className="row">
+        <button className="primary" disabled={busy || !name || !!wrong || half || !!twice}>
+          {busy ? "Adding…" : "Add channel"}
+        </button>
+        <button type="button" disabled={busy} onClick={onBack}>
+          Back
+        </button>
+      </div>
+    </form>
+  );
+}
+
+const numeric = (type: string) => (/^int/.test(type) ? /^-?\d+$/ : /^(float|decimal|number)/.test(type) ? /^-?\d+(\.\d+)?$/ : undefined);
+
+/** What one channel sets for this pipeline: a form, and its file. */
+function Settings({ channel, text, settings, byGroup, onChange, onRefused }: { channel: Channel; text: string; settings: Setting[]; byGroup: { key: string; source: string }[]; onChange: (text: string) => void; onRefused: () => void }) {
+  const [raw, setRaw] = useState(false);
+  const make = (next?: string) => (next === undefined ? onRefused() : onChange(next));
+  return (
+    <div className="channel-settings stack">
+      {settings.map((s) => {
+        const mine = own(text, s.name);
+        const wide = channel.changes.find((c) => c.shared && c.place === `vars.static.${s.name}`);
+        const group = byGroup.find((o) => o.key === s.name)?.source;
+        const usual = wide ? `All pipelines of ${channel.id} use ${wide.value}.` : group ? `The group ${group} sets it.` : `The pipeline uses ${s.value ?? "no value"}.`;
+        const number = numeric(s.type);
+        return (
+          <Line key={s.name} label={s.name}>
+            <div className="row">
+              <Entry
+                label={`${s.name} for ${channel.id}`}
+                value={mine ?? ""}
+                placeholder="Not changed"
+                code
+                check={(v) => (v.trim() && number && !number.test(v.trim()) ? "Enter a number." : undefined)}
+                onApply={(v) => make(v.trim() ? give(text, s, v) : mine === undefined ? text : release(text, s.name))}
+              />
+              {mine !== undefined && <button onClick={() => make(release(text, s.name))}>Remove its own value</button>}
+            </div>
+            <span className="hint">{mine === undefined ? usual : `Its own value. ${wide || group ? usual : `The pipeline uses ${s.value ?? "no value"}.`}`}</span>
+          </Line>
+        );
+      })}
+      {!settings.length && <p className="hint">This pipeline has no shared settings, so there is no value that a channel could change here.</p>}
+      <div className="row">
+        <button aria-expanded={raw} onClick={() => setRaw(!raw)}>
+          {raw ? "Hide its file" : "Edit its file"}
+        </button>
+        <span className="hint grow wrap">
+          {channel.file!.path}
+          {channel.file!.text === null && ", which is made when you save"}
+        </span>
+      </div>
+      {raw && <textarea className="code" aria-label={`File of ${channel.id} for this pipeline`} spellCheck={false} rows={Math.min(16, text.split("\n").length + 1)} value={text} onChange={(e) => onChange(e.target.value)} />}
+    </div>
   );
 }
 
@@ -203,6 +381,8 @@ export function ForChannel({
   gone,
   problem,
   editable,
+  settings,
+  edit,
   onAnother,
   onLeave,
 }: {
@@ -216,22 +396,57 @@ export function ForChannel({
   gone: string[];
   problem?: string;
   editable: boolean;
+  /** The shared settings of the pipeline, which a channel can change. */
+  settings: Setting[];
+  edit: Pick<ReturnType<typeof useChannel>, "draft" | "change" | "save" | "saving" | "discard">;
   onAnother: () => void;
   onLeave: () => void;
 }) {
   const { id, labels, changes, more } = channel;
   const total = changes.length + more;
+  const { draft, change, save, saving, discard } = edit;
+  const file = editable ? channel.file : undefined;
+  const [changing, setChanging] = useState(false);
+  const [refused, setRefused] = useState(false);
+  const text = draft?.text ?? (file ? (file.text ?? blank(file.target)) : "");
+  useEffect(() => setRefused(false), [text]);
+  useEffect(() => setChanging(false), [id]);
   return (
     <section className="for-channel" aria-label="Channel">
       <div className="row">
         <span className="grow wrap">
           Shown for <strong className="code">{id}</strong>
           {labels.length > 0 && <span className="hint"> ({labelled(labels)})</span>}
-          {editable && ". Your edits change the pipeline for every channel."}
+          {editable && ". Edits of steps change the pipeline for every channel."}
         </span>
-        <button onClick={onAnother}>Another channel</button>
-        <button onClick={onLeave}>Show the pipeline alone</button>
+        {draft ? (
+          <>
+            <button className="primary" disabled={saving} onClick={() => void save()}>
+              {saving ? "Saving…" : `Save for ${id}`}
+            </button>
+            <button disabled={saving} onClick={discard}>
+              Discard
+            </button>
+          </>
+        ) : (
+          <>
+            <button onClick={onAnother}>Another channel</button>
+            <button onClick={onLeave}>Show the pipeline alone</button>
+          </>
+        )}
+        {file && (
+          <button aria-expanded={changing} onClick={() => setChanging(!changing)}>
+            {changing ? "Hide its settings" : "Change its settings"}
+          </button>
+        )}
       </div>
+      {draft && <p className="hint">The counts below already use your changes for {id}. Other channels keep their settings.</p>}
+      {changing && file && <Settings channel={channel} text={text} settings={settings} byGroup={byGroup} onChange={change} onRefused={() => setRefused(true)} />}
+      {refused && (
+        <p role="alert" className="problem-text">
+          Klinx cannot make this change without guessing. Edit the file of {id} instead.
+        </p>
+      )}
       {(gone.length > 0 || added.length > 0) && (
         <p>
           {gone.length > 0 && `${list(gone)} ${gone.length === 1 ? "does" : "do"} not run for it. `}
@@ -247,7 +462,8 @@ export function ForChannel({
       {total + groups.length > 0 && (
         <details>
           <summary>
-            {total ? `${count(total)} ${total === 1 ? "change" : "changes"} of its own` : "No changes of its own"}
+            {draft && "Before your changes: "}
+            {total ? `${count(total)} ${total === 1 ? "change" : "changes"} of its own` : draft ? "no changes of its own" : "No changes of its own"}
             {groups.length > 0 && `. In the ${groups.length === 1 ? "group" : "groups"} ${list(groups)}`}
           </summary>
           <Changed changes={changes} more={more} />

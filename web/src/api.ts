@@ -184,7 +184,11 @@ export type Change = {
   shared?: boolean;
 };
 /** One customer, site or account that runs pipelines with its own settings. */
-export type Channel = { id: string; labels: [string, string][]; changes: Change[]; more: number; problem: string | null; inputs_revision: string };
+export type Channel = { id: string; labels: [string, string][]; changes: Change[]; more: number; problem: string | null; inputs_revision: string;
+  /** Its file for this pipeline, if it may be edited here. A null text means
+   * that there is none yet. */
+  file?: { path: string; target: string; text: string | null; hash: string | null } | null;
+};
 export type ChannelPage = {
   /** Null if the workspace file does not list the pipeline. */
   pipeline: string | null;

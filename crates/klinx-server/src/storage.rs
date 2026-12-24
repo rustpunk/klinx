@@ -12,7 +12,7 @@ use klinx_api::{
     WriteRequest,
 };
 use rustix::fs::{
-    AtFlags, CWD, FileType, Mode, OFlags, RenameFlags, ResolveFlags, fchmod, openat2,
+    AtFlags, CWD, FileType, Mode, OFlags, RenameFlags, ResolveFlags, fchmod, mkdirat, openat2,
     renameat_with, statat, unlinkat,
 };
 use rustix::io::Errno;
@@ -48,7 +48,7 @@ pub(crate) struct Storage {
     id: WorkspaceId,
 }
 
-fn hash(text: &str) -> ContentHash {
+pub(crate) fn hash(text: &str) -> ContentHash {
     ContentHash(blake3::hash(text.as_bytes()).to_hex().to_string())
 }
 
@@ -211,22 +211,88 @@ impl Storage {
 
     pub(crate) fn save(&self, request: &WriteRequest) -> Result<SavedDocument, WorkspaceError> {
         let (parent, name) = self.parent(&request.document)?;
-        if request.text.len() > LIMIT {
+        self.put(&parent, name, &request.text, &request.expected, LIMIT)?;
+        Ok(SavedDocument {
+            document: request.document.clone(),
+            hash: hash(&request.text),
+        })
+    }
+
+    /// Change a workspace file that is not opened as a document, if it still
+    /// has the text that the change is for.
+    pub(crate) fn replace(
+        &self,
+        path: &str,
+        was: &str,
+        text: &str,
+        most: usize,
+    ) -> Result<(), WorkspaceError> {
+        let (dir, name) = path.rsplit_once('/').unwrap_or((".", path));
+        let dir = openat2(&self.root, dir, DIRECTORY, Mode::empty(), CONFINED).map_err(error)?;
+        let expected = WriteCondition::Match(hash(was));
+        self.put(&dir.into(), name, text, &expected, most)
+    }
+
+    /// Make a folder in another one, which is made as well if it is missing.
+    /// A folder that exists is a conflict, because it can hold other files.
+    pub(crate) fn folder(&self, parent: &str, name: &str) -> Result<(), WorkspaceError> {
+        // The mask of the server decides who else can read it.
+        let mode = Mode::RWXU | Mode::RWXG | Mode::RWXO;
+        let open = |path: &str| openat2(&self.root, path, DIRECTORY, Mode::empty(), CONFINED);
+        let parent = match open(parent) {
+            Err(Errno::NOENT) => {
+                let (above, last) = parent.rsplit_once('/').unwrap_or((".", parent));
+                match mkdirat(&open(above).map_err(error)?, last, mode) {
+                    Ok(()) | Err(Errno::EXIST) => open(parent).map_err(error)?,
+                    Err(code) => return Err(error(code)),
+                }
+            }
+            found => found.map_err(error)?,
+        };
+        match mkdirat(&parent, name, mode) {
+            Err(Errno::EXIST) => Err(WorkspaceError::Conflict { current: None }),
+            made => made.map_err(error),
+        }
+    }
+
+    /// Take back a folder that was just made, with the files put in it.
+    pub(crate) fn discard(&self, parent: &str, name: &str, files: &[&str]) {
+        let folder = format!("{parent}/{name}");
+        let open = |path: &str| openat2(&self.root, path, DIRECTORY, Mode::empty(), CONFINED);
+        if let Ok(dir) = open(&folder) {
+            for file in files {
+                let _ = unlinkat(&dir, *file, AtFlags::empty());
+            }
+        }
+        if let Ok(dir) = open(parent) {
+            let _ = unlinkat(&dir, name, AtFlags::REMOVEDIR);
+        }
+    }
+
+    fn put(
+        &self,
+        parent: &File,
+        name: &str,
+        text: &str,
+        expected: &WriteCondition,
+        most: usize,
+    ) -> Result<(), WorkspaceError> {
+        if text.len() > most {
             return Err(WorkspaceError::InvalidRequest);
         }
-        let _lock = directory_lock(&parent)?
+        let _lock = directory_lock(parent)?
             .write()
             .map_err(|_| WorkspaceError::Unavailable)?;
-        let check = || match load(&parent, name) {
+        let check = || match load_within(parent, name, most) {
             Ok((current, mode)) => {
-                request.expected.check(Some(&hash(&current)))?;
+                expected.check(Some(&hash(&current)))?;
                 if !mode.contains(Mode::WUSR) {
                     return Err(WorkspaceError::Forbidden);
                 }
                 Ok(mode)
             }
             Err(WorkspaceError::NotFound) => {
-                request.expected.check(None)?;
+                expected.check(None)?;
                 Ok(Mode::RUSR | Mode::WUSR)
             }
             Err(err) => Err(err),
@@ -235,7 +301,7 @@ impl Storage {
         let tmp = format!(".klinx-{}.tmp", Uuid::new_v4());
         let mut file = File::from(
             openat2(
-                &parent,
+                parent,
                 tmp.as_str(),
                 OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::CLOEXEC,
                 Mode::RUSR | Mode::WUSR,
@@ -244,12 +310,12 @@ impl Storage {
             .map_err(error)?,
         );
         let replace = || -> Result<(), WorkspaceError> {
-            file.write_all(request.text.as_bytes())
+            file.write_all(text.as_bytes())
                 .map_err(|_| WorkspaceError::Unavailable)?;
             fchmod(&file, mode).map_err(error)?;
             file.sync_all().map_err(|_| WorkspaceError::Unavailable)?;
             drop(file);
-            let flags = match request.expected {
+            let flags = match expected {
                 WriteCondition::Create => RenameFlags::NOREPLACE,
                 WriteCondition::Match(_) => {
                     if check()? != mode {
@@ -258,23 +324,19 @@ impl Storage {
                     RenameFlags::empty()
                 }
             };
-            match renameat_with(&parent, tmp.as_str(), &parent, name, flags) {
+            match renameat_with(parent, tmp.as_str(), parent, name, flags) {
                 Ok(()) => Ok(()),
                 Err(Errno::EXIST) => Err(WorkspaceError::Conflict {
-                    current: Some(hash(&load(&parent, name)?.0)),
+                    current: Some(hash(&load_within(parent, name, most)?.0)),
                 }),
                 Err(err) => Err(error(err)),
             }
         };
         if let Err(err) = replace() {
-            let _ = unlinkat(&parent, tmp.as_str(), AtFlags::empty());
+            let _ = unlinkat(parent, tmp.as_str(), AtFlags::empty());
             return Err(err);
         }
-        parent.sync_all().map_err(|_| WorkspaceError::Unavailable)?;
-        Ok(SavedDocument {
-            document: request.document.clone(),
-            hash: hash(&request.text),
-        })
+        parent.sync_all().map_err(|_| WorkspaceError::Unavailable)
     }
 }
 

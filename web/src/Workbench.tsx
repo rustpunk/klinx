@@ -154,9 +154,7 @@ export function Workbench({
   const draft = useDraft(saved);
   const text = draft.now;
   const dirty = text !== saved;
-  const unsaved = dirty || fresh;
   const editable = opened.role === "editor";
-  useEffect(() => onDirty(unsaved), [unsaved, onDirty]);
 
   // While YAML is half typed, keep showing the last version that made sense.
   const parsed = useMemo(() => read(text), [text]);
@@ -170,6 +168,9 @@ export function Workbench({
   const versions = useMemo(() => [saved, text, ...(earlier ? [earlier.text] : [])], [saved, text, earlier]);
   const schemas = useSchemas(host, opened, versions);
   const channel = useChannel(host, opened);
+  const unsaved = dirty || fresh;
+  const changing = !!channel.draft;
+  useEffect(() => onDirty(unsaved || changing), [unsaved, changing, onDirty]);
   const [finding, setFinding] = useState(false);
   const runs = useRuns(host, channel.run, text, mine, schemas, earlier?.text);
   const compiled = useCompiled(host, channel.run, text, schemas, channel.again);
@@ -384,7 +385,7 @@ export function Workbench({
   const other = shown?.result.inputs.filter((u) => u.by_start || u.tied).map((u) => u.stage) ?? [];
   const unlike = other.length > 0 && `A real run can read other files for ${list(other)}. The form of that step says why.`;
   const guess = guessed.length > 0 && `The folder of the files of ${list(guessed)} is a guess. A real run can read other ones of them or in another order, and rules that read their path can give another result.`;
-  const which = `${fresh ? "Your new pipeline" : dirty ? "Your unsaved draft" : "The saved version"}${channel.chosen ? ` for ${channel.chosen.id}` : ""}.`;
+  const which = `${fresh ? "Your new pipeline" : dirty ? "Your unsaved draft" : "The saved version"}${channel.chosen ? `${channel.draft ? " with unsaved changes" : ""} for ${channel.chosen.id}` : ""}.`;
   const refused = run.state === "refused" ? whyRefused(run.why) : undefined;
   const missing = run.state === "refused" && typeof run.why === "object" && "missing_input" in run.why ? run.why.missing_input : undefined;
   // The errors of a run can be listed even when its stages cannot be counted.
@@ -438,6 +439,8 @@ export function Workbench({
           gone={left}
           problem={channel.chosen.problem ?? (run.state === "off" ? problems.find((p) => !p.stage)?.message : undefined)}
           editable={editable}
+          settings={pipeline?.settings ?? []}
+          edit={channel}
           onAnother={() => setFinding(true)}
           onLeave={() => {
             setFilters([]);

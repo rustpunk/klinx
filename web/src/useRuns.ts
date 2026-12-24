@@ -20,7 +20,7 @@ export type Inputs = { [stage: string]: { name: string; data: Data } };
 const SLOW = 6000;
 
 /** The channel and the state of its files. */
-const runsAs = (opened: Opened) => (opened.channel === undefined ? "" : `${opened.channel} ${opened.inputs_revision}`);
+const runsAs = (opened: Opened) => (opened.channel === undefined ? "" : JSON.stringify([opened.channel, opened.inputs_revision, opened.channel_text]));
 
 function useRun(host: Host, opened: Opened, text: string, inputs: Inputs, schemas: Schemas | undefined, wanted: boolean, again: number) {
   const [run, setRun] = useState<Run>({ state: "running", text });

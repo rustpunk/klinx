@@ -411,6 +411,17 @@ export function removeItem(text: string, list: Sequence, index: number) {
     : removeLines(text, list.items[index], lastValue(list.items[index - 1]));
 }
 
+/** Take out one of several entries of a mapping. */
+export function removePair(text: string, map: Mapping, key: string) {
+  const index = map.pairs.findIndex((p) => p.key === key);
+  const entry = map.pairs[index];
+  if (!entry || map.pairs.length < 2 || repeated(text, entry)) return;
+  if (map.flow) return removeFlow(text, map.pairs, index);
+  // The first entry can share its line with what the mapping is in.
+  if (text.slice(lineStart(text, entry.from), entry.from).trim()) return;
+  return removeLines(text, entry, lastValue(map.pairs[index - 1]));
+}
+
 function removeFlow(text: string, all: Span[], index: number) {
   const { from, to } = all[index];
   const next = all[index + 1];
@@ -433,7 +444,7 @@ function removeFlow(text: string, all: Span[], index: number) {
   return replace(text, { from, to: to + rest[0].length }, rest[1].includes("#") ? rest[1] : "");
 }
 
-function removeLines(text: string, node: Item, before?: Yaml) {
+function removeLines(text: string, node: Pair | Item, before?: Yaml) {
   let end = lineEnd(text, contentEnd(text, node));
   const start = lineStart(text, node.from);
   // Take one separating blank line along, but never a comment.

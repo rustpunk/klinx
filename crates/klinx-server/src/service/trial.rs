@@ -129,6 +129,9 @@ struct Start {
     /// The channel to run it for.
     #[serde(default)]
     channel: Option<String>,
+    /// A draft of the file in which that channel changes this pipeline.
+    #[serde(default)]
+    channel_text: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -378,6 +381,10 @@ async fn execute(
             schemas: input.schemas,
             channel: input.channel.as_deref().map(&channel).transpose()?,
         };
+        if let Some(draft) = input.channel_text {
+            let redrafted = run.channel.as_mut().and_then(|one| one.redraft(draft));
+            redrafted.ok_or(Error::InvalidRequest)?;
+        }
         for (stage, chosen) in input.inputs {
             match chosen {
                 Data::Files(files) => {
