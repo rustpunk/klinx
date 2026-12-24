@@ -11,8 +11,8 @@ import type { Setting } from "./pipeline";
 import { count, list, setting } from "./words";
 import { retyped } from "./yaml";
 
-/** A changed file of the chosen channel, and the one it was made from. */
-type Draft = { text: string; hash: string | null; from: string };
+/** A changed file of one channel, and the one it was made from. */
+type Draft = { id: string; text: string; hash: string | null; from: string };
 
 /** The pipeline as it runs for the chosen channel, or alone. */
 export function useChannel(host: Host, opened: Opened) {
@@ -21,15 +21,25 @@ export function useChannel(host: Host, opened: Opened) {
   const [draft, setDraft] = useState<Draft>();
   const [saving, setSaving] = useState(false);
   const asked = useRef(0);
+  const changed = useRef<string>(undefined);
+  changed.current = draft?.id;
   const choose = useCallback(
     (id?: string) => {
+      // Changes belong to the channel they were made for. They can also have
+      // been made while the other one was on its way.
+      const kept = () => {
+        if (changed.current === undefined || changed.current === id) return false;
+        setProblem(`You have unsaved changes for ${changed.current}. Save or discard them before you ${id === undefined ? "leave it" : `choose ${id}`}.`);
+        return true;
+      };
+      if (kept()) return;
       const turn = ++asked.current;
       setProblem("");
       if (id === undefined) return setChosen(undefined);
       host
         .channel(opened, id)
         .then((next) => {
-          if (turn === asked.current) setChosen((was) => (was?.id === id && was.inputs_revision === next.inputs_revision ? was : next));
+          if (turn === asked.current && !kept()) setChosen((was) => (was?.id === id && was.inputs_revision === next.inputs_revision ? was : next));
         })
         .catch((e) => {
           if (turn === asked.current) setProblem(`${id} could not be opened. ${explain(e)}`);
@@ -44,10 +54,10 @@ export function useChannel(host: Host, opened: Opened) {
   const run = useMemo(() => (id && revision ? { ...opened, channel: id, inputs_revision: revision, channel_text: edited } : opened), [opened, id, revision, edited]);
   const file = chosen?.file;
   const change = (text: string) => {
-    if (!file) return;
+    if (!file || !id) return;
     // What it was made from stays the same while others change the file.
     const from = draft ?? { hash: file.hash, from: file.text ?? blank(file.target) };
-    setDraft(text === from.from ? undefined : { hash: from.hash, from: from.from, text });
+    setDraft(text === from.from ? undefined : { id, hash: from.hash, from: from.from, text });
   };
   const save = async () => {
     if (!id || !draft) return;
@@ -70,7 +80,7 @@ export function useChannel(host: Host, opened: Opened) {
     }
     setSaving(false);
   };
-  return { chosen, choose, again, problem, run, draft, change, save, saving, discard: () => setDraft(undefined) };
+  return { chosen, choose, again, problem, run, draft, change, save, saving, discard: () => (setDraft(undefined), setProblem("")) };
 }
 
 const labelled = (labels: [string, string][]) => labels.map(([k, v]) => `${k}: ${v}`).join(", ");

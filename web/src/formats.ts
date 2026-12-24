@@ -60,6 +60,8 @@ const kindsOf = (v: unknown) =>
     ? FORMS.filter(([type, is]) => type === "date" && is(v)).map(([type]) => type).concat("string")
     : typeof v === "boolean"
       ? ["bool"]
+      : Array.isArray(v)
+        ? ["any"]
       : !Number.isInteger(v) || Math.abs(v as number) > 2 ** 64
         ? ["float"]
         // The browser rounds larger ones, so nobody can tell here whether
@@ -90,6 +92,8 @@ function jsonLeaves(record: unknown, split: string | undefined, entry: unknown):
       const at = under(path, key);
       const v = at === split ? entry : own;
       if (isObject(v)) walk(v, at);
+      // An entry that is a list itself is one value of its record.
+      else if (at === split && Array.isArray(v)) put(at, [v], false);
       else if (Array.isArray(v)) {
         const nested = v.some((e) => isObject(e) || Array.isArray(e));
         put(at, nested ? [] : v, !nested, nested);

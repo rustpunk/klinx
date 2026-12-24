@@ -336,6 +336,14 @@ impl Selection {
         let resolution = self.resolve(&folder, text);
         let _ = std::fs::remove_dir_all(&folder);
         let resolution = resolution.map_err(Flaw::sure)?;
+        let twice = (resolution.applied_groups().windows(2))
+            .find(|two| (&two[0].name, two[0].priority) == (&two[1].name, two[1].priority));
+        if let Some(two) = twice {
+            return Err(Flaw::unsure(format!(
+                "Two groups have the name {} and the same priority. Clinker applies them in the order in which the disk lists their files, which can differ between machines. Give one another name or priority.",
+                two[0].name
+            )));
+        }
         if let Some(patches) = resolution.source_patches().filter(|all| !all.is_empty()) {
             let folder = root.join("patched");
             accepted(&folder, text, schemas, |draft| {

@@ -47,8 +47,17 @@ pub(crate) struct Stamp {
 #[derive(Default)]
 pub(crate) struct Listing {
     pub files: Vec<(String, Stamp)>,
-    /// The first link in it. The engine refuses some folders for having one.
-    pub link: Option<String>,
+    /// What the engine refuses a folder of channels or groups for having: the
+    /// first link in it, or a file whose name is not in UTF-8.
+    pub refused: Option<String>,
+}
+
+const NOT_UTF8: &str = "a file whose name is not in UTF-8";
+
+/// Whether a file with an unreadable name is one that the engine looks at.
+fn is_file(dir: impl std::os::fd::AsFd, name: &std::ffi::CStr) -> bool {
+    statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)
+        .is_ok_and(|meta| FileType::from_raw_mode(meta.st_mode) == FileType::RegularFile)
 }
 
 pub(crate) struct Storage {
@@ -142,15 +151,19 @@ impl Storage {
     pub(crate) fn files(&self, folder: &str, endings: &[&str]) -> Result<Listing, WorkspaceError> {
         let dir = openat2(&self.root, folder, DIRECTORY, Mode::empty(), CONFINED).map_err(error)?;
         let mut found = Listing::default();
+        let mut link: Option<String> = None;
         for entry in rustix::fs::Dir::read_from(&dir).map_err(error)? {
             let entry = entry.map_err(error)?;
             let Ok(name) = entry.file_name().to_str() else {
+                if is_file(&dir, entry.file_name()) {
+                    found.refused = Some(NOT_UTF8.into());
+                }
                 continue;
             };
             if entry.file_type() == FileType::Symlink
-                && found.link.as_deref().is_none_or(|link| name < link)
+                && link.as_deref().is_none_or(|link| name < link)
             {
-                found.link = Some(name.to_owned());
+                link = Some(name.to_owned());
             }
             if !endings.iter().any(|ending| name.ends_with(ending)) {
                 continue;
@@ -166,12 +179,14 @@ impl Storage {
             }
         }
         found.files.sort_by(|a, b| a.0.cmp(&b.0));
+        let link = link.map(|name| format!("the link {name}"));
+        found.refused = link.or(found.refused);
         Ok(found)
     }
 
     /// The files with an ending in a folder and those within it, by their path
-    /// from the root, in the depth the engine looks at. Also the first link, if
-    /// there is one.
+    /// from the root, in the depth the engine looks at. Also what the engine
+    /// refuses the folder for, if there is something.
     pub(crate) fn tree(
         &self,
         folder: &str,
@@ -180,6 +195,7 @@ impl Storage {
     ) -> Result<(Vec<String>, Option<String>), WorkspaceError> {
         let mut found = Vec::new();
         let mut link: Option<String> = None;
+        let mut unnamed = false;
         let mut folders = vec![(folder.to_owned(), 1)];
         let mut seen = 0;
         while let Some((folder, depth)) = folders.pop() {
@@ -192,6 +208,7 @@ impl Storage {
             for entry in rustix::fs::Dir::read_from(&dir).map_err(error)? {
                 let entry = entry.map_err(error)?;
                 let Ok(name) = entry.file_name().to_str() else {
+                    unnamed |= is_file(&dir, entry.file_name());
                     continue;
                 };
                 if matches!(name, "." | "..") {
@@ -213,7 +230,8 @@ impl Storage {
             }
         }
         found.sort();
-        Ok((found, link))
+        let link = link.map(|path| format!("the link {path}"));
+        Ok((found, link.or(unnamed.then(|| NOT_UTF8.into()))))
     }
 
     /// Whether a path of the workspace leads nowhere. One that this server does

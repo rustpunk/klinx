@@ -5,6 +5,7 @@ use crate::compile::channels::{
     Change, Checks, Common, Flaw, MANIFEST, Own, Selection, Sheet, Verdict,
 };
 use crate::storage::Stamp;
+use clinker_plan::config::StorageConfigError;
 use klinx_api::{SavedDocument, WorkspacePath, WriteCondition};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -34,6 +35,8 @@ const MAX_TEXT: usize = 1024 * 1024;
 const TURN: usize = 200;
 const TOO_MUCH: &str = "Checking it takes more time or memory than there is here.";
 const BESIDE: &str = "Klinx could not read all the other pipelines that it runs.";
+const NOT_FOLLOWED: &str =
+    "The path has a backslash or a part that begins with a dot, or begins at the top of the drive.";
 const GROUPS: &str = "Klinx could not read the files of the groups. One is not in UTF-8, or together they are longer than 1 MiB.";
 const OWN: &str = "Klinx could not read its files. One is not in UTF-8, or they are longer than 1 MiB with those of the groups.";
 
@@ -67,7 +70,9 @@ struct Index {
     others: Vec<(&'static str, String, String)>,
     /// Why the engine refuses the workspace file, whatever the paths lead to.
     refused: Option<String>,
-    /// Why no run starts in this workspace at all.
+    /// A path of the workspace file that Klinx does not follow.
+    unknown: Option<Flaw>,
+    /// Why no run starts in this workspace at all, or may not.
     flaw: Option<Flaw>,
     channels: BTreeMap<String, Channel>,
 }
@@ -155,8 +160,13 @@ fn find(
     Ok(own.map(|(_, stamp)| (String::new(), stamp)))
 }
 
-/// A path as written in the workspace file, without what means nothing.
+/// A path as written in the workspace file, without what means nothing. None
+/// for one that Klinx does not follow.
 fn plain(path: &str) -> Option<String> {
+    // Windows takes it for a slash, and this server for a part of a name.
+    if path.contains('\\') {
+        return None;
+    }
     let mut parts = Vec::new();
     for part in path.split('/') {
         match part {
@@ -200,8 +210,19 @@ fn listed_paths(settings: &toml::Value) -> impl Iterator<Item = (&'static str, &
 
 /// Why the engine refuses a workspace file before it looks at any path.
 fn refusal(text: &str, settings: &toml::Value) -> Option<String> {
-    if let Err(problem) = clinker_plan::config::ClinkerToml::parse(text) {
-        return Some(format!("clinker.toml has a problem. {problem}"));
+    let mut staging = match clinker_plan::config::ClinkerToml::parse(text) {
+        Ok(settings) => settings.storage.staging,
+        Err(problem) => return Some(format!("clinker.toml has a problem. {problem}")),
+    };
+    // The folder is on the machine that runs the pipeline, so all but the
+    // folder is checked.
+    let folder = staging.dir.take();
+    if let Err(problem) = staging.validate(&[])
+        && !(folder.is_some() && matches!(problem, StorageConfigError::StagingDirUnset))
+    {
+        return Some(format!(
+            "Clinker starts no run in this workspace, because of a setting in clinker.toml. {problem}"
+        ));
     }
     let mut known: HashMap<String, (&str, &String)> = HashMap::new();
     let mut count = 0;
@@ -229,6 +250,23 @@ fn leads_nowhere(kind: &str, id: &str, path: &str) -> Flaw {
     Flaw::sure(format!(
         "clinker.toml lists the {kind} {id}, but there is nothing at {path}. Clinker starts no run in this workspace until the line is removed or the path is right."
     ))
+}
+
+/// The first path of the workspace file that Klinx does not follow.
+fn not_followed(settings: &toml::Value) -> Option<Flaw> {
+    let (kind, id, path) = listed_paths(settings).find(|(.., path)| plain(path).is_none())?;
+    Some(Flaw::unsure(format!(
+        "clinker.toml lists the {kind} {id} at {path}, and Klinx does not look there. {NOT_FOLLOWED} Clinker starts no run in this workspace if there is nothing."
+    )))
+}
+
+/// Of what is wrong with a workspace and with one channel, what to tell. What
+/// is certain comes first.
+fn first(workspace: Option<&Flaw>, own: Option<Flaw>) -> Option<Flaw> {
+    match (workspace, own) {
+        (Some(workspace), Some(own)) if own.sure && !workspace.sure => Some(own),
+        (workspace, own) => workspace.cloned().or(own),
+    }
 }
 
 impl Channel {
@@ -369,7 +407,7 @@ impl Index {
         read: &Read,
     ) -> std::result::Result<Self, Error> {
         let mut old = old.filter(|old| old.root == root);
-        let (pipelines, others, refused, listed) = match &mut old {
+        let (pipelines, others, refused, unknown, listed) = match &mut old {
             // The lists of the workspace file are as they were.
             Some(old) if old.settings == settings => {
                 let folders = (old.channels.iter())
@@ -379,6 +417,7 @@ impl Index {
                     std::mem::take(&mut old.pipelines),
                     std::mem::take(&mut old.others),
                     old.refused.take(),
+                    old.unknown.take(),
                     folders,
                 )
             }
@@ -394,6 +433,7 @@ impl Index {
                     table(&settings, "pipelines"),
                     others,
                     refusal(&text, &settings),
+                    not_followed(&settings),
                     table(&settings, "channels"),
                 )
             }
@@ -414,9 +454,9 @@ impl Index {
             };
             let place = format!("{root}{}", channel.folder);
             let found = match channel.folder.is_empty() {
-                true => Err(Flaw::unsure(
-                    "Klinx does not open its folder. The path has a part that begins with a dot, or begins at the top of the drive.",
-                )),
+                true => Err(Flaw::unsure(format!(
+                    "Klinx does not open its folder. {NOT_FOLLOWED}"
+                ))),
                 false => checkout
                     .store
                     .files(&place, &[".yaml"])
@@ -436,9 +476,9 @@ impl Index {
                     continue;
                 }
             };
-            channel.problem = found.link.map(|name| {
+            channel.problem = found.refused.map(|what| {
                 Flaw::sure(format!(
-                    "Its folder holds the link {name}, and Clinker takes only files there."
+                    "Its folder holds {what}, which Clinker does not accept there."
                 ))
             });
             let known = (before.remove(&id))
@@ -485,8 +525,11 @@ impl Index {
             checked: Some(Instant::now()),
             pipelines,
             others,
-            flaw: refused.clone().map(Flaw::sure).or(missing),
+            flaw: (refused.clone().map(Flaw::sure))
+                .or(missing)
+                .or_else(|| unknown.clone()),
             refused,
+            unknown,
             channels,
         })
     }
@@ -703,9 +746,9 @@ fn common(
     };
     let groups = group(&settings);
     let mut flaw = groups.is_none().then(|| {
-        Flaw::unsure(
-            "Klinx does not open the folder of the groups. The path has a part that begins with a dot, or begins at the top of the drive.",
-        )
+        Flaw::unsure(format!(
+            "Klinx does not open the folder of the groups. {NOT_FOLLOWED}"
+        ))
     });
     let steps = table(&settings, "compositions");
     let pipelines = table(&settings, "pipelines");
@@ -727,10 +770,13 @@ fn common(
     let mut files = BTreeMap::new();
     if let Some(groups) = groups {
         match (checkout.store).tree(&format!("{root}{groups}"), ".group.yaml", MAX_BESIDE) {
-            Ok((found, link)) => {
+            Ok((found, refused)) => {
                 let own = |path: &String| Some(path.strip_prefix(root)?.to_owned());
-                flaw = (link.as_ref().and_then(own)).map(|link| {
-                    Flaw::sure(format!("The groups cannot be read. {link} is a link, and Clinker takes only files there."))
+                flaw = refused.map(|what| {
+                    let what = what.replace(&format!("the link {root}"), "the link ");
+                    Flaw::sure(format!(
+                        "The folder of the groups holds {what}, which Clinker does not accept there."
+                    ))
                 });
                 // With a flaw no worker looks at them.
                 match texts(checkout, root, found.iter().filter_map(own).collect(), room) {
@@ -880,7 +926,7 @@ pub(super) fn select(
 ) -> std::result::Result<Selection, Error> {
     let found = with(checkout, read, |index, pipeline| {
         let channel = index.channels.get(id).ok_or(Error::NotFound)?;
-        let flaw = index.flaw.clone().or_else(|| channel.hidden());
+        let flaw = first(index.flaw.as_ref(), channel.hidden());
         let channel = channel.named(id, pipeline);
         Ok((index.root.clone(), pipeline.to_owned(), channel, flaw))
     })?;
@@ -960,7 +1006,7 @@ pub(super) fn check(
             total += 1;
             let later = query.after.as_ref().is_none_or(|after| id > after);
             if later && next.len() <= TURN {
-                let problem = index.flaw.clone().or_else(|| channel.problem(id));
+                let problem = first(index.flaw.as_ref(), channel.problem(id));
                 next.push((channel.named(id, pipeline), problem));
             }
         }
@@ -1743,6 +1789,28 @@ mod tests {
     }
 
     #[test]
+    fn groups_of_one_name_have_no_order() {
+        let few = Workspace::new(2);
+        fs::create_dir(few.root.join("etl/group")).unwrap();
+        let group = |name: &str, priority: u8| {
+            format!(
+                "group: {{ name: {name}, match: \"true\", priority: {priority}, targets: {{ pipelines: [daily] }} }}\n"
+            )
+        };
+        few.write("group/a.group.yaml", &group("gold", 1));
+        for (other, clear) in [
+            (group("gold", 1), false),
+            (group("gold", 2), true),
+            (group("silver", 1), true),
+        ] {
+            few.write("group/b.group.yaml", &other);
+            let (found, _) = told(&few);
+            assert_eq!(found.is_empty(), clear, "{found:?}");
+            assert!(found.iter().all(|(_, kind, _)| kind == "unsure"));
+        }
+    }
+
+    #[test]
     fn a_channel_has_no_name_that_windows_keeps() {
         for id in ["con", "NUL", "aux.north", "com1", "Lpt9.x"] {
             assert!(kept_by_windows(id), "{id}");
@@ -1769,6 +1837,14 @@ mod tests {
             ("again = \"./channel/t00000/\"\n", "the same path"),
             ("away = \"../away\"\n", "the channel away"),
             ("\"a b\" = \"channel/t00000\"\n", "a b"),
+            (
+                "[storage.staging]\nenabled = true\n",
+                "storage.staging.dir is not set",
+            ),
+            (
+                "[storage.staging]\nenabled = true\ndir = \"/none\"\npatterns = [\"[\"]\n",
+                "pattern",
+            ),
         ] {
             few.write("clinker.toml", &format!("{settings}{more}"));
             let (found, flaw) = told(&few);
@@ -1782,6 +1858,28 @@ mod tests {
             let stopped = few.page(json!({})).0["stopped"].take();
             assert!(stopped.as_str().unwrap().contains(reason), "{stopped}");
         }
+        // Klinx does not look at these, so it cannot tell.
+        for more in [
+            "[catalog.rules]\nr = \"/etc/hostname\"\n",
+            "[catalog.rules]\nr = \".rules/nope.cxl\"\n",
+            "[catalog.schemas]\nform = 'forms\\form.schema.yaml'\n",
+            "far = '/nope'\n",
+            "far = 'channel\\far'\n",
+        ] {
+            few.write("clinker.toml", &format!("{settings}{more}"));
+            for _ in 0..2 {
+                let (found, flaw) = told(&few);
+                assert!(
+                    found.len() >= 2 && found.iter().all(|(_, kind, _)| kind == "unsure"),
+                    "{more}: {found:?}"
+                );
+                assert!(flaw.is_some_and(|flaw| !flaw.sure), "{more}");
+            }
+        }
+        // A folder for the engine's own use is on the machine that runs it.
+        let own = "[storage.staging]\nenabled = true\ndir = \"/none\"\n";
+        few.write("clinker.toml", &format!("{settings}{own}"));
+        assert_eq!(told(&few), (vec![], None));
         // It is found again without a change to the workspace file.
         few.write(
             "clinker.toml",
@@ -1849,6 +1947,22 @@ mod tests {
         );
         assert!(flaw.unwrap().sure);
         fs::remove_file(link).unwrap();
+        // So does a name that is no text.
+        use std::os::unix::ffi::OsStrExt;
+        let odd = std::ffi::OsStr::from_bytes(b"\xff.txt");
+        for folder in ["channel/t00001", "group"] {
+            let odd = few.root.join("etl").join(folder).join(odd);
+            fs::create_dir_all(odd.parent().unwrap()).unwrap();
+            fs::write(&odd, "").unwrap();
+            few.write("seen.yaml", "");
+            let (found, flaw) = told(&few);
+            assert_eq!(found.len(), if folder == "group" { 3 } else { 1 });
+            let (_, message) = of("t00001", &found).unwrap();
+            assert!(message.contains("not in UTF-8"), "{message}");
+            assert!(flaw.unwrap().sure);
+            fs::remove_file(odd).unwrap();
+        }
+        fs::remove_dir(few.root.join("etl/group")).unwrap();
         // A hidden folder.
         let settings = fs::read_to_string(few.root.join("etl/clinker.toml")).unwrap();
         fs::rename(
@@ -1863,7 +1977,8 @@ mod tests {
         let (found, flaw) = told(&few);
         assert_eq!(
             (found.len(), of("t00001", &found).unwrap().0),
-            (1, "unsure".into())
+            // Whether it is there decides about all of them.
+            (3, "unsure".into())
         );
         assert!(!flaw.unwrap().sure);
         fs::rename(

@@ -75,6 +75,7 @@ const mixes: [string, unknown[], string][] = [
   ["entry of the list", [{ id: 1, a: [{ x: 1 }] }, { id: 2, a: [1, 2] }], "{ name: a, type: any }"],
   ["entry of the list", [{ id: 1, a: [{ x: 1 }] }, { id: 2, a: [] }, { id: 3, a: null }], "{ name: id, type: int }"],
   ["entry of a", [{ id: 1, a: [{ x: 1 }] }, { id: 2, a: 5 }], "{ name: a_x, "],
+  ["entry of a", [{ id: 1, a: [{ x: 1 }] }, { id: 2, a: [[2]] }], "{ name: a, type: any }"],
   ["", [{ id: 1, a: [[1], [2]] }, { id: 2, a: 5 }], "{ name: a, type: any }"],
   ["", [{ id: 1, a: { x: 1 } }, { id: 2, a: 5 }], "{ name: a_x, "],
   ["", [{ id: 1, a: [1, 2] }, { id: 2, a: 5 }], "{ name: a, type: int, multiple: true }"],

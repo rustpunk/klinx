@@ -209,6 +209,7 @@ test("a pipeline is checked for thousands of channels while the user goes on", a
     await press("Undo");
     await press("Stop");
     await expect(status).toContainText("Stopped after");
+    await expect(status).not.toContainText("all of them");
     await press("Go on");
     await expect(status).toHaveText("Checked 5,000 channels. It would not start for 3.", { timeout: 180_000 });
     const fails = check.locator("details", { hasText: "The pipeline would not start" });
@@ -305,6 +306,56 @@ test("a channel gets a value of its own, tried before it is saved", async ({ pag
     await expect(page.locator(".said")).toContainText("Someone else changed them since you started.");
     expect(readFileSync(overlay, "utf8")).toBe(`${before}# theirs\n`);
     expect(readFileSync(file("daily.yaml"), "utf8")).toBe(pipeline);
+  });
+});
+
+test("a change for one channel is never shown or saved for another", async ({ page }) => {
+  test.setTimeout(90_000);
+  await workspace(page, async ({ file }) => {
+    const press = (name: string) => page.getByRole("button", { name, exact: true }).click();
+    const dialog = page.getByRole("dialog");
+    const about = page.getByRole("region", { name: "Channel", exact: true });
+    const check = page.getByRole("region", { name: "Check of channels" });
+    const [one, two] = [name(4001), name(4002)];
+    const own = (id: string) => file(`channel/${id}/daily.channel.yaml`);
+    const broken = "channel: { target: daily }\noverrides: [{ op: bypass, target: gone }]\n";
+    for (const id of [one, two]) writeFileSync(own(id), broken);
+    await press("Choose a channel");
+    await dialog.getByLabel("Find a channel by its name or a label").fill("400");
+    await dialog.getByRole("button", { name: /^Check the pipeline for/ }).click();
+    await expect(check).toContainText("2 channels");
+    await check.getByRole("button", { name: one }).click();
+    await expect(about).toContainText(`Shown for ${one}`);
+    await press("Change its settings");
+    const least = about.getByLabel(`least for ${one}`);
+    await least.fill("77");
+    await least.press("Enter");
+    await check.getByRole("button", { name: two }).click();
+    await expect(page.locator(".said")).toContainText(`You have unsaved changes for ${one}. Save or discard them before you choose ${two}.`);
+    await expect(about).toContainText(`Shown for ${one}`);
+    await press(`Save for ${one}`);
+    await expect(about.getByRole("button", { name: "Another channel" })).toBeVisible();
+    expect(readFileSync(own(one), "utf8")).toContain("default: 77");
+    expect(readFileSync(own(two), "utf8")).toBe(broken);
+    await check.getByRole("button", { name: two }).click();
+    await expect(about).toContainText(`Shown for ${two}`);
+
+    // Changes made while the next channel is on its way are kept as well.
+    let send = () => {};
+    const held = new Promise<void>((done) => (send = done));
+    await page.route("**/channel", async (route) => {
+      if (route.request().postData()?.includes(one)) await held;
+      await route.continue();
+    });
+    await press("Change its settings");
+    await check.getByRole("button", { name: one }).click();
+    const other = about.getByLabel(`least for ${two}`);
+    await other.fill("55");
+    await other.press("Enter");
+    send();
+    await expect(page.locator(".said")).toContainText(`You have unsaved changes for ${two}.`);
+    await expect(about).toContainText(`Shown for ${two}`);
+    await expect(about.getByRole("button", { name: `Save for ${two}` })).toBeVisible();
   });
 });
 

@@ -147,7 +147,7 @@ export function ChannelCheck({ check: { check, stop, goOn, again, close }, text,
               ? `Checking whether the pipeline can start for ${total === undefined ? "its channels" : channels(total)}. You can go on working.`
               : state === "done" && !total
                 ? "There is no channel to check."
-                : `${state === "done" ? "Checked" : "Stopped after"} ${state === "done" ? channels(checked) : `${count(checked)} of ${channels(total ?? checked)}`}. ${result || (fits ? "It can start for all of them" : "Nothing is known yet")}.`}
+                : `${state === "done" ? "Checked" : "Stopped after"} ${state === "done" ? channels(checked) : `${count(checked)} of ${channels(total ?? checked)}`}. ${result || (fits ? `It can start for ${state === "done" ? "all of them" : "all that were checked"}` : "Nothing is known yet")}.`}
           </span>
           {some && <span className="hint"> Only the channels you searched for.</span>}
           {old && <span className="hint"> You have changed the pipeline since. This is about how it was before.</span>}
