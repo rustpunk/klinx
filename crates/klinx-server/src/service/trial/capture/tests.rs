@@ -3097,3 +3097,111 @@ fn a_schema_file_gives_the_same_test_as_its_fields_in_the_pipeline() {
         assert!(refused(&[(path, broken)]).2, "{broken}");
     }
 }
+
+/// Every format the engine reads shows its records at each step.
+#[test]
+fn each_format_can_be_tested() {
+    const ISA: &str = "ISA*00*          *00*          *ZZ*SENDER         *ZZ*RECEIVER       *240101*1200*U*00401*000000001*0*P*:~";
+    let x12 = format!(
+        "{ISA}GS*PO*SENDER*RECEIVER*20240101*1200*1*X*004010~ST*850*0001~BEG*00*NE*PO12345**20240101~PO1*1*10*EA*9.99~SE*4*0001~GE*1*1~IEA*1*000000001~"
+    );
+    // The format, its options, the fields, a sample, a condition that
+    // keeps one record, and how many are read.
+    let cases = [
+        (
+            "json",
+            "{ format: array }",
+            "{ name: id, type: int }",
+            r#"[{"id":1},{"id":2}]"#,
+            "id > 1",
+            2,
+        ),
+        (
+            "json",
+            "{ format: ndjson }",
+            "{ name: id, type: int }",
+            "{\"id\":1}\n{\"id\":2}\n",
+            "id > 1",
+            2,
+        ),
+        (
+            "xml",
+            "{ record_path: items/item }",
+            "{ name: id, type: int }",
+            "<items><item><id>1</id></item><item><id>2</id></item></items>",
+            "id > 1",
+            2,
+        ),
+        (
+            "fixed_width",
+            "{ line_separator: lf }",
+            "{ name: id, type: int, start: 0, width: 3 }, { name: city, type: string, start: 3, width: 5 }",
+            "001Oslo \n002Rome \n",
+            "id > 1",
+            2,
+        ),
+        (
+            "x12",
+            "{}",
+            "{ name: seg_id, type: string }, { name: e01, type: string }",
+            &x12,
+            "seg_id == \"PO1\"",
+            3,
+        ),
+        (
+            "edifact",
+            "{}",
+            "{ name: seg_id, type: string }, { name: e01, type: string }",
+            "UNB+UNOA:1+SENDER+RECEIVER+240101:1200+REF1'UNH+M1+ORDERS:D:96A:UN'BGM+220+12345'NAD+BY+ACME'UNT+4+M1'UNZ+1+REF1'",
+            "seg_id == \"NAD\"",
+            3,
+        ),
+        (
+            "hl7",
+            "{}",
+            "{ name: seg_id, type: string }, { name: f01, type: string }",
+            "MSH|^~\\&|ADMIT|HOSP|REG|HOSP|20240101120000||ADT^A01|ADT0001|P|2.5\rEVN|A01|20240101120000\rPID|1||PATID123",
+            "seg_id == \"PID\"",
+            3,
+        ),
+        (
+            "swift",
+            "{}",
+            "{ name: tag, type: string }, { name: value, type: string }",
+            "{1:F01BANKBEBBAXXX0000000000}{2:I103BANKDEFFXXXXN}{4:\r\n:20:REFERENCE12345\r\n:23B:CRED\r\n:32A:240101USD1000,00\r\n-}{5:{CHK:1234567890AB}}",
+            "tag == \"20\"",
+            3,
+        ),
+    ];
+    for (format, options, fields, sample, condition, read) in cases {
+        let own = match format {
+            "fixed_width" => {
+                "schema: [{ name: id, type: int, start: 0, width: 3 }, { name: city, type: string, start: 3, width: 5 }]"
+            }
+            "x12" => {
+                "options: { interchange: ['00', '          ', '00', '          ', 'ZZ', 'SENDER         ', 'ZZ', 'RECEIVER       ', '240101', '1200', 'U', '00401', '000000001', '0', 'P', ':'], group_header: [PO, SENDER, RECEIVER, '20240101', '1200', '1', X, '004010'], set_type: '850' }"
+            }
+            "edifact" => {
+                "options: { interchange: ['UNOA:1', SENDER, RECEIVER, '240101:1200', REF1], message_type: 'ORDERS:D:96A:UN' }"
+            }
+            _ => "options: {}",
+        };
+        for (output, settings) in [
+            ("csv", "options: {}"),
+            ("json", "options: {}"),
+            ("xml", "options: {}"),
+            (format, own),
+        ] {
+            let text = pipeline(&format!(
+                "  - type: source\n    name: given\n    config:\n      name: given\n      type: {format}\n      path: ./given.dat\n      options: {options}\n      schema: [{fields}]\n  - type: transform\n    name: some\n    input: given\n    config:\n      cxl: |\n        filter {condition}\n  - type: sink\n    name: out\n    input: some\n    config: {{ name: out, type: {output}, path: ./out.dat, {settings} }}\n"
+            ));
+            let all = attempt(&text, &[("given", sample)])
+                .unwrap_or_else(|refusal| panic!("{format} to {output}: {refusal:?}"));
+            assert_eq!(all.failure, None, "{format} to {output}");
+            let all = all.summary(&[]).unwrap();
+            is(&all, "given", &[("read", read)]);
+            is(&all, "some", &[("passed", 1), ("left_out", read - 1)]);
+            is(&all, "out", &[("written", 1)]);
+        }
+    }
+}
