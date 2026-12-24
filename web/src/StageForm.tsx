@@ -1,0 +1,594 @@
+import { useState } from "react";
+import type { Counted } from "./api";
+import { Conditions } from "./Conditions";
+import type { Field } from "./Conditions";
+import { AddStep } from "./AddStep";
+import { note, option, removable, remove, setting } from "./edits";
+import type { Edit } from "./edits";
+import { Entry, Line, Pick } from "./parts";
+import { following, matches, setStatement, statements } from "./pipeline";
+import type { Pipeline, Setting, Stage, Statement } from "./pipeline";
+import type { Data } from "./host";
+import { at, insertItem, removeItem, setKey, setList, setLiteral, setScalar, string, strings } from "./yaml";
+import type { Scalar, Sequence, Yaml } from "./yaml";
+import { count, driver, list } from "./words";
+
+export type FormProps = {
+  text: string;
+  pipeline: Pipeline;
+  stage: Stage;
+  counted?: Counted;
+  fieldsOf: (stage: string) => Field[];
+  assigned: { [stage: string]: string };
+  mine: { [stage: string]: { name: string; data: Data } };
+  /** Apply a change, or say that it could not be made. */
+  onEdit: (next: Edit, select?: string) => void;
+  onData: (stage: string, file?: { name: string; data: Data }) => void;
+  onYaml: () => void;
+};
+
+const TYPES = ["string", "int", "float", "decimal", "bool", "date", "date_time"];
+const TOTALS: [string, string][] = [
+  ["count", "Count of records"],
+  ["sum", "Total of"],
+  ["avg", "Average of"],
+  ["min", "Smallest"],
+  ["max", "Largest"],
+];
+
+const nameCheck = (taken: string[]) => (value: string) =>
+  !/^[A-Za-z_]\w*$/.test(value)
+    ? "Use letters, numbers and _ only."
+    : taken.includes(value)
+      ? `${value} is already used here.`
+      : undefined;
+
+function useCxl({ text, stage, onEdit }: FormProps) {
+  const node = at(stage.config, "cxl");
+  const block = node?.kind === "scalar" ? node : undefined;
+  const all = statements(block?.value ?? "");
+  const write = (value: string) => {
+    if (!block) return;
+    onEdit(block.style === "literal" ? setLiteral(text, block, value) : setScalar(text, block, value));
+  };
+  return {
+    block,
+    all,
+    put: (s: Statement, next: string | null) => block && write(setStatement(block.value, s, next)),
+    add: (line: string) => block && write(block.value ? `${block.value}\n${line}` : line),
+  };
+}
+
+/** A field given the value it already has, with or without its input's name. */
+const copies = (s: Statement) => !!s.name && new RegExp(`^(\\w+\\.)?${s.name.replace(/\W/g, "\\$&")}$`).test(s.body);
+
+function Fields_({ props, group = false }: { props: FormProps; group?: boolean }) {
+  const { all, put, add, block } = useCxl(props);
+  const [adding, setAdding] = useState(false);
+  const [name, setName] = useState("");
+  const [body, setBody] = useState("");
+  const [how, setHow] = useState("count");
+  const [of, setOf] = useState("");
+  const made = all.filter((s) => s.word === "emit" && s.name && !copies(s));
+  const kept = all.filter((s) => s.word === "emit" && s.name && copies(s));
+  const arriving = props.stage.inputs.flatMap((i) => props.fieldsOf(i.stage));
+  const taken = all.flatMap((s) => s.name ?? []);
+  const problem = name ? nameCheck(taken)(name) : undefined;
+  const source = group ? (how === "count" ? "count(*)" : of ? `${how}(${of})` : "") : body.trim();
+  if (!block) return null;
+  return (
+    <div className="stack">
+      <h3>{group ? "Fields of each group" : "Fields it sets"}</h3>
+      {made.map((s) => {
+        const total = group ? /^(count|sum|avg|min|max)\((\*|[A-Za-z_]\w*)\)$/.exec(s.body) : null;
+        const set = (fn: string, field: string) => put(s, `emit ${s.name} = ${fn}(${fn === "count" ? "*" : field})`);
+        const other = total && total[2] !== "*" ? total[2] : (arriving[0]?.name ?? "");
+        return (
+          <div className="assign" key={s.name}>
+            <Entry
+              label={`Name of ${s.name}`}
+              value={s.name!}
+              code
+              check={nameCheck(taken.filter((t) => t !== s.name))}
+              onApply={(next) => put(s, `emit ${next} = ${s.body}`)}
+            />
+            <span aria-hidden="true">=</span>
+            {total && (total[1] !== "count" || total[2] === "*") ? (
+              <span className="row grow">
+                <Pick label={`How ${s.name} is worked out`} value={total[1]} options={TOTALS} onChange={(fn) => set(fn, other)} />
+                {total[1] !== "count" && (
+                  <Pick label={`Field for ${s.name}`} value={other} options={arriving.map((f) => f.name)} onChange={(f) => set(total[1], f)} code />
+                )}
+              </span>
+            ) : (
+              <Entry
+                label={`Value of ${s.name}`}
+                value={s.body}
+                code
+                lines
+                check={(v) => (v.trim() ? undefined : "Enter a value, or remove the field.")}
+                onApply={(next) => put(s, `emit ${s.name} = ${next}`)}
+              />
+            )}
+            <button onClick={() => put(s, null)} aria-label={`Remove ${s.name}`}>
+              Remove
+            </button>
+          </div>
+        );
+      })}
+      {!made.length && <span className="hint">None yet.</span>}
+      {kept.length > 0 && (
+        <details>
+          <summary>
+            Also passes on {count(kept.length)} {kept.length === 1 ? "field" : "fields"} as they are
+          </summary>
+          <p className="code wrap">{kept.map((s) => s.name).join(", ")}</p>
+        </details>
+      )}
+      {adding ? (
+        <div className="panel">
+          <div className="assign">
+            <input aria-label="New field" placeholder="new field" className="code" value={name} onChange={(e) => setName(e.target.value)} />
+            <span aria-hidden="true">=</span>
+            {group ? (
+              <span className="row grow">
+                <Pick label="How it is worked out" value={how} options={TOTALS} onChange={setHow} />
+                {how !== "count" && <Pick label="Field" value={of} options={arriving.map((f) => f.name)} onChange={setOf} code />}
+              </span>
+            ) : (
+              <input
+                aria-label="Value"
+                placeholder={arriving.find((f) => /int|float|dec/.test(f.type ?? ""))?.name.concat(" * 2") ?? '"text"'}
+                className="code"
+                value={body}
+                onChange={(e) => setBody(e.target.value)}
+              />
+            )}
+          </div>
+          {problem && <span className="problem-text">{problem}</span>}
+          <div className="row">
+            <button
+              className="primary"
+              disabled={!name || !!problem || !source}
+              onClick={() => {
+                add(`emit ${name} = ${source}`);
+                setAdding(false);
+                setName("");
+                setBody("");
+              }}
+            >
+              Add field
+            </button>
+            <button onClick={() => setAdding(false)}>Cancel</button>
+          </div>
+        </div>
+      ) : (
+        <div className="row">
+          <button onClick={() => setAdding(true)}>Add a field</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Option({
+  props,
+  name,
+  label,
+  options,
+  usual,
+}: {
+  props: FormProps;
+  name: string;
+  label: string;
+  options: readonly (readonly [string, string])[];
+  usual: string;
+}) {
+  const { stage, text, onEdit } = props;
+  return (
+    <Line label={label}>
+      <Pick label={label} value={string(stage.config, name) ?? usual} options={options} onChange={(v) => onEdit(option(text, stage, name, v))} />
+    </Line>
+  );
+}
+
+function TextOption({ props, name, label }: { props: FormProps; name: string; label: string }) {
+  const { stage, text, onEdit } = props;
+  const value = string(stage.config, name);
+  if (value === undefined) return null;
+  return (
+    <Line label={label}>
+      <Entry label={label} value={value} code onApply={(v) => onEdit(option(text, stage, name, v))} check={(v) => (v.trim() ? undefined : "This cannot be blank.")} />
+    </Line>
+  );
+}
+
+/** Pick any number of fields, kept in the order they were chosen. */
+function FieldList({ props, name, label, fields }: { props: FormProps; name: string; label: string; fields: Field[] }) {
+  const { stage, text, onEdit } = props;
+  const node = at(stage.config, name);
+  if (node?.kind !== "seq") return null;
+  const chosen = strings(node);
+  const put = (values: string[]) => onEdit(setList(text, node, values));
+  const free = fields.map((f) => f.name).filter((f) => !chosen.includes(f));
+  return (
+    <Line label={label}>
+      <div className="row">
+        {chosen.map((f) => (
+          <button key={f} className="chip code" disabled={chosen.length < 2} onClick={() => put(chosen.filter((c) => c !== f))} aria-label={chosen.length < 2 ? `${f}. At least one is needed` : `Remove ${f}`}>
+            {f}
+            {chosen.length > 1 && <span aria-hidden="true"> ×</span>}
+          </button>
+        ))}
+        {free.length > 0 && <Pick label={`Add to ${label.toLowerCase()}`} value="" options={free} onChange={(f) => f && put([...chosen, f])} code />}
+      </div>
+    </Line>
+  );
+}
+
+function Source(props: FormProps) {
+  const { stage, text, onEdit, onData, mine, assigned, counted } = props;
+  const [problem, setProblem] = useState("");
+  const schema = at(stage.config, "schema");
+  const own = mine[stage.name];
+  const csv = string(stage.config, "type") === "csv";
+  const options = at(stage.config, "options");
+  const header = string(options, "has_header");
+  const load = async (file?: File) => {
+    if (!file) return;
+    if (file.size > 24 * 1024 * 1024) return setProblem("Choose a file smaller than 24 MB.");
+    try {
+      const bytes = await file.arrayBuffer();
+      const content = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+      setProblem("");
+      onData(stage.name, { name: file.name, data: { text: content } });
+    } catch {
+      setProblem("This file is not UTF-8 text.");
+    }
+  };
+  return (
+    <>
+      <Line label="Test with">
+        <div className="row">
+          <span>
+            {own ? <span className="code">{own.name}</span> : assigned[stage.name] ? <span className="code">{assigned[stage.name]}</span> : "No file chosen"}
+            {counted && `, ${count(counted.out)} ${counted.out === 1 ? "record" : "records"}`}
+          </span>
+          <label className="button">
+            {own || assigned[stage.name] ? "Use another file" : "Choose a file"}
+            <input type="file" className="visually-hidden" onChange={(e) => void load(e.target.files?.[0])} />
+          </label>
+          {own && assigned[stage.name] && <button onClick={() => onData(stage.name)}>Go back to {assigned[stage.name]}</button>}
+        </div>
+        {problem ? <span className="problem-text">{problem}</span> : <span className="hint">Only this test uses it. The pipeline and its real input stay as they are.</span>}
+      </Line>
+      <TextOption props={props} name="path" label="Real runs read" />
+      <TextOption props={props} name="glob" label="Real runs read" />
+      {csv && header !== undefined && options?.kind === "map" && (
+        <Line label="First row">
+          <Pick
+            label="First row"
+            value={header}
+            options={[
+              ["true", "holds the field names"],
+              ["false", "is a record"],
+            ]}
+            onChange={(v) => onEdit(setKey(text, options, "has_header", v))}
+          />
+        </Line>
+      )}
+      {schema?.kind === "seq" && (
+        <div className="stack">
+          <h3>Fields</h3>
+          <div className="schema">
+            {schema.items.map((item, i) => {
+              const name = string(item.value, "name");
+              const type = at(item.value, "type");
+              if (!name || item.value?.kind !== "map") return null;
+              return (
+                <div key={i} className="schema-row">
+                  <span className="code">{name}</span>
+                  {type?.kind === "scalar" && (
+                    <Pick label={`Type of ${name}`} value={type.value} options={TYPES} onChange={(v) => onEdit(setScalar(text, type, v))} />
+                  )}
+                  <button
+                    aria-label={`Remove ${name}`}
+                    disabled={schema.items.length < 2}
+                    onClick={() => onEdit(removeItem(text, schema, i))}
+                  >
+                    Remove
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+          <NewField schema={schema} text={text} onEdit={onEdit} />
+        </div>
+      )}
+    </>
+  );
+}
+
+function NewField({ schema, text, onEdit }: { schema: Sequence; text: string; onEdit: FormProps["onEdit"] }) {
+  const [name, setName] = useState("");
+  const taken = schema.items.flatMap((i) => string(i.value, "name") ?? []);
+  const problem = name && taken.includes(name.trim()) ? `${name.trim()} is already listed.` : "";
+  return (
+    <form
+      className="row"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (!name.trim() || problem) return;
+        onEdit(insertItem(text, schema, schema.items.length - 1, schema.flow ? `{ name: ${name.trim()}, type: string }` : `- { name: ${JSON.stringify(name.trim())}, type: string }`));
+        setName("");
+      }}
+    >
+      <input aria-label="Name of another field in the file" placeholder="another field" className="code" value={name} onChange={(e) => setName(e.target.value)} />
+      <button disabled={!name.trim() || !!problem}>Add a field</button>
+      {problem && <span className="problem-text">{problem}</span>}
+    </form>
+  );
+}
+
+function LookUp(props: FormProps) {
+  const { stage, text, onEdit, counted, fieldsOf } = props;
+  const main = driver(stage);
+  const others = stage.inputs.filter((i) => i !== main);
+  const names = list(others.map((i) => i.stage));
+  const where = at(stage.config, "where");
+  const rule = where?.kind === "scalar" ? matches(where.value) : undefined;
+  const missing = counted?.outcomes.find((o) => o.kind === "unmatched" || o.reason === "no_match")?.total ?? 0;
+  const now = string(stage.config, "on_miss") ?? "null_fields";
+  const known = counted?.traced && !counted.outcomes.some((o) => o.kind === "passed");
+  const choices: [string, string, string, string][] = [
+    ["null_fields", "Keep the record.", `Fields from ${names} stay empty.`, `${count(missing)} kept`],
+    ["skip", "Leave the record out.", "It is not written to any output or listed as an error.", `${count(missing)} left out`],
+    ["error", "Fail the whole run.", "Nothing is finished, even for records that matched.", missing ? "this data would fail" : "this data is fine"],
+  ];
+  const sideFields = (side: string) => fieldsOf(stage.inputs.find((i) => i.role === side.split(".")[0])?.stage ?? "");
+  return (
+    <>
+      <div className="stack">
+        <h3>Records match when</h3>
+        {rule && where?.kind === "scalar" ? (
+          rule.map(([a, b], i) => {
+            const put = (left: string, right: string) =>
+              onEdit(setScalar(text, where, rule.map((r, j) => (j === i ? `${left} == ${right}` : `${r[0]} == ${r[1]}`)).join(" and ")));
+            const [left, right] = [a.split(".")[0], b.split(".")[0]];
+            return (
+              <div className="test" key={i}>
+                <Pick label={`Field from ${left}`} value={a} options={sideFields(a).map((f) => [`${left}.${f.name}`, f.name] as const)} onChange={(v) => put(v, b)} code />
+                <span>
+                  from {stage.inputs.find((n) => n.role === left)?.stage ?? left} is the same as
+                </span>
+                <Pick label={`Field from ${right}`} value={b} options={sideFields(b).map((f) => [`${right}.${f.name}`, f.name] as const)} onChange={(v) => put(a, v)} code />
+                <span>from {stage.inputs.find((n) => n.role === right)?.stage ?? right}</span>
+              </div>
+            );
+          })
+        ) : (
+          <TextOption props={props} name="where" label="Condition" />
+        )}
+      </div>
+      <fieldset>
+        <legend>If no match is found</legend>
+        {choices.map(([value, title, more, effect]) => (
+          <label key={value} className="choice">
+            <input type="radio" name={`miss-${stage.name}`} checked={now === value} onChange={() => onEdit(option(text, stage, "on_miss", value))} />
+            <span className="grow">
+              <strong>{title}</strong> {more}
+            </span>
+            {known && <span className="hint">{effect}</span>}
+          </label>
+        ))}
+      </fieldset>
+      <Option
+        props={props}
+        name="match"
+        label="If several match"
+        usual="first"
+        options={[
+          ["first", "Use the first one"],
+          ["all", "Make one record for each"],
+          ["collect", "Collect them in a list"],
+        ]}
+      />
+      <Fields_ props={props} />
+    </>
+  );
+}
+
+function Split(props: FormProps & { settings: Setting[] }) {
+  const { stage, text, onEdit, counted, fieldsOf } = props;
+  const conditions = at(stage.config, "conditions");
+  const fields = fieldsOf(stage.inputs[0]?.stage ?? "");
+  const n = (port: string) => {
+    const o = counted?.outcomes.find((x) => x.port === port);
+    return o && `${count(o.total)} ${o.total === 1 ? "record" : "records"}`;
+  };
+  const rest = string(stage.config, "default");
+  return (
+    <>
+      {conditions?.kind === "map" &&
+        conditions.pairs.map((p) =>
+          p.value?.kind === "scalar" ? (
+            <div className="stack" key={p.key}>
+              <h3>
+                Send to <span className="code">{p.key}</span> where <span className="hint">{n(p.key)}</span>
+              </h3>
+              <Conditions source={p.value.value} fields={fields} settings={props.settings} onChange={(v) => onEdit(setScalar(text, p.value as Scalar, v))} />
+            </div>
+          ) : null,
+        )}
+      {rest && (
+        <p>
+          The rest go to <span className="code">{rest}</span>. <span className="hint">{n(rest)}</span>
+        </p>
+      )}
+      <Option
+        props={props}
+        name="mode"
+        label="If several fit"
+        usual="exclusive"
+        options={[
+          ["exclusive", "Use the first one that fits"],
+          ["inclusive", "Send a copy to each"],
+        ]}
+      />
+    </>
+  );
+}
+
+/** Every plain value under a step's settings, for kinds with no own form. */
+function Plain({ props, skip }: { props: FormProps; skip: readonly string[] }) {
+  const { stage, text, onEdit } = props;
+  const found: { path: string; node: Scalar }[] = [];
+  const walk = (node: Yaml | null | undefined, path: string[]) => {
+    if (node?.kind === "scalar") found.push({ path: path.join(" › "), node });
+    if (node?.kind === "map")
+      for (const p of node.pairs) if (path.length || !skip.includes(p.key)) walk(p.value, [...path, p.key.replaceAll("_", " ")]);
+    if (node?.kind === "seq")
+      node.items.forEach((i, n) => walk(i.value, [...path.slice(0, -1), `${path.at(-1)} ${string(i.value, "name") ?? n + 1}`]));
+  };
+  walk(stage.config, []);
+  if (!found.length) return null;
+  return (
+    <>
+      {found.map(({ path, node }) => (
+        <Line key={path} label={path}>
+          <Entry label={path} value={node.value} code lines={node.style === "literal"} onApply={(v) => onEdit(setScalar(text, node, v))} />
+        </Line>
+      ))}
+    </>
+  );
+}
+
+function Shared({ props, setting: s }: { props: FormProps; setting: Setting }) {
+  const reached = new Set(s.uses.flatMap((u) => following(props.pipeline, u).map((x) => x.name)));
+  const later = [...reached].filter((n) => !s.uses.includes(n));
+  return (
+    <div className="stack">
+      <Line label={s.name}>
+        <Entry
+          label={s.name}
+          value={s.value ?? ""}
+          code
+          onApply={(v) => props.onEdit(setting(props.text, s, v))}
+          check={(v) =>
+            (/^int/.test(s.type) && !/^-?\d+$/.test(v.trim())) || (/^(float|decimal|number)/.test(s.type) && !/^-?\d+(\.\d+)?$/.test(v.trim()))
+              ? "Enter a number."
+              : undefined
+          }
+        />
+        <span className="hint">
+          Shared by the whole pipeline. Used by {list(s.uses)}
+          {later.length > 0 && `, which also affects ${list(later)}`}.
+        </span>
+      </Line>
+    </div>
+  );
+}
+
+const OWN = {
+  source: ["name", "type", "path", "glob", "schema", "options"],
+  transform: ["cxl"],
+  aggregate: ["cxl", "group_by"],
+  route: ["conditions", "default", "mode"],
+  merge: ["mode"],
+  combine: ["cxl", "where", "match", "on_miss", "drive", "propagate_ck"],
+  sink: ["name", "type", "path", "include_unmapped"],
+  reshape: ["partition_by"],
+  cull: ["partition_by", "removed_to"],
+} as { [kind: string]: string[] | undefined };
+
+export function StageForm(props: FormProps) {
+  const { text, pipeline, stage, onEdit, fieldsOf } = props;
+  const used = pipeline.settings.filter((s) => s.uses.includes(stage.name));
+  const { all, put } = useCxl(props);
+  const filter = all.find((s) => s.word === "filter");
+  const arriving = fieldsOf(stage.inputs[0]?.stage ?? "");
+  const hasMore = stage.config?.pairs.some((p) => !OWN[stage.kind]?.includes(p.key));
+  return (
+    <div className="form">
+      {stage.kind === "source" && <Source {...props} />}
+      {filter && (
+        <div className="stack">
+          <h3>Keep records where</h3>
+          <Conditions source={filter.body} fields={arriving} settings={pipeline.settings} onChange={(v) => put(filter, `filter ${v}`)} />
+          <span className="hint">The rest are left out. They are not written anywhere.</span>
+        </div>
+      )}
+      {stage.kind === "transform" && (!filter || all.length > 1) && <Fields_ props={props} />}
+      {stage.kind === "aggregate" && (
+        <>
+          <FieldList props={props} name="group_by" label="One group for each" fields={arriving} />
+          <Fields_ props={props} group />
+        </>
+      )}
+      {stage.kind === "route" && <Split {...props} settings={pipeline.settings} />}
+      {stage.kind === "merge" && (
+        <Option
+          props={props}
+          name="mode"
+          label="Order"
+          usual="concat"
+          options={[
+            ["concat", "One list after the other"],
+            ["interleave", "Mixed together"],
+          ]}
+        />
+      )}
+      {stage.kind === "combine" && <LookUp {...props} />}
+      {stage.kind === "sink" && (
+        <>
+          <TextOption props={props} name="path" label="Real runs write" />
+          <Option
+            props={props}
+            name="include_unmapped"
+            label="Fields it writes"
+            usual="true"
+            options={[
+              ["true", "Every field that arrives"],
+              ["false", "Only fields the steps set"],
+            ]}
+          />
+          <p className="hint">This test does not write the file.</p>
+        </>
+      )}
+      {(stage.kind === "reshape" || stage.kind === "cull") && (
+        <FieldList props={props} name="partition_by" label="Records with the same" fields={arriving} />
+      )}
+      {!OWN[stage.kind] || stage.kind === "reshape" || stage.kind === "cull" ? (
+        <Plain props={props} skip={OWN[stage.kind] ?? []} />
+      ) : hasMore ? (
+        <details>
+          <summary>Other settings</summary>
+          <div className="stack">
+            <Plain props={props} skip={OWN[stage.kind]!} />
+          </div>
+        </details>
+      ) : null}
+      {used.length > 0 && (
+        <div className="stack">
+          <h3>Shared settings</h3>
+          {used.map((s) => (
+            <Shared key={s.name} props={props} setting={s} />
+          ))}
+        </div>
+      )}
+      <Line label="Note">
+        <Entry label="Note" value={stage.note ?? ""} placeholder="What this step is for" onApply={(v) => onEdit(note(text, stage, v))} />
+      </Line>
+      <AddStep {...props} />
+      <div className="row">
+        <button className="link" onClick={props.onYaml}>
+          Show this step in the YAML
+        </button>
+        {removable(pipeline, stage) && pipeline.stages.length > 1 && (
+          <button onClick={() => onEdit(remove(text, pipeline, stage), (driver(stage) ?? stage.inputs[0])?.stage)}>Remove this step</button>
+        )}
+      </div>
+    </div>
+  );
+}
+

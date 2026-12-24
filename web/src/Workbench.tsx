@@ -1,0 +1,589 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { ReactNode } from "react";
+import type { Clause, Refused } from "./api";
+import { Changes, FieldsLens, Records } from "./Details";
+import type { Filter } from "./Details";
+import type { Edit } from "./edits";
+import { StageForm } from "./StageForm";
+import type { Data, Host, Opened } from "./host";
+import { Pick, Tabs } from "./parts";
+import { read } from "./pipeline";
+import type { Stage } from "./pipeline";
+import { Steps } from "./Steps";
+import type { Mark } from "./Steps";
+import { useCompiled, useRuns } from "./useRuns";
+import type { Inputs } from "./useRuns";
+import { count, does, hasProblem, list, outcome } from "./words";
+import { YamlPane, units } from "./YamlPane";
+import type { Problem } from "./YamlPane";
+import { at, string } from "./yaml";
+
+type Depth = "steps" | "form" | "yaml";
+type Lens = "records" | "fields" | "changes";
+
+const FIND = [
+  ["is", "is"],
+  ["contains", "contains"],
+  ["above", "is more than"],
+  ["below", "is less than"],
+  ["empty", "is empty"],
+] as const;
+
+/** One history for typed and form changes. Quick typing is one step. */
+function useDraft(saved: string) {
+  const [state, setState] = useState({ past: [] as string[], now: saved, future: [] as string[] });
+  const typed = useRef(0);
+  const put = useCallback((next: string, typing = false) => {
+    const join = typing && Date.now() - typed.current < 900;
+    typed.current = typing ? Date.now() : 0;
+    setState((s) =>
+      next === s.now ? s : { past: join && s.past.length ? s.past : [...s.past.slice(-199), s.now], now: next, future: [] },
+    );
+  }, []);
+  const undo = useCallback(() => {
+    typed.current = 0;
+    setState((s) => (s.past.length ? { past: s.past.slice(0, -1), now: s.past.at(-1)!, future: [s.now, ...s.future] } : s));
+  }, []);
+  const redo = useCallback(() => {
+    typed.current = 0;
+    setState((s) => (s.future.length ? { past: [...s.past, s.now], now: s.future[0], future: s.future.slice(1) } : s));
+  }, []);
+  return { ...state, put, undo, redo };
+}
+
+const encoder = new TextEncoder();
+
+/** The engine reports byte positions. Turn one into a position in the text. */
+function character(text: string, byte: number) {
+  if (encoder.encode(text).length === text.length) return byte;
+  let bytes = 0;
+  let index = 0;
+  for (const c of text) {
+    if (bytes >= byte) break;
+    bytes += encoder.encode(c).length;
+    index += c.length;
+  }
+  return index;
+}
+
+function whyRefused(why: Refused["refused"]): [string, string?] {
+  if (why === "external") return ["This pipeline runs shared steps from another file. Test runs cannot include those yet, so records are not shown."];
+  if (why === "limit") return ["This test needed more time or memory than a test run may use. Test with a smaller file."];
+  if (why === "too_large") return ["The test files are too large together. Use less than 32 MB."];
+  if ("missing_input" in why) return [`Choose a file to test ${why.missing_input} with.`];
+  return ["The draft has a problem, so it could not be tested.", why.invalid];
+}
+
+export type SaveState = { label: string; busy?: boolean; act: (text: string) => void; note?: ReactNode };
+
+export function Workbench({
+  host,
+  opened,
+  file,
+  account,
+  save,
+  onDirty,
+}: {
+  host: Host;
+  opened: Opened;
+  /** The file name, or a way to choose another file. */
+  file: ReactNode;
+  account?: ReactNode;
+  save: SaveState;
+  onDirty: (dirty: boolean) => void;
+}) {
+  const saved = opened.document.text;
+  const draft = useDraft(saved);
+  const text = draft.now;
+  const dirty = text !== saved;
+  const editable = opened.role === "editor";
+  useEffect(() => onDirty(dirty), [dirty, onDirty]);
+
+  // While YAML is half typed, keep showing the last version that made sense.
+  const parsed = useMemo(() => read(text), [text]);
+  const good = useRef(parsed ? { text, pipeline: parsed } : undefined);
+  if (parsed) good.current = { text, pipeline: parsed };
+  const pipeline = good.current?.pipeline;
+  const base = useMemo(() => read(saved), [saved]);
+
+  const [mine, setMine] = useState<Inputs>({});
+  const runs = useRuns(host, opened, text, mine);
+  const compiled = useCompiled(host, opened, text);
+  const { run, shown, stale } = runs;
+
+  const [selected, setSelected] = useState("");
+  const [jump, setJump] = useState(0);
+  const [depth, setDepth] = useState<Depth>("steps");
+  const [lens, setLens] = useState<Lens>("records");
+  const [pane, setPane] = useState<"stages" | "details">("stages");
+  const [wide, setWide] = useState(false);
+  const [filters, setFilters] = useState<Filter[]>([]);
+  const [find, setFind] = useState({ field: "", op: "is", value: "" });
+  const [said, setSaid] = useState("");
+
+  // On a phone the page itself scrolls, so start each part at its top.
+  const switcher = useRef<HTMLDivElement>(null);
+  const shownPane = useRef(pane);
+  useEffect(() => {
+    if (shownPane.current === pane) return;
+    shownPane.current = pane;
+    if (pane === "details") switcher.current?.scrollIntoView();
+  }, [pane]);
+
+  // Row numbers can change with an edit. Conditions on values still apply.
+  const trial = shown?.result.trial;
+  const seenTrial = useRef(trial);
+  let active = filters;
+  if (seenTrial.current !== trial) {
+    seenTrial.current = trial;
+    active = filters.filter((f) => {
+      const stage = shown?.result.stages.find((s) => s.name === f.clause.stage);
+      if (!stage || "record" in f.clause) return false;
+      const { clause } = f;
+      if ("outcome" in clause) return stage.outcomes.some((o) => o.key === clause.outcome);
+      return stage.fields.some((x) => "field" in clause && x.name === clause.field.name);
+    });
+  }
+  useEffect(() => {
+    if (active !== filters) setFilters(active);
+  });
+  const only = useMemo(() => active.map((f) => f.clause), [active]);
+  const [narrowed, setNarrowed] = useState<{ key: string; stages: NonNullable<typeof shown>["result"]["stages"] }>();
+  const narrowKey = trial && only.length ? JSON.stringify([trial, only]) : "";
+  const { start } = runs;
+  useEffect(() => {
+    if (!narrowKey || !trial) return;
+    const stop = new AbortController();
+    host
+      .ask<{ stages: NonNullable<typeof shown>["result"]["stages"] }>(opened.document.id, trial, "stages", only, stop.signal)
+      .then((r) => setNarrowed({ key: narrowKey, stages: r.stages }))
+      .catch(() => {
+        if (!stop.signal.aborted) start();
+      });
+    return () => stop.abort();
+  }, [narrowKey]);
+  const filtered = !!narrowKey && !!narrowed;
+  const stages = (narrowKey && narrowed?.stages) || shown?.result.stages;
+  const counted = useMemo(() => new Map(stages?.map((s) => [s.name, s]) ?? []), [stages]);
+
+  const stage =
+    pipeline?.stages.find((s) => s.name === selected) ??
+    pipeline?.stages.find((s) => hasProblem(counted.get(s.name))) ??
+    pipeline?.stages[0];
+  const here = stage && counted.get(stage.name);
+
+  const problems = useMemo((): (Problem & { stage?: Stage })[] => {
+    if (compiled?.text !== text) return [];
+    return compiled.result.diagnostics
+      .filter((d) => d.severity === "error")
+      .map((d) => {
+        const from = d.range ? character(text, d.range.start) : 0;
+        const to = d.range ? character(text, d.range.end) : 0;
+        return {
+          from: units(text, from),
+          to: units(text, to),
+          message: d.message,
+          stage: d.range ? pipeline?.stages.find((s) => from >= s.from && from <= s.to) : undefined,
+        };
+      });
+  }, [compiled, text, pipeline]);
+
+  const marks = useMemo(() => {
+    const all = new Map<string, Mark>();
+    if (!pipeline) return all;
+    const now = good.current!.text;
+    for (const s of pipeline.stages) {
+      const old = base?.stages.find((b) => b.name === s.name);
+      const changed = !old ? "new" : saved.slice(old.from, old.to) !== now.slice(s.from, s.to) ? "changed" : undefined;
+      const problem = problems.find((p) => p.stage?.name === s.name)?.message.split("\n")[0];
+      if (changed || problem) all.set(s.name, { changed, problem });
+    }
+    return all;
+  }, [pipeline, base, saved, problems]);
+
+  const fieldsOf = useCallback(
+    (name: string) => {
+      const typed = compiled?.result.outcome.view?.stages.find((s) => s.id === name)?.fields;
+      if (typed?.length) return typed.filter((f) => !f.name.startsWith("$")).map((f) => ({ name: f.name, type: f.ty }));
+      const source = pipeline?.stages.find((s) => s.name === name);
+      const schema = at(source?.config, "schema");
+      if (schema?.kind === "seq")
+        return schema.items.flatMap((i) => {
+          const field = string(i.value, "name");
+          return field ? [{ name: field, type: string(i.value, "type") }] : [];
+        });
+      return shown?.result.stages.find((s) => s.name === name)?.fields.map((f) => ({ name: f.name })) ?? [];
+    },
+    [compiled, pipeline, shown],
+  );
+
+  const select = (name: string) => {
+    setSelected(name);
+    setJump((n) => n + 1);
+  };
+  const edit = (next: Edit, then?: string) => {
+    if (next === undefined) return setSaid("That could not be changed here. Edit it in the YAML.");
+    setSaid("");
+    draft.put(next);
+    if (then) select(then);
+  };
+  const toggle = (f: Filter) => {
+    setFilters(active.some((a) => a.id === f.id) ? active.filter((a) => a.id !== f.id) : [...active, f]);
+    if (f.clause.stage !== stage?.name) select(f.clause.stage);
+    setLens("records");
+    setPane("details");
+  };
+  const undo = draft.undo;
+  const redo = draft.redo;
+  const review = () => {
+    setLens("changes");
+    setPane("details");
+    setWide(false);
+  };
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey)) return;
+      const typing = e.target instanceof HTMLElement && !!e.target.closest("input, textarea, .cm-editor");
+      const key = e.key.toLowerCase();
+      if (key === "s") {
+        e.preventDefault();
+        if (dirty) review();
+      } else if (!typing && key === "z") {
+        e.preventDefault();
+        if (e.shiftKey) redo();
+        else undo();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [dirty, undo, redo]);
+
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty]);
+
+  const assigned = useMemo(() => {
+    const names: { [stage: string]: string } = {};
+    for (const u of shown?.result.inputs ?? []) if (u.kind === "assigned") names[u.stage] = u.name?.split("/").at(-1) ?? "";
+    for (const [, path, node] of opened.debug_inputs ?? []) names[node] ??= path.split("/").at(-1)!;
+    return names;
+  }, [shown, opened]);
+  const onData = (name: string, given?: { name: string; data: Data }) =>
+    setMine((all) => {
+      const { [name]: _, ...rest } = all;
+      return given ? { ...rest, [name]: given } : rest;
+    });
+
+  const sources = shown?.result.stages.filter((s) => s.kind === "source") ?? [];
+  const tested = sources.length ? `Tested on every record: ${list(sources.map((s) => `${count(s.received)} from ${s.name}`))}.` : "";
+  const which = dirty ? "Your unsaved draft." : "The saved version.";
+  const refused = run.state === "refused" ? whyRefused(run.why) : undefined;
+  const missing = run.state === "refused" && typeof run.why === "object" && "missing_input" in run.why ? run.why.missing_input : undefined;
+  const failure = shown?.result.failure;
+  const lineCount = dirty ? new Set(diffLines(saved, text)).size : 0;
+  const broken = !parsed;
+  const troubled = pipeline?.stages.filter((s) => hasProblem(counted.get(s.name))) ?? [];
+  const fields = here?.fields.map((f) => f.name) ?? [];
+  const field = fields.includes(find.field) ? find.field : (fields[0] ?? "");
+
+  return (
+    <div className="workbench">
+      <header>
+        {file}
+        <span className={dirty ? "status draft" : "status"}>{dirty ? "Unsaved draft" : "Saved"}</span>
+        <span className="grow" />
+        {draft.past.length > 0 && <button onClick={undo}>Undo</button>}
+        {draft.future.length > 0 && <button onClick={redo}>Redo</button>}
+        <button className={dirty ? "primary" : ""} onClick={review}>
+          {dirty ? `Review ${count(lineCount)} ${lineCount === 1 ? "line" : "lines"} and save` : "No changes"}
+        </button>
+        {account}
+      </header>
+
+      <div className="run" role="status">
+        {broken ? (
+          <span>
+            <strong>The YAML is not complete.</strong> The steps below are from the last version that was.
+          </span>
+        ) : refused ? (
+          <span>
+            <strong>{refused[0]}</strong>{" "}
+            {refused[1] && !problems.length && <span className="wrap">{refused[1].split("\n")[0]}</span>}
+          </span>
+        ) : run.state === "failed" ? (
+          <span>
+            <strong>The test did not run.</strong> {run.why}
+          </span>
+        ) : runs.waiting ? (
+          <span>
+            <strong>Your draft changed after this test.</strong> The counts below describe the earlier version.
+          </span>
+        ) : run.state === "running" ? (
+          <span>
+            <strong>{shown ? "Testing your change…" : "Testing…"}</strong> {shown && "The counts below are from the version before it."}
+          </span>
+        ) : failure ? (
+          <span>
+            <strong>This run would fail.</strong> No output would be finished. {failure.split(/\n/)[0]}
+          </span>
+        ) : (
+          <span>
+            <strong>{which}</strong> {tested} Nothing was written to the outputs.
+          </span>
+        )}
+        {(run.state === "failed" || runs.waiting) && <button onClick={runs.start}>Test {runs.waiting ? "this draft" : "again"}</button>}
+        {missing && (
+          <button
+            onClick={() => {
+              select(missing);
+              setDepth("form");
+              setPane("stages");
+              setWide(false);
+            }}
+          >
+            Choose a file
+          </button>
+        )}
+      </div>
+
+      {here && shown && (
+        <form
+          className="find"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const value = find.value.trim();
+            const op = find.op as "is";
+            if (!field || (!value && find.op !== "empty")) return;
+            if ((find.op === "above" || find.op === "below") && Number.isNaN(Number(value))) return setSaid("Enter a number to compare with.");
+            setSaid("");
+            const words = FIND.find(([k]) => k === find.op)![1];
+            const clause: Clause = { stage: stage!.name, field: { name: field, op, value } };
+            const id = `${stage!.name} ${field} ${find.op} ${value}`;
+            if (!active.some((a) => a.id === id)) toggle({ id, label: `${field} ${words}${find.op === "empty" ? "" : ` ${value}`}`, clause });
+          }}
+        >
+          <span>
+            Find at <strong className="code">{stage!.name}</strong> where
+          </span>
+          <Pick label="Field to search" value={field} options={fields} onChange={(f) => setFind({ ...find, field: f })} code />
+          <Pick label="Comparison" value={find.op} options={FIND} onChange={(op) => setFind({ ...find, op })} />
+          {find.op !== "empty" && <input aria-label="Value to find" value={find.value} onChange={(e) => setFind({ ...find, value: e.target.value })} />}
+          <button>Find</button>
+          {active.map((f) => (
+            <button key={f.id} type="button" className="chip" aria-label={`Stop showing only ${f.label}`} onClick={() => toggle(f)}>
+              {f.label} <span aria-hidden="true">×</span>
+            </button>
+          ))}
+          {active.length > 1 && (
+            <button type="button" className="link" onClick={() => setFilters([])}>
+              Clear all
+            </button>
+          )}
+        </form>
+      )}
+      {said && (
+        <p role="alert" className="said">
+          {said}
+        </p>
+      )}
+
+      <div className="narrow" ref={switcher}>
+        <Tabs
+          label="Part of the screen"
+          value={pane}
+          onChange={setPane}
+          options={[
+            ["stages", "Pipeline"],
+            ["details", "Details"],
+          ]}
+        />
+      </div>
+
+      <div className={`panes ${wide ? "wide" : ""}`} data-pane={pane}>
+        <main className="left" aria-label="Stages">
+          {!wide && (
+            <div className="bar-top">
+              <Tabs
+                label="How to show each stage"
+                value={depth}
+                onChange={(d) => {
+                  setDepth(d);
+                  setJump((n) => n + 1);
+                }}
+                options={[
+                  ["steps", "Steps"],
+                  ["form", "Form"],
+                  ["yaml", "YAML"],
+                ]}
+              />
+              {pipeline && pipeline.stages.length > 8 && stage && (
+                <Pick label="Go to a stage" value={stage.name} options={pipeline.stages.map((s) => s.name)} onChange={select} code />
+              )}
+              {troubled.length > 0 && depth !== "yaml" && (
+                <button
+                  className="link bad"
+                  onClick={() => {
+                    const now = troubled.findIndex((s) => s.name === stage?.name);
+                    select(troubled[(now + 1) % troubled.length].name);
+                    setLens("records");
+                  }}
+                >
+                  {troubled.length === 1 ? "1 stage has a problem" : `${troubled.length} stages have problems`}
+                </button>
+              )}
+            </div>
+          )}
+          {depth === "yaml" && !wide ? (
+            <YamlPane
+              text={text}
+              onChange={(t) => draft.put(t, true)}
+              onSelect={setSelected}
+              onUndo={undo}
+              onRedo={redo}
+              readOnly={!editable}
+              jump={jump}
+              selected={stage?.name ?? ""}
+              pipeline={parsed}
+              counted={counted}
+              stale={stale}
+              problems={problems}
+            />
+          ) : pipeline && stage ? (
+            <Steps
+              pipeline={pipeline}
+              counted={counted}
+              filtered={filtered}
+              stale={stale && !!shown}
+              failed={!!failure}
+              selected={stage.name}
+              marks={marks}
+              compact={wide}
+              onSelect={(s) => {
+                setSelected(s.name);
+                if (lens === "changes") setLens("records");
+              }}
+              onOutcome={(s, key, alone) => {
+                if (alone) {
+                  setSelected(s.name);
+                  setLens("records");
+                  setPane("details");
+                } else {
+                  const o = counted.get(s.name)!.outcomes.find((x) => x.key === key)!;
+                  toggle({ id: `${s.name} ${key}`, label: `${s.name}: ${outcome(o, s.kind)}`, clause: { stage: s.name, outcome: key } });
+                }
+              }}
+            >
+              {depth === "form" &&
+                (editable ? (
+                  <StageForm
+                    key={stage.name}
+                    text={good.current!.text}
+                    pipeline={pipeline}
+                    stage={stage}
+                    counted={shown?.result.stages.find((s) => s.name === stage.name)}
+                    fieldsOf={fieldsOf}
+                    assigned={assigned}
+                    mine={mine}
+                    onEdit={(next, then) => (broken ? setSaid("Finish the YAML first. It is not complete.") : edit(next, then))}
+                    onData={onData}
+                    onYaml={() => {
+                      setDepth("yaml");
+                      setJump((n) => n + 1);
+                    }}
+                  />
+                ) : (
+                  <p className="form hint">You can look at this pipeline but not change it. {does(stage)}.</p>
+                ))}
+            </Steps>
+          ) : (
+            <p className="empty">This file does not list any steps yet. Open YAML to write them.</p>
+          )}
+        </main>
+
+        <aside className="right" aria-label="Details">
+          <div className="bar-top">
+            <Tabs
+              label="Details"
+              value={lens}
+              onChange={setLens}
+              options={[
+                ["records", "Records"],
+                ["fields", "Fields"],
+                ["changes", "Changes"],
+              ]}
+            />
+            <span className="grow" />
+            <button className="expand" aria-pressed={wide} onClick={() => setWide(!wide)}>
+              {wide ? "Shrink" : "Expand"}
+            </button>
+          </div>
+          <div className="details">
+            {lens === "changes" ? (
+              <Changes before={saved} after={text} effects={runs.effects} running={run.state === "running"} onSelect={(s) => { select(s); setLens("records"); }}>
+                <div className="stack tight">
+                  <div className="row">
+                    {editable && (
+                      <button className="primary" disabled={save.busy} onClick={() => save.act(text)}>
+                        {save.label}
+                      </button>
+                    )}
+                    <button onClick={undo} disabled={!draft.past.length}>
+                      Undo last change
+                    </button>
+                  </div>
+                  {save.note}
+                </div>
+              </Changes>
+            ) : lens === "fields" && stage ? (
+              <FieldsLens stage={stage} counted={here} compiled={compiled?.result} fieldsOf={fieldsOf} onSelect={select} />
+            ) : here && shown && stage ? (
+              <Records
+                key={stage.name}
+                host={host}
+                opened={opened}
+                trial={shown.result}
+                stage={stage}
+                counted={here}
+                filters={active}
+                onFilter={toggle}
+                gone={runs.start}
+                wide={wide}
+                onFix={() => {
+                  setDepth("form");
+                  setPane("stages");
+                  setWide(false);
+                  setJump((n) => n + 1);
+                }}
+              />
+            ) : stage ? (
+              <div className="stack tight">
+                <h2>{stage.name}</h2>
+                <p className="hint">{run.state === "running" ? "Testing…" : shown ? "This step is new. Its records appear after the next test." : "Records appear here after a test run."}</p>
+              </div>
+            ) : null}
+          </div>
+        </aside>
+      </div>
+    </div>
+  );
+}
+
+/** Numbers of the lines that differ, counting a replaced line once. */
+function diffLines(before: string, after: string): number[] {
+  const a = before.split("\n");
+  const b = after.split("\n");
+  const left = new Map<string, number>();
+  for (const l of a) left.set(l, (left.get(l) ?? 0) + 1);
+  const added = b.flatMap((l, i) => {
+    const n = left.get(l) ?? 0;
+    if (n) left.set(l, n - 1);
+    return n ? [] : [i + 1];
+  });
+  const gone = [...left.values()].reduce((n, v) => n + v, 0);
+  return gone > added.length ? Array.from({ length: gone }, (_, i) => i) : added.length ? added : [0];
+}
+

@@ -18,6 +18,10 @@ pub(crate) fn run() -> ExitCode {
     {
         return compile::worker();
     }
+    #[cfg(feature = "debugger")]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--klinx-trial-stdin")) {
+        return compile::trial_worker();
+    }
     match serve() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

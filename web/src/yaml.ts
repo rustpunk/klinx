@@ -1,0 +1,345 @@
+// Reads the structure of a YAML file with exact source offsets, and changes
+// one part of it at a time. The file is never written out again from parsed
+// data, so comments, spacing and untouched lines keep their exact bytes.
+import { yaml } from "@codemirror/lang-yaml";
+
+const parser = yaml().language.parser;
+type Syntax = ReturnType<typeof parser.parse>["topNode"];
+
+type Span = { from: number; to: number };
+export type Scalar = Span & {
+  kind: "scalar";
+  value: string;
+  style: "plain" | "quoted" | "literal";
+};
+export type Pair = Span & { key: string; value: Yaml | null };
+export type Mapping = Span & { kind: "map"; flow: boolean; pairs: Pair[] };
+export type Sequence = Span & { kind: "seq"; flow: boolean; items: Item[] };
+type Item = Span & { value: Yaml | null };
+/** Valid YAML this module does not interpret, such as an alias or a tag. */
+type Other = Span & { kind: "other" };
+export type Yaml = Scalar | Mapping | Sequence | Other;
+
+export type Path = readonly (string | number)[];
+
+function unquote(raw: string): string | undefined {
+  if (raw.startsWith("'")) return raw.slice(1, -1).replaceAll("''", "'");
+  if (/[\r\n]/.test(raw)) return;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return;
+  }
+}
+
+/** The document's root, or undefined while the text is not valid YAML. */
+export function parse(text: string): Yaml | undefined {
+  const tree = parser.parse(text);
+  let broken = false;
+  tree.iterate({
+    enter(node) {
+      if (node.type.isError) broken = true;
+    },
+  });
+  const documents = tree.topNode.getChildren("Document");
+  if (broken || documents.length !== 1) return;
+
+  const read = (node: Syntax) => text.slice(node.from, node.to);
+  const span = ({ from, to }: Syntax): Span => ({ from, to });
+
+  function convert(node: Syntax): Yaml {
+    const at = span(node);
+    // The parser names plain values by their type, such as IntLiteral.
+    const name =
+      node.name.endsWith("Literal") && !/^(Quoted|Block)/.test(node.name)
+        ? "Literal"
+        : node.name;
+    switch (name) {
+      case "Literal": {
+        const raw = read(node);
+        // A plain value can continue on further lines. Leave those alone.
+        if (/[\r\n]/.test(raw)) return { ...at, kind: "other" };
+        return { ...at, kind: "scalar", value: raw, style: "plain" };
+      }
+      case "QuotedLiteral": {
+        const value = unquote(read(node));
+        if (value === undefined) return { ...at, kind: "other" };
+        return { ...at, kind: "scalar", value, style: "quoted" };
+      }
+      case "BlockLiteral": {
+        const header = node.getChild("BlockLiteralHeader");
+        const content = node.getChild("BlockLiteralContent");
+        if (!header || !content || !/^\|[+-]?$/.test(read(header).trim()))
+          return { ...at, kind: "other" };
+        // Include the indentation of the first line, so each line of the
+        // block can be measured the same way.
+        const start = text.lastIndexOf("\n", content.from - 1) + 1;
+        const from = start > header.to ? start : content.from;
+        const body = text.slice(from, content.to);
+        const depth = Math.min(
+          ...body
+            .split("\n")
+            .filter((l) => l.trim())
+            .map((l) => l.length - l.trimStart().length),
+        );
+        const value = body
+          .split("\n")
+          .map((l) => l.slice(depth).replace(/\r$/, ""))
+          .join("\n")
+          .replace(/\n+$/, "");
+        return { from, to: content.to, kind: "scalar", value, style: "literal" };
+      }
+      case "BlockMapping":
+      case "FlowMapping": {
+        const pairs: Pair[] = [];
+        for (const pair of node.getChildren("Pair")) {
+          const label = pair.getChild("Key")?.firstChild;
+          const key = label ? convert(label) : undefined;
+          if (key?.kind !== "scalar" || key.value === "<<")
+            return { ...at, kind: "other" };
+          if (pairs.some((p) => p.key === key.value))
+            return { ...at, kind: "other" };
+          let value = pair.getChild(":")?.nextSibling ?? null;
+          while (value?.name === "Comment") value = value.nextSibling;
+          pairs.push({
+            ...span(pair),
+            key: key.value,
+            value: value && convert(value),
+          });
+        }
+        return { ...at, kind: "map", flow: node.name === "FlowMapping", pairs };
+      }
+      case "BlockSequence":
+      case "FlowSequence": {
+        const items = node.getChildren("Item").map((item): Item => {
+          let value = item.firstChild;
+          while (value && (value.name === "-" || value.name === "Comment"))
+            value = value.nextSibling;
+          const { from, to } = span(item);
+          // Start at the dash, which the parser can leave outside the item.
+          const dash = node.name === "BlockSequence" ? text.lastIndexOf("-", from) : from;
+          return { from: dash, to, value: value && convert(value) };
+        });
+        return { ...at, kind: "seq", flow: node.name === "FlowSequence", items };
+      }
+    }
+    return { ...at, kind: "other" };
+  }
+
+  let root = documents[0].firstChild;
+  while (root?.name === "Comment" || root?.name === "DirectiveEnd")
+    root = root.nextSibling;
+  return root ? convert(root) : undefined;
+}
+
+export function pair(node: Yaml | null | undefined, key: string) {
+  return node?.kind === "map" ? node.pairs.find((p) => p.key === key) : undefined;
+}
+
+export function at(node: Yaml | null | undefined, ...path: Path) {
+  let here = node ?? undefined;
+  for (const step of path) {
+    if (typeof step === "number")
+      here = (here?.kind === "seq" && here.items[step]?.value) || undefined;
+    else here = pair(here, step)?.value ?? undefined;
+  }
+  return here;
+}
+
+export function string(node: Yaml | null | undefined, ...path: Path) {
+  const found = at(node, ...path);
+  return found?.kind === "scalar" ? found.value : undefined;
+}
+
+export function strings(node: Yaml | null | undefined, ...path: Path) {
+  const found = at(node, ...path);
+  if (found?.kind !== "seq") return [];
+  return found.items.flatMap((i) =>
+    i.value?.kind === "scalar" ? [i.value.value] : [],
+  );
+}
+
+/** Write a value so that YAML reads back the same text or number. */
+export function scalar(value: string, text = false): string {
+  const plain =
+    /^[\p{L}_./$][\p{L}\p{N}_./$ -]*$/u.test(value) &&
+    !value.endsWith(" ") &&
+    !/^(true|false|null|yes|no|on|off|y|n|~)$/i.test(value);
+  if (plain) return value;
+  const typed = /^-?(\d+(\.\d+)?|\.\d+)$/.test(value) || /^(true|false)$/.test(value);
+  if (typed && !text) return value;
+  // Expressions are full of double quotes. Single quotes keep them readable.
+  if (value.includes('"') && !/['\\]|[^\x20-\x7e]/.test(value))
+    return `'${value}'`;
+  return JSON.stringify(value);
+}
+
+const replace = (text: string, { from, to }: Span, by: string) =>
+  text.slice(0, from) + by + text.slice(to);
+
+function newline(text: string) {
+  return text.includes("\r\n") ? "\r\n" : "\n";
+}
+
+function lineStart(text: string, at: number) {
+  return text.lastIndexOf("\n", at - 1) + 1;
+}
+
+function lineEnd(text: string, at: number) {
+  const end = text.indexOf("\n", at);
+  return end < 0 ? text.length : end + 1;
+}
+
+export function indentAt(text: string, at: number) {
+  const start = lineStart(text, at);
+  // A mapping inside a sequence starts after its dash.
+  return " ".repeat(at - start);
+}
+
+export function setScalar(text: string, node: Scalar, value: string, asText = false) {
+  if (node.style === "literal") return setLiteral(text, node, value);
+  const was = text.slice(node.from, node.to);
+  const quote = was.startsWith("'") ? "'" : '"';
+  let next = scalar(value, asText || node.style === "quoted");
+  if (node.style === "quoted" && !next.startsWith("'") && !next.startsWith('"'))
+    next = quote === "'" ? `'${value}'` : JSON.stringify(value);
+  return replace(text, node, next);
+}
+
+/** Replace only the lines that differ, so the others keep their bytes. */
+export function setLiteral(text: string, node: Scalar, value: string) {
+  const eol = newline(text);
+  const raw = text.slice(node.from, node.to).split("\n");
+  const depth = raw.find((l) => l.trim())?.match(/^ */)?.[0] ?? "        ";
+  const old = node.value.split("\n");
+  const next = value.split("\n");
+  let head = 0;
+  while (head < old.length && head < next.length && old[head] === next[head]) head++;
+  let tail = 0;
+  while (
+    tail < old.length - head &&
+    tail < next.length - head &&
+    old[old.length - 1 - tail] === next[next.length - 1 - tail]
+  )
+    tail++;
+  const middle = next
+    .slice(head, next.length - tail)
+    .map((l) => (l.trim() ? depth + l : "") + (eol === "\r\n" ? "\r" : ""));
+  const after = raw.slice(old.length - tail);
+  // Without a final line break the last line must not gain one.
+  if (!after.length && eol === "\r\n" && !raw.at(-1)!.endsWith("\r") && middle.length)
+    middle.push(middle.pop()!.replace(/\r$/, ""));
+  return replace(text, node, [...raw.slice(0, head), ...middle, ...after].join("\n"));
+}
+
+/** Change a key's value, or add the key when the file does not state it. */
+export function setKey(
+  text: string,
+  map: Mapping,
+  key: string,
+  value: string,
+  asText = false,
+) {
+  const found = map.pairs.find((p) => p.key === key);
+  if (found?.value?.kind === "scalar") return setScalar(text, found.value, value, asText);
+  if (found) return;
+  return insertPair(text, map, `${key}: ${scalar(value, asText)}`);
+}
+
+/** Add a "key: value" entry, which may span lines, at the end of a mapping. */
+export function insertPair(text: string, map: Mapping, entry: string) {
+  if (map.flow) {
+    const close = text.lastIndexOf("}", map.to);
+    const body = text.slice(0, close).trimEnd();
+    const glue = map.pairs.length ? ", " : " ";
+    return body + glue + entry + " " + text.slice(close);
+  }
+  const last = map.pairs.at(-1);
+  if (!last) return;
+  const eol = newline(text);
+  const pad = indentAt(text, last.from);
+  const end = contentEnd(text, last);
+  const block = entry
+    .split("\n")
+    .map((l) => (l ? pad + l : l))
+    .join(eol);
+  return text.slice(0, end) + eol + block + text.slice(end);
+}
+
+export function removePair(text: string, map: Mapping, key: string) {
+  const index = map.pairs.findIndex((p) => p.key === key);
+  if (index < 0) return;
+  return map.flow
+    ? removeFlow(text, map.pairs, index)
+    : removeLines(text, map.pairs[index]);
+}
+
+export function setList(text: string, list: Sequence, values: string[]) {
+  if (list.flow)
+    return replace(text, list, `[${values.map((v) => scalar(v)).join(", ")}]`);
+  if (!values.length) return;
+  const pad = indentAt(text, list.items[0].from);
+  const body = values.map((v) => `- ${scalar(v)}`).join(newline(text) + pad);
+  return replace(text, { from: list.from, to: contentEnd(text, list) }, body);
+}
+
+export function insertItem(text: string, list: Sequence, after: number, entry: string) {
+  if (list.flow) {
+    const end = list.items[after]?.to ?? list.from + 1;
+    return after < 0
+      ? text.slice(0, end) + entry + (list.items.length ? ", " : "") + text.slice(end)
+      : text.slice(0, end) + ", " + entry + text.slice(end);
+  }
+  const eol = newline(text);
+  const first = list.items[0];
+  if (!first) return;
+  const pad = indentAt(text, first.from);
+  const block = entry
+    .split("\n")
+    .map((l) => (l ? pad + l : l))
+    .join(eol);
+  if (after < 0) {
+    const start = lineStart(text, first.from);
+    return text.slice(0, start) + block + eol + text.slice(start);
+  }
+  const end = contentEnd(text, list.items[after]);
+  return text.slice(0, end) + eol + block + text.slice(end);
+}
+
+export function removeItem(text: string, list: Sequence, index: number) {
+  if (list.items.length < 2) return;
+  return list.flow
+    ? removeFlow(text, list.items, index)
+    : removeLines(text, list.items[index]);
+}
+
+function removeFlow(text: string, all: Span[], index: number) {
+  const next = all[index + 1];
+  const before = all[index - 1];
+  if (next) return replace(text, { from: all[index].from, to: next.from }, "");
+  return replace(text, { from: before?.to ?? all[index].from, to: all[index].to }, "");
+}
+
+function removeLines(text: string, node: Span) {
+  let end = lineEnd(text, contentEnd(text, node));
+  const start = lineStart(text, node.from);
+  // Take one separating blank line along, but never a comment.
+  const blank = text.slice(end).match(/^[ \t]*\r?\n/);
+  if (blank && /(^|\n)[ \t]*\r?\n$/.test(text.slice(0, start))) end += blank[0].length;
+  return text.slice(0, start) + text.slice(end);
+}
+
+/** Where a node's own text ends, without the blank lines and comments that
+ * the parser counts as part of it. */
+export function contentEnd(text: string, node: Span) {
+  const lines = text.slice(node.from, node.to).split("\n");
+  while (lines.length > 1 && /^\s*(#.*)?$/.test(lines.at(-1)!)) lines.pop();
+  return node.from + lines.join("\n").trimEnd().length;
+}
+
+export function lineOf(text: string, at: number) {
+  let line = 1;
+  for (let i = text.indexOf("\n"); i >= 0 && i < at; i = text.indexOf("\n", i + 1))
+    line++;
+  return line;
+}

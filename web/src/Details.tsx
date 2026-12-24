@@ -1,0 +1,500 @@
+import { useMemo, useState } from "react";
+import type { Clause, Compiled, Counted, Effect, Groups, Outcome, Record_, Row, Rows, Trial } from "./api";
+import { diff } from "./diff";
+import type { Host, Opened } from "./host";
+import { Pick } from "./parts";
+import { statements } from "./pipeline";
+import type { Stage } from "./pipeline";
+import { useAnswer } from "./useRuns";
+import { count, driver, isDigits, isProblem, isQuiet, outcome, share, show, unit } from "./words";
+import { string } from "./yaml";
+
+export type Filter = { id: string; label: string; clause: Clause };
+
+type Shared = {
+  host: Host;
+  opened: Opened;
+  trial: Trial;
+  stage: Stage;
+  counted: Counted;
+  filters: Filter[];
+  onFilter: (filter: Filter) => void;
+  gone: () => void;
+};
+
+const MOST_COLUMNS = 60;
+
+function headline(counted: Counted, rows: Rows | undefined, filtered: boolean): [string, string] {
+  const { name, kind } = counted;
+  const total = rows?.total ?? 0;
+  if (!rows) return [name, ""];
+  if (!total)
+    return filtered
+      ? [`None of these reached ${name}`, "They ended or went elsewhere at an earlier stage."]
+      : [`No records reach ${name}`, ""];
+  const trouble = counted.outcomes.filter((o) => isProblem(o) && o.shown > 0);
+  const bad = trouble.reduce((n, o) => n + o.shown, 0);
+  const all = counted.outcomes.reduce((n, o) => n + o.total, 0);
+  if (bad === total && trouble.length === 1)
+    return [`${count(bad)} ${unit(kind, bad)} ${says(trouble[0], kind)}, ${share(bad, all)} of the ${count(all)} here`, ""];
+  if (bad && !filtered)
+    return [`${count(bad)} of ${count(all)} ${unit(kind, all)} ${trouble.length === 1 ? says(trouble[0], kind) : "had a problem"} at ${name}`, ""];
+  return [`${count(total)} ${unit(kind, total)} at ${name}`, ""];
+}
+
+const says = (o: Outcome, kind: string) => (o.kind === "unmatched" ? "found no match" : outcome(o, kind));
+
+function consequence(o: Outcome, stage: Stage, one = false) {
+  const they = one ? "It" : "They";
+  const them = one ? "it" : "them";
+  if (o.kind === "unmatched") return `${they} ${one ? "continues" : "continue"} with the looked-up fields empty.`;
+  if (o.kind === "stopped") return `A real run would list ${them} in its errors file and carry on without ${them}.`;
+  if (o.reason === "no_match") return `${they} ${one ? "is" : "are"} not written to any output or listed as ${one ? "an error" : "errors"}.`;
+  if (o.reason === "filter") return `${they} did not fit the rule in ${stage.name}, so ${one ? "it is" : "they are"} not written anywhere.`;
+}
+
+export function Records(props: Shared & { wide: boolean; onFix: () => void }) {
+  const { host, opened, trial, stage, counted, filters, onFilter, gone, wide, onFix } = props;
+  const only = useMemo(() => filters.map((f) => f.clause), [filters]);
+  const key = JSON.stringify([trial.trial, stage.name, only]);
+  const size = wide ? 50 : 20;
+  const [page, setPage] = useState({ key, at: 0 });
+  const [sort, setSort] = useState<{ stage: string; field: string; descending: boolean }>();
+  const [by, setBy] = useState<{ stage: string; field: string }>();
+  const at = page.key === key ? page.at : 0;
+  const order = sort?.stage === stage.name ? { field: sort.field, descending: sort.descending } : null;
+  const field = by?.stage === stage.name ? by.field : null;
+  const rows = useAnswer<Rows>(host, opened, trial.trial, { rows: { stage: stage.name, sort: order, offset: at * size, limit: size } }, only, gone);
+  const single = rows.current && rows.value?.total === 1 && filters.length > 0 ? rows.value.rows[0] : undefined;
+  const groups = useAnswer<Groups>(host, opened, single ? undefined : trial.trial, { groups: { stage: stage.name, field } }, only, gone);
+  const data = rows.current || rows.value?.fields.join() === counted.fields.map((f) => f.name).join() ? rows.value : undefined;
+  const [head] = headline(counted, data, filters.length > 0);
+  const shownOutcomes = counted.outcomes.filter((o) => o.shown > 0);
+  const focus = shownOutcomes.find(isProblem) ?? (filters.length && shownOutcomes.length === 1 ? shownOutcomes[0] : undefined);
+  const effect = focus && consequence(focus, stage);
+  const pages = Math.max(1, Math.ceil((data?.total ?? 0) / size));
+
+  if (single) return <One {...props} row={single} />;
+  return (
+    <>
+      <div className="stack tight">
+        <h2>{head}</h2>
+        {!!data?.total && (
+          <p className="hint">
+            {counted.traced || counted.kind === "source"
+              ? `Choose a number to follow that ${unit(counted.kind, 1)} through every stage.`
+              : "Counts are complete, but single records cannot be followed past this stage."}
+          </p>
+        )}
+      </div>
+      {effect && (
+        <div className="notice">
+          <span>{effect}</span>
+          {(focus.kind === "unmatched" || focus.reason) && <button onClick={onFix}>Change what happens</button>}
+        </div>
+      )}
+      {!!data?.total && groups.value && (groups.value.field || field) && (
+        <div className="stack tight">
+          <label className="row strong">
+            Break down by
+            <Pick label="Break down by" value={groups.value.field ?? ""} options={data.fields} onChange={(f) => setBy({ stage: stage.name, field: f })} code />
+          </label>
+          <Breakdown groups={groups.value} stage={stage.name} onFilter={onFilter} />
+        </div>
+      )}
+      {!!data?.total && <Table data={data} counted={counted} order={order} onSort={(f) => setSort({ stage: stage.name, field: f, descending: order?.field === f && !order.descending })} onFilter={onFilter} stage={stage.name} dim={!rows.current} />}
+      {!!data?.total && (
+        <div className="row">
+          <span className="hint grow">
+            {count(at * size + 1)} to {count(Math.min(data.total, (at + 1) * size))} of {count(data.total)}
+          </span>
+          {pages > 1 && (
+            <>
+              <button disabled={!at} onClick={() => setPage({ key, at: at - 1 })}>
+                Previous
+              </button>
+              <button disabled={at >= pages - 1} onClick={() => setPage({ key, at: at + 1 })}>
+                Next
+              </button>
+            </>
+          )}
+        </div>
+      )}
+    </>
+  );
+}
+
+function Breakdown({ groups, stage, onFilter }: { groups: Groups; stage: string; onFilter: (f: Filter) => void }) {
+  const [all, setAll] = useState(false);
+  const top = groups.top.slice(0, all ? 20 : 5);
+  const most = Math.max(...groups.top.map((g) => g.count), 1);
+  const rest = groups.distinct - top.length;
+  return (
+    <div className="breakdown">
+      {top.map((g, i) => {
+        const value = show(g.value);
+        const quiet = isQuiet(g.value);
+        const n = `${count(g.count)}`;
+        return (
+          <button
+            key={i}
+            onClick={() =>
+              onFilter({
+                id: `${stage} ${groups.field} ${quiet ? "empty" : value}`,
+                label: `${groups.field} is ${value}`,
+                clause: { stage, field: { name: groups.field!, op: quiet ? "empty" : "is", value: quiet ? "" : value } },
+              })
+            }
+          >
+            <span className="visually-hidden">Show only {groups.field}</span>
+            <span className={`code value ${quiet ? "quiet" : ""}`}>{value}</span>
+            <span aria-hidden="true" className="grow">
+              <span className="group-bar" style={{ width: `max(3px, ${(g.count / most) * 100}%)` }} />
+            </span>
+            <span className="code number">{n}</span>
+            <span className="code number share">{share(g.count, groups.total)}</span>
+          </button>
+        );
+      })}
+      {rest > 0 && (
+        <span className="hint">
+          {count(rest)} other {rest === 1 ? "value" : "values"}
+          {!all && groups.top.length > 5 && (
+            <>
+              {". "}
+              <button className="link" onClick={() => setAll(true)}>
+                Show more
+              </button>
+            </>
+          )}
+        </span>
+      )}
+    </div>
+  );
+}
+
+function Table({
+  data,
+  counted,
+  stage,
+  order,
+  onSort,
+  onFilter,
+  dim,
+}: {
+  data: Rows;
+  counted: Counted;
+  stage: string;
+  order: { field: string; descending: boolean } | null;
+  onSort: (field: string) => void;
+  onFilter: (f: Filter) => void;
+  dim: boolean;
+}) {
+  const [all, setAll] = useState(false);
+  const fresh = new Set(counted.fields.filter((f) => f.new).map((f) => f.name));
+  // The first field, then what this stage made, then the rest.
+  const places = data.fields.map((name, at) => ({ name, at }));
+  const kept = places.filter((p) => !fresh.has(p.name));
+  const columns = [...kept.slice(0, 1), ...places.filter((p) => fresh.has(p.name)), ...kept.slice(1)];
+  const visible = all ? columns : columns.slice(0, MOST_COLUMNS);
+  const bad = new Set(counted.outcomes.filter(isProblem).map((o) => o.key));
+  const ends = new Map(counted.outcomes.map((o) => [o.key, o.ends ? outcome(o, counted.kind) : ""]));
+  // When every record shown ended the same way, the heading already says so.
+  const anyEnds = counted.outcomes.filter((o) => o.shown).length > 1 && data.rows.some((r) => ends.get(r.outcome));
+  return (
+    <>
+      <div className={`table ${dim ? "stale" : ""}`} tabIndex={0} role="region" aria-label={`Records at ${stage}`}>
+        <table>
+          <thead>
+            <tr>
+              <th scope="col" className="digits">
+                #
+              </th>
+              {anyEnds && <th scope="col">what happened</th>}
+              {visible.map((c) => (
+                <th key={c.name} scope="col" className={data.rows.some((r) => isDigits(r.cells[c.at])) ? "digits" : ""} aria-sort={order?.field === c.name ? (order.descending ? "descending" : "ascending") : undefined}>
+                  <button onClick={() => onSort(c.name)} title={`Sort by ${c.name}`}>
+                    {c.name}
+                    {fresh.has(c.name) && <small> new</small>}
+                    {order?.field === c.name && <span aria-hidden="true">{order.descending ? " ↓" : " ↑"}</span>}
+                  </button>
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {data.rows.map((r) => (
+              <tr key={r.id} className={bad.has(r.outcome) ? "bad" : ends.get(r.outcome) ? "ended" : ""}>
+                <td className="digits">
+                  <button
+                    className="link"
+                    aria-label={`Follow ${unit(counted.kind, 1)} ${r.id + 1}`}
+                    onClick={() =>
+                      onFilter({
+                        id: `${stage} #${r.id}`,
+                        label: `${stage}: ${unit(counted.kind, 1)} ${count(r.id + 1)}`,
+                        clause: { stage, record: r.id },
+                      })
+                    }
+                  >
+                    {r.id + 1}
+                  </button>
+                </td>
+                {anyEnds && <td className="why">{ends.get(r.outcome) || ""}</td>}
+                {visible.map((c) => (
+                  <td key={c.name} className={`${isDigits(r.cells[c.at]) ? "digits" : ""} ${isQuiet(r.cells[c.at]) ? "quiet" : ""}`}>
+                    {show(r.cells[c.at])}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {columns.length > visible.length && (
+        <button onClick={() => setAll(true)}>
+          Show all {count(columns.length)} fields
+        </button>
+      )}
+    </>
+  );
+}
+
+/** One record as it came in and as it went out. */
+function One({ host, opened, trial, stage, counted, gone, row, onFix }: Shared & { row: Row; onFix: () => void }) {
+  const { value } = useAnswer<Record_>(host, opened, trial.trial, { record: { stage: stage.name, id: row.id } }, [], gone);
+  const [all, setAll] = useState(false);
+  const o = counted.outcomes.find((x) => x.key === row.outcome);
+  const effect = o && consequence(o, stage, true);
+  if (!value || value.after.id !== row.id) return <h2>{stage.name}</h2>;
+  const before = new Map(value.before_fields?.map((f, i) => [f, value.before!.cells[i]]) ?? []);
+  const lines = value.fields.map((name, i) => {
+    const after = value.after.cells[i];
+    const was = before.get(name);
+    return { name, was, after, changed: value.before ? was === undefined || show(was) !== show(after) : false };
+  });
+  const interesting = value.before && !o?.ends ? lines.filter((l) => l.changed) : lines;
+  const visible = all || !interesting.length ? lines : interesting;
+  const other = lines.length - visible.length;
+  const dropped = value.before ? value.before_fields!.filter((f) => !value.fields.includes(f)) : [];
+  const word = unit(counted.kind, 1);
+  return (
+    <>
+      <div className="stack tight">
+        <h2>
+          {word[0].toUpperCase() + word.slice(1)} {count(row.id + 1)} at {stage.name}
+        </h2>
+        <p className={o && isProblem(o) ? "problem-text" : "hint"}>
+          {o && says(o, counted.kind).replace(/^./, (c) => c.toUpperCase())}
+          {row.value?.[1] ? `. The value was “${row.value[1]}”` : ""}.
+          {value.members !== undefined && ` Made from ${count(value.members)} ${value.members === 1 ? "record" : "records"}.`}
+        </p>
+      </div>
+      {effect && (
+        <div className="notice">
+          <span>{effect}</span>
+          {(o.kind === "unmatched" || o.reason) && <button onClick={onFix}>Change what happens</button>}
+        </div>
+      )}
+      <div className="table" tabIndex={0} role="region" aria-label="Fields of this record">
+        <table className="record">
+          <thead>
+            <tr>
+              <th scope="col">field</th>
+              {value.before && <th scope="col">came in</th>}
+              <th scope="col">{value.before ? (o?.ends ? "here" : "went out") : "value"}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {visible.map((l) => (
+              <tr key={l.name} className={l.changed && !o?.ends ? "changed" : ""}>
+                <th scope="row">{l.name}</th>
+                {value.before && <td className={l.was === undefined || isQuiet(l.was) ? "quiet" : ""}>{l.was === undefined ? "–" : show(l.was)}</td>}
+                <td className={isQuiet(l.after) ? "quiet" : ""}>{show(l.after)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {value.before && !interesting.length && <p className="hint">No values change at this stage.</p>}
+      {other > 0 && (
+        <p className="hint">
+          {count(other)} other {other === 1 ? "field is" : "fields are"} unchanged.{" "}
+          <button className="link" onClick={() => setAll(true)}>
+            Show {other === 1 ? "it" : "them"}
+          </button>
+        </p>
+      )}
+      {dropped.length > 0 && !o?.ends && <p className="hint">Not passed on: {dropped.join(", ")}.</p>}
+    </>
+  );
+}
+
+function Origin({ stage, field, name, onSelect }: { stage: string; field: string; name: string; onSelect: (stage: string) => void }) {
+  return (
+    <button className="link" onClick={() => onSelect(stage)}>
+      {stage}
+      {field !== name && `.${field}`}
+    </button>
+  );
+}
+
+export function FieldsLens({ stage, counted, compiled, fieldsOf, onSelect }: { stage: Stage; counted?: Counted; compiled?: Compiled; fieldsOf: (stage: string) => { name: string }[]; onSelect: (stage: string) => void }) {
+  const view = compiled?.outcome.view;
+  const at = view?.stages.findIndex((s) => s.id === stage.name) ?? -1;
+  const made = new Map(statements(string(stage.config, "cxl") ?? "").flatMap((s) => (s.word === "emit" && s.name ? [[s.name, s.body] as const] : [])));
+  const names = counted?.fields.map((f) => f.name) ?? view?.stages[at]?.fields?.map((f) => f.name).filter((f) => !f.startsWith("$")) ?? [];
+  const types = new Map(view?.stages[at]?.fields?.map((f) => [f.name, f.ty]) ?? []);
+  const label = (i: number) => view!.stages[i].id;
+  // A field is copied from one input, worked out from an expression, or handed on.
+  const origin = (name: string): { stage: string; field: string } | { made: string } | undefined => {
+    const body = made.get(name)?.trim();
+    const copied = body && /^(?:([\w-]+)\.)?(\w+)$/.exec(body);
+    if (body && !copied) return { made: body };
+    const [, role, field = name] = copied || [];
+    const main = driver(stage);
+    const inputs = main ? [main, ...stage.inputs.filter((i) => i !== main)] : stage.inputs;
+    const from = role
+      ? inputs.find((i) => (i.role ?? i.stage) === role)
+      : inputs.find((i) => fieldsOf(i.stage).some((f) => f.name === field));
+    return from ? { stage: from.stage, field } : body ? { made: body } : undefined;
+  };
+  const rows = names.map((name) => {
+    const out = view?.field_edges.filter((e) => e.from_node === at && e.from_field === name && !e.to_field.startsWith("$")) ?? [];
+    // The same field can feed a later stage in several ways. Name each once.
+    const uses = new Map<string, string[]>();
+    for (const e of out)
+      if (e.kind !== "passthrough") uses.set(label(e.to_node), [...new Set([...(uses.get(label(e.to_node)) ?? []), e.to_field])]);
+    return { name, from: origin(name), uses: [...uses] };
+  });
+  return (
+    <>
+      <div className="stack tight">
+        <h2>
+          {count(names.length)} {names.length === 1 ? "field" : "fields"} at {stage.name}
+        </h2>
+        <p className="hint">Where each field comes from, and what later steps make from it.</p>
+      </div>
+      <div className="table" tabIndex={0} role="region" aria-label={`Fields at ${stage.name}`}>
+        <table className="fields">
+          <thead>
+            <tr>
+              <th scope="col">field</th>
+              <th scope="col">comes from</th>
+              <th scope="col">later used for</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.name}>
+                <th scope="row">
+                  {r.name}
+                  {types.get(r.name) && <small> {types.get(r.name)}</small>}
+                </th>
+                <td>
+                  {stage.kind === "source" ? (
+                    "the file"
+                  ) : !r.from ? (
+                    "this step"
+                  ) : "made" in r.from ? (
+                    <span className="wrap">{r.from.made}</span>
+                  ) : (
+                    <Origin {...r.from} name={r.name} onSelect={onSelect} />
+                  )}
+                </td>
+                <td>
+                  {r.uses.length ? (
+                    r.uses.map(([to, fields]) => (
+                      <button key={to} className="link block" onClick={() => onSelect(to)}>
+                        {to}: {fields.slice(0, 4).join(", ")}
+                        {fields.length > 4 && ` and ${fields.length - 4} more`}
+                      </button>
+                    ))
+                  ) : (
+                    <span className="quiet">–</span>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </>
+  );
+}
+
+export function Changes({
+  before,
+  after,
+  effects,
+  running,
+  onSelect,
+  children,
+}: {
+  before: string;
+  after: string;
+  effects?: Effect[];
+  running: boolean;
+  onSelect: (stage: string) => void;
+  children?: React.ReactNode;
+}) {
+  const lines = useMemo(() => diff(before, after), [before, after]);
+  if (before === after)
+    return (
+      <div className="stack tight">
+        <h2>No unsaved changes</h2>
+        <p className="hint">Change a step in Form or YAML. What it does to the records appears here before you save.</p>
+      </div>
+    );
+  return (
+    <>
+      <div className="stack tight">
+        <h2>What your changes do</h2>
+        <p className="hint">{effects ? "Compared with the saved version, on the same test data." : running ? "Testing your draft…" : "The effect on records is known once the draft can be tested."}</p>
+      </div>
+      {effects && !effects.length && <p>No stage gives a different result with this test data.</p>}
+      {!!effects?.length && (
+        <ul className="effects">
+          {effects.map((e) => (
+            <li key={e.stage}>
+              {e.change === "removed" ? <strong>{e.stage}</strong> : (
+                <button className="link" onClick={() => onSelect(e.stage)}>
+                  {e.stage}
+                </button>
+              )}
+              <span>
+                {e.change === "added"
+                  ? "New step"
+                  : e.change === "removed"
+                    ? "Removed"
+                    : e.change === "count"
+                      ? `${count(e.before!)} → ${count(e.after!)} out`
+                      : `${count(e.differ!)} of ${count(e.after!)} have different values`}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="stack tight">
+        <h3>Lines that change</h3>
+        <div className="diff" tabIndex={0} role="region" aria-label="Changed lines">
+          {lines.map((l, i) =>
+            l.gap ? (
+              <div key={i} className="gap" aria-hidden="true">
+                ⋯
+              </div>
+            ) : (
+              <div key={i} className={l.sign === "+" ? "came" : "gone"}>
+                <span aria-hidden="true">{l.line}</span>
+                <span>{l.sign === "+" ? "+" : "−"}</span>
+                <span>{l.text}</span>
+              </div>
+            ),
+          )}
+        </div>
+        <p className="hint">Every other line stays as it is.</p>
+      </div>
+      {children}
+    </>
+  );
+}

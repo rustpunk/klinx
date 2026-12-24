@@ -1,0 +1,123 @@
+// The server's JSON interface. Every request names the document it is about,
+// and the server checks access to it again each time.
+export type Id = { workspace: string; path: string };
+export type Ref = { branch: string; head: string };
+export type Document = { id: Id; text: string; hash?: string; content_hash?: string };
+
+export class Failed extends Error {
+  constructor(public status: number, public body: unknown) {
+    super(`request failed (${status})`);
+  }
+}
+
+export async function post<T>(path: string, body: unknown = {}, signal?: AbortSignal): Promise<T> {
+  const response = await fetch(`/api/v1/${path}`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-klinx": "1" },
+    body: JSON.stringify(body),
+    credentials: "same-origin",
+    signal,
+  });
+  const answer = await response.json().catch(() => undefined);
+  if (!response.ok) throw new Failed(response.status, answer);
+  return answer as T;
+}
+
+/** A value as the engine produced it. Numbers keep all their digits. */
+export type Cell =
+  | null
+  | string
+  | { n: string }
+  | { b: boolean }
+  | { j: string }
+  | { missing: true };
+
+export type Outcome = {
+  key: string;
+  kind:
+    | "read"
+    | "passed"
+    | "to"
+    | "matched"
+    | "unmatched"
+    | "left_out"
+    | "stopped"
+    | "groups"
+    | "written";
+  port?: string;
+  reason?: "filter" | "repeat" | "no_match" | "unstated";
+  category?: string;
+  field?: string;
+  ends: boolean;
+  total: number;
+  shown: number;
+};
+
+export type Counted = {
+  name: string;
+  kind: string;
+  inputs: { stage: string; port: string | null; lookup: boolean }[];
+  group_by: string[];
+  received: number;
+  out: number;
+  outcomes: Outcome[];
+  fields: { name: string; new: boolean }[];
+  /** Records can be followed from the stage before. */
+  traced: boolean;
+  /** Everything this stage does could be counted. */
+  seen: boolean;
+};
+
+export type Totals = { stages: Counted[]; failure: string | null };
+export type Used = { stage: string; kind: "yours" | "assigned"; name?: string };
+export type Trial = Totals & { trial: string; inputs: Used[] };
+export type Refused = {
+  refused: "external" | "limit" | "too_large" | { invalid: string } | { missing_input: string };
+};
+
+export type Test =
+  | { outcome: string }
+  | { record: number }
+  | { field: { name: string; op: "is" | "contains" | "above" | "below" | "empty"; value: string } };
+export type Clause = { stage: string } & Test;
+
+export type Row = { id: number; outcome: string; cells: Cell[]; value?: [string, string] };
+export type Rows = { total: number; of: number; fields: string[]; rows: Row[] };
+export type Groups = { field: string | null; total: number; distinct: number; top: { value: Cell; count: number }[] };
+export type Record_ = {
+  fields: string[];
+  after: Row;
+  members?: number;
+  from?: string;
+  before_fields?: string[];
+  before?: Row;
+};
+export type Effect = {
+  stage: string;
+  change: "added" | "removed" | "count" | "values";
+  before?: number;
+  after?: number;
+  differ?: number;
+};
+
+export type Diagnostic = {
+  message: string;
+  severity: string;
+  range?: { start: number; end: number } | null;
+};
+export type FieldEdge = {
+  from_node: number;
+  from_field: string;
+  to_node: number;
+  to_field: string;
+  kind: string;
+};
+export type Compiled = {
+  outcome: {
+    state: string;
+    view?: {
+      stages: { id: string; label: string; fields?: { name: string; ty: string }[] }[];
+      field_edges: FieldEdge[] };
+  };
+  diagnostics: Diagnostic[];
+};

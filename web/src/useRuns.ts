@@ -1,0 +1,141 @@
+// Keeps a test run and an engine check in step with the draft.
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Failed } from "./api";
+import type { Clause, Compiled, Effect, Refused, Trial } from "./api";
+import { explain } from "./host";
+import type { Data, Host, Opened } from "./host";
+
+export type Run =
+  | { state: "running"; text: string }
+  | { state: "done"; text: string; result: Trial; took: number }
+  | { state: "refused"; text: string; why: Refused["refused"] }
+  | { state: "failed"; text: string; why: string };
+
+export type Inputs = { [stage: string]: { name: string; data: Data } };
+
+/** Beyond this, a run waits to be asked for instead of following each edit. */
+const SLOW = 6000;
+
+function useRun(host: Host, opened: Opened, text: string, inputs: Inputs, wanted: boolean, again: number) {
+  const [run, setRun] = useState<Run>({ state: "running", text });
+  const [last, setLast] = useState<Extract<Run, { state: "done" }>>();
+  const id = opened.document.id;
+  useEffect(() => {
+    if (!wanted) return;
+    const stop = new AbortController();
+    const wait = setTimeout(async () => {
+      setRun({ state: "running", text });
+      const began = performance.now();
+      try {
+        const data = Object.fromEntries(Object.entries(inputs).map(([k, v]) => [k, v.data]));
+        const result = await host.start(id, text, data, stop.signal);
+        if (stop.signal.aborted) return;
+        if ("refused" in result) return setRun({ state: "refused", text, why: result.refused });
+        const done = { state: "done", text, result, took: performance.now() - began } as const;
+        setRun(done);
+        setLast(done);
+      } catch (error) {
+        if (!stop.signal.aborted) setRun({ state: "failed", text, why: explain(error) });
+      }
+    }, 350);
+    return () => {
+      clearTimeout(wait);
+      stop.abort();
+    };
+  }, [host, id, text, inputs, wanted, again]);
+  return { run, last };
+}
+
+export function useRuns(host: Host, opened: Opened, draft: string, inputs: Inputs) {
+  const saved = opened.document.text;
+  const [again, setAgain] = useState(0);
+  const [asked, setAsked] = useState<string>();
+  const base = useRun(host, opened, saved, inputs, true, again);
+  const slow = (base.last?.took ?? 0) > SLOW;
+  const dirty = draft !== saved;
+  const waiting = dirty && slow && asked !== draft;
+  const mine = useRun(host, opened, draft, inputs, dirty && !waiting, again);
+  const { run, last } = dirty ? mine : base;
+  // The previous result stays on screen until the next one replaces it.
+  const shown = last ?? base.last;
+  const start = () => {
+    setAsked(draft);
+    setAgain((n) => n + 1);
+  };
+
+  const [effects, setEffects] = useState<{ key: string; list: Effect[] }>();
+  const before = base.last?.result.trial;
+  const after = dirty && last?.text === draft ? last.result.trial : undefined;
+  const key = before && after && `${before} ${after}`;
+  useEffect(() => {
+    if (!key || !before || !after) return;
+    const stop = new AbortController();
+    host
+      .ask<Effect[]>(opened.document.id, after, { since: before }, [], stop.signal)
+      .then((list) => setEffects({ key, list }))
+      .catch(() => {});
+    return () => stop.abort();
+  }, [host, opened.document.id, key, before, after]);
+
+  return {
+    run,
+    shown,
+    base: base.last,
+    waiting,
+    start,
+    stale: shown?.text !== draft,
+    effects: key && effects?.key === key ? effects.list : undefined,
+  };
+}
+
+export function useCompiled(host: Host, opened: Opened, text: string) {
+  const [compiled, setCompiled] = useState<{ text: string; result: Compiled }>();
+  useEffect(() => {
+    const stop = new AbortController();
+    let wait = 0;
+    const check = () =>
+      void host
+        .compile(opened, text, stop.signal)
+        .then((result) => setCompiled({ text, result }))
+        .catch((error) => {
+          // Test runs share the engine's slots with this check. Wait for one.
+          if (!stop.signal.aborted && error instanceof Failed && error.status === 503) wait = window.setTimeout(check, 1000);
+        });
+    wait = window.setTimeout(check, 250);
+    return () => {
+      clearTimeout(wait);
+      stop.abort();
+    };
+  }, [host, opened, text]);
+  return compiled;
+}
+
+/** One question about the shown run. A run the server has let go is redone. */
+export function useAnswer<T>(
+  host: Host,
+  opened: Opened,
+  trial: string | undefined,
+  ask: unknown,
+  only: Clause[],
+  gone: () => void,
+) {
+  const key = trial && ask ? JSON.stringify([trial, ask, only]) : undefined;
+  const [answer, setAnswer] = useState<{ key: string; value?: T }>();
+  const redo = useRef(gone);
+  redo.current = gone;
+  const question = useMemo(() => ({ ask, only }), [key]);
+  useEffect(() => {
+    if (!key || !trial) return;
+    const stop = new AbortController();
+    host
+      .ask<T>(opened.document.id, trial, question.ask, question.only, stop.signal)
+      .then((value) => setAnswer({ key, value }))
+      .catch((error) => {
+        if (stop.signal.aborted) return;
+        if (error instanceof Failed && error.status === 404) redo.current();
+        else setAnswer({ key });
+      });
+    return () => stop.abort();
+  }, [host, opened.document.id, key, trial, question]);
+  return { value: answer?.value, current: answer?.key === key };
+}

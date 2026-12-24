@@ -1,0 +1,260 @@
+// What the browser knows about a pipeline from its text alone. The engine
+// decides what a pipeline means. This only finds its parts, so that a stage
+// can be listed, described and edited before, or without, a test run.
+import { at, contentEnd, lineOf, pair, parse, string } from "./yaml";
+import type { Mapping, Scalar, Sequence, Yaml } from "./yaml";
+
+export type Input = {
+  stage: string;
+  port?: string;
+  /** The name a lookup gives this input in its expressions. */
+  role?: string;
+  /** The reference in the text, for rewiring. */
+  at: Scalar;
+};
+
+export type Stage = {
+  name: string;
+  kind: string;
+  /** Position in the authored list. */
+  index: number;
+  node: Mapping;
+  config?: Mapping;
+  inputs: Input[];
+  /** Named outputs. Empty when the stage has a single unnamed one. */
+  ports: string[];
+  note?: string;
+  from: number;
+  to: number;
+  firstLine: number;
+  lastLine: number;
+};
+
+export type Setting = {
+  name: string;
+  type: string;
+  value?: string;
+  node: Mapping;
+  /** Stages whose text reads it. */
+  uses: string[];
+};
+
+export type Pipeline = {
+  root: Mapping;
+  list: Sequence;
+  /** Every stage after the stages it reads, otherwise as authored. */
+  stages: Stage[];
+  settings: Setting[];
+};
+
+function reference(node: Yaml | null | undefined, role?: string): Input[] {
+  if (node?.kind !== "scalar") return [];
+  const dot = node.value.indexOf(".");
+  return [
+    dot < 0
+      ? { stage: node.value, role, at: node }
+      : { stage: node.value.slice(0, dot), port: node.value.slice(dot + 1), role, at: node },
+  ];
+}
+
+function inputs(node: Mapping): Input[] {
+  const found: Input[] = [];
+  for (const key of ["input", "body", "inputs"]) {
+    const value = pair(node, key)?.value;
+    if (value?.kind === "seq") found.push(...value.items.flatMap((i) => reference(i.value)));
+    else if (value?.kind === "map")
+      found.push(...value.pairs.flatMap((p) => reference(p.value, p.key)));
+    else found.push(...reference(value));
+  }
+  return found;
+}
+
+function ports(kind: string, config?: Mapping): string[] {
+  if (kind === "route") {
+    const conditions = pair(config, "conditions")?.value;
+    const names = conditions?.kind === "map" ? conditions.pairs.map((p) => p.key) : [];
+    const rest = string(config, "default");
+    return rest && !names.includes(rest) ? [...names, rest] : names;
+  }
+  if (kind === "cull") {
+    const removed = string(config, "removed_to");
+    return removed ? [removed] : [];
+  }
+  return [];
+}
+
+export function read(text: string): Pipeline | undefined {
+  const root = parse(text);
+  if (root?.kind !== "map") return;
+  const list = at(root, "nodes");
+  if (list?.kind !== "seq") return;
+  const authored: Stage[] = [];
+  for (const [index, item] of list.items.entries()) {
+    const node = item.value;
+    const name = string(node, "name");
+    const kind = string(node, "type");
+    if (node?.kind !== "map" || !name || !kind || authored.some((s) => s.name === name)) return;
+    const config = pair(node, "config")?.value;
+    const map = config?.kind === "map" ? config : undefined;
+    const to = contentEnd(text, item);
+    authored.push({
+      name,
+      kind,
+      index,
+      node,
+      config: map,
+      inputs: inputs(node),
+      ports: ports(kind, map),
+      note: string(node, "description"),
+      from: item.from,
+      to,
+      firstLine: lineOf(text, item.from),
+      lastLine: lineOf(text, to),
+    });
+  }
+  const stages: Stage[] = [];
+  const waiting = [...authored];
+  while (waiting.length) {
+    const next = waiting.findIndex((s) =>
+      s.inputs.every((i) => !waiting.some((w) => w !== s && w.name === i.stage)),
+    );
+    // A loop is an error the engine reports. Keep listing its stages.
+    stages.push(...waiting.splice(Math.max(next, 0), 1));
+  }
+  const vars = at(root, "pipeline", "vars");
+  const settings = (vars?.kind === "map" ? vars.pairs : []).flatMap((p): Setting[] => {
+    if (p.value?.kind !== "map") return [];
+    const word = new RegExp(`\\$vars\\.${p.key.replace(/\W/g, "\\$&")}(?!\\w)`);
+    return [
+      {
+        name: p.key,
+        type: string(p.value, "type") ?? "",
+        value: string(p.value, "default"),
+        node: p.value,
+        uses: stages.filter((s) => word.test(text.slice(s.from, s.to))).map((s) => s.name),
+      },
+    ];
+  });
+  return { root, list, stages, settings };
+}
+
+export function following(pipeline: Pipeline, name: string): Stage[] {
+  const reached = new Set([name]);
+  return pipeline.stages.filter((s) => {
+    if (!s.inputs.some((i) => reached.has(i.stage))) return false;
+    reached.add(s.name);
+    return true;
+  });
+}
+
+/** Statements of an expression block, each with the lines it covers. */
+export type Statement = {
+  word: string;
+  name?: string;
+  body: string;
+  from: number;
+  to: number;
+};
+
+const WORDS = /^(emit|filter|distinct|let|trace|use|log|explode)\b/;
+
+export function statements(cxl: string): Statement[] {
+  const found: Statement[] = [];
+  for (const [line, raw] of cxl.split("\n").entries()) {
+    const word = raw.match(WORDS)?.[1];
+    if (word) found.push({ word, body: raw.slice(word.length).trim(), from: line, to: line + 1 });
+    else if (raw.trim() && !raw.trimStart().startsWith("#") && found.length) {
+      const last = found.at(-1)!;
+      last.body += "\n" + raw.trim();
+      last.to = line + 1;
+    }
+  }
+  for (const s of found) {
+    const named = s.word === "emit" || s.word === "let" ? s.body.match(/^([\w$.]+)\s*=(?!=)\s*/) : null;
+    if (named) {
+      s.name = named[1];
+      s.body = s.body.slice(named[0].length);
+    }
+  }
+  return found;
+}
+
+export function setStatement(cxl: string, s: Statement, next: string | null) {
+  const lines = cxl.split("\n");
+  lines.splice(s.from, s.to - s.from, ...(next === null ? [] : next.split("\n")));
+  return lines.join("\n");
+}
+
+export type Test = { field: string; op: string; value: string; text: boolean };
+export type Condition = { tests: Test[]; join: "and" | "or" };
+
+const TEXT = String.raw`"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'`;
+const TEST = new RegExp(
+  String.raw`^\s*([A-Za-z_][\w.]*?)(?:\s*(==|!=|>=|<=|>|<)\s*(${TEXT}|-?\d+(?:\.\d+)?|true|false|\$vars\.\w+)|\.(contains|starts_with)\((${TEXT})\)|\.(is_null|is_empty)\(\))\s*(and\b|or\b|$)`,
+);
+
+const bare = (raw: string) => raw.slice(1, -1).replace(/\\(.)/g, "$1");
+
+/** A condition made only of comparisons, or undefined for anything else. */
+export function condition(source: string): Condition | undefined {
+  const tests: Test[] = [];
+  const joins = new Set<string>();
+  let rest = source.trim();
+  while (rest) {
+    const m = TEST.exec(rest);
+    if (!m) return;
+    const raw = m[3] ?? m[5] ?? "";
+    const text = /^["']/.test(raw);
+    tests.push({
+      field: m[1],
+      op: m[2] ?? m[4] ?? m[6],
+      value: text ? bare(raw) : raw,
+      text,
+    });
+    rest = rest.slice(m[0].length);
+    if (m[7]) joins.add(m[7]);
+    // A trailing "and" has nothing after it.
+    if (m[7] && !rest.trim()) return;
+  }
+  if (!tests.length || joins.size > 1) return;
+  return { tests, join: joins.has("or") ? "or" : "and" };
+}
+
+export function expression({ tests, join }: Condition) {
+  return tests
+    .map(({ field, op, value, text }) => {
+      if (op === "is_null" || op === "is_empty") return `${field}.${op}()`;
+      const written = text ? JSON.stringify(value) : value;
+      return op === "contains" || op === "starts_with"
+        ? `${field}.${op}(${written})`
+        : `${field} ${op} ${written}`;
+    })
+    .join(` ${join} `);
+}
+
+const NUMERIC = /^(int|integer|float|number|numeric|decimal)$/i;
+export const isNumber = (type?: string) => !!type && NUMERIC.test(type.replace(/\?$/, ""));
+
+/** Quote a typed value unless the field holds numbers or true and false. */
+export function typed(test: Test, type?: string): Test {
+  const value = test.value.trim();
+  const number = /^-?\d+(\.\d+)?$/.test(value);
+  if (test.op === "contains" || test.op === "starts_with") return { ...test, text: true };
+  if (value.startsWith("$vars.")) return { ...test, value, text: false };
+  if (isNumber(type) && number) return { ...test, value, text: false };
+  if (/^bool/i.test(type ?? "") && /^(true|false)$/.test(value))
+    return { ...test, value, text: false };
+  if (!type && number && !test.text) return { ...test, value, text: false };
+  return { ...test, text: true };
+}
+
+/** `a.x == b.x` pairs of a lookup, or undefined for any other rule. */
+export function matches(where: string) {
+  const found: [string, string][] = [];
+  for (const part of where.split(/\s+and\s+/)) {
+    const m = /^\s*([A-Za-z_]\w*\.\w+)\s*==\s*([A-Za-z_]\w*\.\w+)\s*$/.exec(part);
+    if (!m) return;
+    found.push([m[1], m[2]]);
+  }
+  return found;
+}

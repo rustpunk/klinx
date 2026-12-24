@@ -1,0 +1,184 @@
+// Every sentence about stages and records. Only the built-in words appear
+// here. Any other noun comes from the pipeline itself.
+import type { Cell, Counted, Outcome } from "./api";
+import { condition, matches, statements } from "./pipeline";
+import type { Condition, Stage } from "./pipeline";
+import { at, string, strings } from "./yaml";
+
+export const count = (n: number) => n.toLocaleString("en-US");
+
+export function list(names: string[]) {
+  if (names.length < 2) return names.join("");
+  return `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+}
+
+export const KINDS: { [kind: string]: string } = {
+  source: "Source",
+  transform: "Calculate or filter",
+  aggregate: "Group",
+  route: "Split",
+  merge: "Join lists",
+  combine: "Look up",
+  sink: "Output",
+  reshape: "Reshape",
+  cull: "Remove groups",
+  envelope: "Envelope",
+  composition: "Shared steps",
+};
+
+export const OPS: [string, string][] = [
+  ["==", "is"],
+  ["!=", "is not"],
+  [">=", "is at least"],
+  [">", "is more than"],
+  ["<=", "is at most"],
+  ["<", "is less than"],
+  ["contains", "contains"],
+  ["starts_with", "starts with"],
+  ["is_empty", "is empty"],
+  ["is_null", "has no value"],
+];
+
+export const noValue = (op: string) => op === "is_empty" || op === "is_null";
+
+export function sayCondition(c: Condition) {
+  return c.tests
+    .map((t) => {
+      const op = OPS.find((o) => o[0] === t.op)?.[1] ?? t.op;
+      const value = t.value.replace(/^\$vars\./, "");
+      return `${t.field} ${op}${noValue(t.op) ? "" : ` ${value || "blank"}`}`;
+    })
+    .join(` ${c.join} `);
+}
+
+const file = (path?: string) => path?.split("/").filter(Boolean).at(-1);
+
+export function does(stage: Stage): string {
+  const cxl = statements(string(stage.config, "cxl") ?? "");
+  switch (stage.kind) {
+    case "source":
+      return `Reads ${file(string(stage.config, "path")) ?? string(stage.config, "glob") ?? "records"}`;
+    case "sink":
+      return `Writes ${file(string(stage.config, "path")) ?? "records"}`;
+    case "route":
+      return `Splits in ${stage.ports.length}`;
+    case "merge":
+      return `Joins ${list(stage.inputs.map((i) => i.stage))} into one list`;
+    case "aggregate": {
+      const by = strings(stage.config, "group_by");
+      return by.length ? `Groups by ${list(by)}` : "Totals every record";
+    }
+    case "combine": {
+      const others = stage.inputs.filter((i) => i !== driver(stage));
+      const rule = matches(string(stage.config, "where") ?? "");
+      const by = rule?.map(([a]) => a.split(".")[1]);
+      return `Looks up ${list(others.map((i) => i.stage))}${by?.length ? ` by ${list(by)}` : ""}`;
+    }
+    case "reshape":
+      return `Changes or adds records in each ${list(strings(stage.config, "partition_by")) || "group"}`;
+    case "cull":
+      return `Can remove every record of one ${list(strings(stage.config, "partition_by")) || "group"}`;
+    case "envelope":
+      return "Wraps the records with a header and footer";
+    case "composition":
+      return `Runs the shared steps in ${file(string(stage.node, "use")) ?? "another file"}`;
+  }
+  const filter = cxl.find((s) => s.word === "filter");
+  if (filter) {
+    const rule = condition(filter.body);
+    return rule ? `Keeps where ${sayCondition(rule)}` : "Keeps some of the records";
+  }
+  if (cxl.some((s) => s.word === "distinct")) return "Leaves out repeats";
+  const made = cxl.filter((s) => s.word === "emit" && s.name && s.name !== s.body);
+  if (!made.length) return cxl.length ? `Passes on ${cxl.length} fields` : "Passes records on";
+  return `Sets ${made.length > 2 ? `${made.length} fields` : list(made.map((s) => s.name!))}`;
+}
+
+/** The input whose records continue through a lookup. */
+export function driver(stage: Stage) {
+  const named = string(stage.config, "drive");
+  return stage.inputs.find((i) => i.role === named) ?? stage.inputs[0];
+}
+
+const CATEGORIES: { [key: string]: string } = {
+  missing_required_field: "has no value",
+  type_coercion_failure: "could not be converted",
+  required_field_conversion_failure: "could not be converted",
+  nan_in_output_field: "is not a number",
+  aggregate_type_error: "could not be totalled",
+  aggregate_finalize: "could not be totalled",
+  validation_failure: "did not pass its check",
+  correlated: "belongs to a record that was rejected",
+  group_size_exceeded: "belongs to a group that is too large",
+  document_rejected: "belongs to a file that was rejected",
+  late_record: "arrived too late",
+};
+
+export function outcome(o: Outcome, kind: string): string {
+  switch (o.kind) {
+    case "read":
+      return "read";
+    case "to":
+      return `to ${o.port}`;
+    case "matched":
+      return "matched";
+    case "unmatched":
+      return "no match found";
+    case "groups":
+      return o.total === 1 ? "group" : "groups";
+    case "written":
+      return "would be written";
+    case "left_out":
+      return o.reason === "filter"
+        ? "left out by the filter"
+        : o.reason === "repeat"
+          ? "left out as repeats"
+          : o.reason === "no_match"
+            ? "left out, no match"
+            : "left out";
+    case "stopped": {
+      const why = CATEGORIES[o.category ?? ""] ?? o.category?.replaceAll("_", " ") ?? "error";
+      return o.field ? `stopped: ${o.field} ${why}` : `stopped: ${why}`;
+    }
+  }
+  return kind === "cull" ? "kept" : "passed";
+}
+
+/** Outcomes that mean something went wrong, not that a rule was applied. */
+export const isProblem = (o: Outcome) =>
+  o.total > 0 && (o.kind === "stopped" || o.kind === "unmatched");
+
+export const hasProblem = (s?: Counted) => !!s?.outcomes.some(isProblem);
+
+export const unit = (kind: string, n: number) =>
+  kind === "aggregate" ? (n === 1 ? "group" : "groups") : n === 1 ? "record" : "records";
+
+export function share(n: number, of: number) {
+  const p = (n / of) * 100;
+  if (n && p < 0.1) return "less than 0.1%";
+  if (n < of && p > 99.9) return "more than 99.9%";
+  return p >= 10 || Number.isInteger(p) ? `${Math.round(p)}%` : `${p.toFixed(1)}%`;
+}
+
+export function show(cell: Cell): string {
+  if (cell === null) return "empty";
+  if (typeof cell === "string") return cell === "" ? "blank" : cell;
+  if ("n" in cell) return cell.n;
+  if ("b" in cell) return String(cell.b);
+  if ("j" in cell) return cell.j;
+  return "not set";
+}
+
+export const isQuiet = (cell: Cell) =>
+  cell === null || cell === "" || (typeof cell === "object" && "missing" in cell);
+
+export const isDigits = (cell: Cell) => cell !== null && typeof cell === "object" && "n" in cell;
+
+/** Every condition of a split, for its heading. */
+export function sayRoute(stage: Stage, port: string) {
+  const conditions = at(stage.config, "conditions");
+  const source = string(conditions, port);
+  if (!source) return "everything else";
+  const rule = condition(source);
+  return rule ? sayCondition(rule) : source;
+}
