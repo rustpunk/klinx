@@ -4,6 +4,13 @@
 
 This file is lightweight architecture/change memory for future agents. It should record durable facts, major changes, and resolved uncertainty. Do not invent past decisions.
 
+## 2026-12-24: Graph and Field Lineage in the Browser
+
+- **One field can be followed through every view.** The pin lives in `Workbench.tsx`. The graph lights the field's way, the steps name it and say how it was made at each one, and the Fields tab lists the whole way in order. It holds while the pipeline is edited, against the last draft that compiled, until Escape or a second click.
+- **`trace` in `web/src/lineage.ts` walks the server's `field_edges` in two directions, never sideways.** It goes back from the field to what it was made from and on to what is made from it. A field made beside it from the same input is not on its way.
+- **A field that decides is kept apart from one whose value goes on.** The engine reports a filter, join, condition or group key as an influence on every field that leaves the stage. Following those as values would light the whole pipeline, so they are shown for the one stage where they decide.
+- **`web/src/layout.ts` draws from top to bottom.** Lines that pass a row of cards get a place in that row, so none runs behind a card. `lineage.spec.ts` checks that on every example and on random pipelines.
+
 ## 2026-12-23: Browser Client and Test Runs
 
 - **`web/` is a new client, not a port of the desktop.** The pipeline is a list of stages with a rail for branches and joins. Each stage shows how many records it read, passed, matched, left out or stopped. The same list opens into forms or gives way to the YAML.

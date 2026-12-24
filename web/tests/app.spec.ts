@@ -1607,6 +1607,15 @@ test("the graph tells a field that decides from one that is passed on", async ({
   await expect(card(page, "product_enriched").locator(".note")).toHaveText("Records are matched by product_code");
   await expect(field(page, "category_totals", "category")).toContainText("one group for each value");
   await expect(page.locator(".cable.dashed").first()).toBeAttached();
+  // The whole of it fits when asked to.
+  const hidden = () => page.locator(".graph").evaluate((e) => {
+    const [frame, sheet] = [e.getBoundingClientRect(), e.firstElementChild!.getBoundingClientRect()];
+    return Math.max(sheet.right - frame.right, sheet.bottom - frame.bottom, frame.left - sheet.left);
+  });
+  expect(await hidden()).toBeGreaterThan(0);
+  await page.getByLabel("Fit the whole pipeline").check();
+  await expect.poll(hidden).toBeLessThanOrEqual(1);
+  await page.getByLabel("Fit the whole pipeline").uncheck();
   // Again lets go.
   await field(page, "product_enriched", "category").click();
   await expect(page.locator(".following")).toHaveCount(0);

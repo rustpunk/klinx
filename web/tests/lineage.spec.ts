@@ -9,7 +9,7 @@ import type { Pipeline } from "../src/pipeline";
 const folder = new URL("../../examples/pipelines/", import.meta.url);
 const examples = readdirSync(folder)
   .filter((f) => f.endsWith(".yaml"))
-  .map((f) => [f, read(readFileSync(new URL(f, folder), "utf8"))] as const);
+  .map((f) => read(readFileSync(new URL(f, folder), "utf8"))!);
 
 const text = `pipeline: { name: t }
 nodes:
@@ -33,7 +33,7 @@ nodes:
       cxl: |
         emit all = sum(load)
 `;
-const stages = read(text).stages;
+const stages = read(text)!.stages;
 const names = ["scans", "tidy", "totals"];
 const edge = (from: string, to: string, kind: string) => {
   const [a, b] = [from.split("."), to.split(".")];
@@ -89,25 +89,25 @@ test("a field that comes from nowhere and one that does not exist", () => {
   expect(trace(undefined, { stage: "tidy", field: "raw" })).toBeUndefined();
 });
 
-/** Records run down, and no card or passing line covers another card. */
-function sound(pipeline: Pipeline, heights: Map<string, number>) {
+/** What is wrong with a drawing: records run down, and no card or passing line
+ * covers another card. */
+function faults(pipeline: Pipeline, heights: Map<string, number>) {
   const { boxes, wires, width, height } = arrange(pipeline, heights);
-  expect(boxes.size).toBe(pipeline.stages.length);
-  const all = [...boxes.values()];
-  for (const [i, a] of all.entries()) {
-    expect(a.x).toBeGreaterThanOrEqual(0);
-    expect(a.x + CARD).toBeLessThanOrEqual(width);
-    expect(a.y + a.height).toBeLessThanOrEqual(height);
-    for (const b of all.slice(i + 1)) expect(a.x + CARD <= b.x || b.x + CARD <= a.x || a.bottom <= b.y || b.bottom <= a.y).toBe(true);
+  const found: string[] = boxes.size === pipeline.stages.length ? [] : ["a card is missing"];
+  const all = [...boxes];
+  for (const [i, [name, a]] of all.entries()) {
+    if (!(a.x >= 0 && a.x + CARD <= width && a.y + a.height <= height)) found.push(`${name} leaves the sheet`);
+    for (const [other, b] of all.slice(i + 1)) if (!(a.x + CARD <= b.x || b.x + CARD <= a.x || a.bottom <= b.y || b.bottom <= a.y)) found.push(`${name} covers ${other}`);
   }
   for (const w of wires) {
-    expect(boxes.get(w.from)!.bottom).toBeLessThan(boxes.get(w.to)!.top);
-    for (const p of w.by) for (const b of all) expect(p.x > b.x && p.x < b.x + CARD && p.y >= b.y && p.y <= b.y + b.height).toBe(false);
+    if (!(boxes.get(w.from)!.bottom < boxes.get(w.to)!.top)) found.push(`${w.from} is not above ${w.to}`);
+    for (const p of w.by) for (const [name, b] of all) if (p.x > b.x && p.x < b.x + CARD && p.y >= b.y && p.y <= b.y + b.height) found.push(`${w.from} to ${w.to} runs behind ${name}`);
   }
+  return found;
 }
 
 test("cards of the graph never overlap and lines go around them", () => {
-  for (const [, pipeline] of examples) sound(pipeline, new Map(pipeline.stages.map((s, i) => [s.name, 56 + (i % 4) * 90])));
+  for (const pipeline of examples) expect(faults(pipeline, new Map(pipeline.stages.map((s, i) => [s.name, 56 + (i % 4) * 90])))).toEqual([]);
   // Shapes no example has: many readers, long ways past other steps, loose ends.
   let seed = 7;
   const random = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
@@ -116,7 +116,7 @@ test("cards of the graph never overlap and lines go around them", () => {
       name: `s${i}`,
       inputs: Array.from({ length: i ? random(4) : 0 }, () => ({ stage: `s${random(i)}` })),
     }));
-    sound({ stages } as unknown as Pipeline, new Map(stages.map((s) => [s.name, 56 + random(400)])));
+    expect(faults({ stages } as unknown as Pipeline, new Map(stages.map((s) => [s.name, 56 + random(400)])))).toEqual([]);
   }
   expect(arrange({ stages: [] } as unknown as Pipeline, new Map()).boxes.size).toBe(0);
 });

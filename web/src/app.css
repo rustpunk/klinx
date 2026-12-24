@@ -297,6 +297,7 @@ dialog::backdrop { background: oklch(0 0 0 / 0.45); }
 .legend { display: inline-flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
 .legend line { stroke: var(--text); stroke-width: 2.5; }
 .graph { flex: 1; min-height: 0; overflow: auto; }
+.graph.whole { overflow: hidden; }
 .sheet { position: relative; margin-inline: auto; }
 .sheet > svg { position: absolute; inset: 0; }
 .sheet ol, .sheet ul { list-style: none; }
@@ -327,4 +328,4 @@ dialog::backdrop { background: oklch(0 0 0 / 0.45); }
 .field[aria-pressed="true"] { background: var(--text); color: var(--on-text); }
 .field[aria-pressed="true"] small { color: inherit; }
 .card :focus-visible { outline-offset: -2px; }
-@media (max-width: 620px) { .following, .graph-tools { padding-inline: 14px; } .graph { overflow: auto; } }
+@media (max-width: 620px) { .following, .graph-tools { padding-inline: 14px; } }

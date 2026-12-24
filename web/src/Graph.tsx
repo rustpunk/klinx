@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import type { Counted } from "./api";
 import { CARD, arrange, thread } from "./layout";
@@ -67,6 +67,16 @@ export function Graph({
   }, [pipeline, path, every, full, selected, fieldsOf]);
 
   const frame = useRef<HTMLDivElement>(null);
+  const [whole, setWhole] = useState(false);
+  const [room, setRoom] = useState({ width: 0, height: 0 });
+  useLayoutEffect(() => {
+    const at = frame.current;
+    if (!at || !whole) return;
+    const watch = new ResizeObserver(() => setRoom({ width: at.clientWidth, height: at.clientHeight }));
+    watch.observe(at);
+    return () => watch.disconnect();
+  }, [whole]);
+  const zoom = whole && room.width ? Math.min(1, room.width / drawing.width, room.height / drawing.height) : 1;
   useEffect(() => {
     frame.current?.querySelector("li[data-on]")?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [selected]);
@@ -122,6 +132,9 @@ export function Graph({
         <label>
           <input type="checkbox" checked={every} onChange={(e) => setEvery(e.target.checked)} /> Fields on every step
         </label>
+        <label>
+          <input type="checkbox" checked={whole} onChange={(e) => setWhole(e.target.checked)} /> Fit the whole pipeline
+        </label>
         {path ? (
           <span className="legend hint">
             <svg aria-hidden="true" width="28" height="8">
@@ -137,8 +150,8 @@ export function Graph({
           <span className="hint">Select a field to see everything it is made from and used for.</span>
         )}
       </div>
-      <div className={`graph ${path ? "tracing" : ""}`} ref={frame}>
-        <div className="sheet" style={{ width: drawing.width, height: drawing.height }}>
+      <div className={`graph ${path ? "tracing" : ""} ${whole ? "whole" : ""}`} ref={frame}>
+        <div className="sheet" style={{ width: drawing.width, height: drawing.height, zoom }}>
           <svg aria-hidden="true" width={drawing.width} height={drawing.height}>
             <defs>
               <marker id="tip" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto">
