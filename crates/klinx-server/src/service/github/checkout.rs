@@ -545,7 +545,7 @@ async fn select_remote(
             templates: Arc::default(),
             creatable: Arc::default(),
             pipelines: Arc::default(),
-            channels: Some(Arc::default()),
+            channels: Some(Arc::new(crate::service::channels::Shelf::new(false))),
             owner: Some(owner),
             document,
             remote: Some(remote.clone()),

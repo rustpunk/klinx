@@ -46,6 +46,7 @@ impl Shelf {
         Self {
             index: Mutex::default(),
             editable,
+            most: DEFAULT_MAX_CATALOG_ENTRIES,
         }
     }
 }
@@ -53,11 +54,12 @@ impl Shelf {
 type Read = dyn Fn(Vec<(bool, String)>) -> io::Result<Vec<std::result::Result<Sheet, String>>>;
 
 /// Kept with a checkout whose user may read its channels.
-#[derive(Default)]
 pub(crate) struct Shelf {
     index: Mutex<Option<Index>>,
     /// Whether an editor may also change and add channels.
     pub(crate) editable: bool,
+    /// How many entries the engine takes in one workspace file.
+    most: usize,
 }
 
 struct Index {
@@ -71,6 +73,7 @@ struct Index {
     others: Vec<(&'static str, String, String)>,
     /// How many entries of any kind the workspace file has.
     entries: usize,
+    most: usize,
     /// Why the engine refuses the workspace file, whatever the paths lead to.
     refused: Option<String>,
     /// A path of the workspace file that Klinx does not follow.
@@ -212,7 +215,7 @@ fn listed_paths(settings: &toml::Value) -> impl Iterator<Item = (&'static str, &
 }
 
 /// Why the engine refuses a workspace file before it looks at any path.
-fn refusal(text: &str, settings: &toml::Value) -> Option<String> {
+fn refusal(text: &str, settings: &toml::Value, most: usize) -> Option<String> {
     let mut staging = match clinker_plan::config::ClinkerToml::parse(text) {
         Ok(settings) => settings.storage.staging,
         Err(problem) => return Some(format!("clinker.toml has a problem. {problem}")),
@@ -228,9 +231,9 @@ fn refusal(text: &str, settings: &toml::Value) -> Option<String> {
         ));
     }
     let count = listed_paths(settings).count();
-    if count > DEFAULT_MAX_CATALOG_ENTRIES {
+    if count > most {
         return Some(format!(
-            "clinker.toml lists {count} channels, pipelines and other files. This version of Clinker accepts {DEFAULT_MAX_CATALOG_ENTRIES} and starts no run in a workspace with more."
+            "clinker.toml lists {count} channels, pipelines and other files. This version of Clinker accepts {most} and starts no run in a workspace with more."
         ));
     }
     let mut known: HashMap<String, (&str, &String)> = HashMap::new();
@@ -414,6 +417,7 @@ impl Index {
         read: &Read,
     ) -> std::result::Result<Self, Error> {
         let mut old = old.filter(|old| old.root == root);
+        let most = checkout.channels.as_ref().ok_or(Error::Forbidden)?.most;
         let (pipelines, others, entries, refused, unknown, listed) = match &mut old {
             // The lists of the workspace file are as they were.
             Some(old) if old.settings == settings => {
@@ -441,7 +445,7 @@ impl Index {
                     table(&settings, "pipelines"),
                     others,
                     listed_paths(&settings).count(),
-                    refusal(&text, &settings),
+                    refusal(&text, &settings, most),
                     not_followed(&settings),
                     table(&settings, "channels"),
                 )
@@ -535,6 +539,7 @@ impl Index {
             pipelines,
             others,
             entries,
+            most,
             flaw: (refused.clone().map(Flaw::sure))
                 .or(missing)
                 .or_else(|| unknown.clone()),
@@ -622,7 +627,7 @@ impl Index {
             "values": values, "hidden_values": hidden_values,
             "stopped": self.flaw.as_ref().map(|flaw| &flaw.message),
             // Where the engine accepts no other entry, and how many it takes.
-            "full": (self.entries >= DEFAULT_MAX_CATALOG_ENTRIES).then_some(DEFAULT_MAX_CATALOG_ENTRIES),
+            "full": (self.entries >= self.most).then_some(self.most),
         })
     }
 }
@@ -1266,10 +1271,14 @@ pub(super) fn create(
         return Err(Error::InvalidRequest);
     }
     let found = with(checkout, read, |index, pipeline| {
-        Ok((index.root.clone(), pipeline.to_owned(), index.entries))
+        Ok((
+            index.root.clone(),
+            pipeline.to_owned(),
+            index.entries >= index.most,
+        ))
     })?;
-    let (root, pipeline, entries) = found.ok_or(Error::NotFound)?;
-    if entries >= DEFAULT_MAX_CATALOG_ENTRIES {
+    let (root, pipeline, full) = found.ok_or(Error::NotFound)?;
+    if full {
         return Err(Error::InvalidRequest);
     }
     let file = format!("{root}clinker.toml");
@@ -1831,8 +1840,14 @@ mod tests {
     /// Every kind of entry counts, and one too many stops every run.
     #[test]
     fn a_workspace_file_with_more_than_the_engine_accepts_is_told_and_not_made() {
-        // With its two pipelines.
-        let all = Workspace::new(DEFAULT_MAX_CATALOG_ENTRIES - 3);
+        // With its two pipelines. The browser tests have a file as long as the
+        // engine really takes, which is too much for a process of many tests.
+        let mut all = Workspace::new(5);
+        let most = 8;
+        all.checkout.channels = Some(Arc::new(Shelf {
+            most,
+            ..Shelf::new(true)
+        }));
         let add = |id: &str| {
             create(&all.checkout, id, &[], &|files| {
                 Ok(files.iter().map(|(own, text)| sheet(*own, text)).collect())
@@ -1845,12 +1860,11 @@ mod tests {
         };
         assert_eq!(state(), (None, None));
         add("last").unwrap();
-        assert_eq!(state(), (Some(DEFAULT_MAX_CATALOG_ENTRIES as u64), None));
+        assert_eq!(state(), (Some(most as u64), None));
         assert!(matches!(add("over"), Err(Error::InvalidRequest)));
         assert_eq!(told(&all).1, None);
 
         let file = fs::read_to_string(all.root.join("etl/clinker.toml")).unwrap();
-        clinker_plan::config::ClinkerToml::parse(&file).unwrap();
         all.write("form.schema.yaml", "[]");
         let more = "[catalog.schemas]\nform = \"form.schema.yaml\"\n";
         all.write("clinker.toml", &format!("{file}{more}"));

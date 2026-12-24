@@ -4,6 +4,11 @@
 
 This file is lightweight architecture/change memory for future agents. It should record durable facts, major changes, and resolved uncertainty. Do not invent past decisions.
 
+## 2026-12-24: Clinker Pin Bump for Large Workspaces
+
+- **All eight Clinker crates are pinned to `1f8f14b99`** (was `81ab4737c`). The only change in the engine's behavior is that `clinker.toml` may have 65,536 entries instead of 1,024, so a workspace can run with thousands of channels.
+- **The browser tests of channels use 5,000 of them, as the engine now accepts that many.**
+
 ## 2026-12-24: One Pipeline Checked for Thousands of Channels
 
 - **The client drives a check, and the server keeps no state for it.** `check` in `service/channels.rs` does the next few channels and says where to go on. `useChannelCheck` in `web/src/ChannelCheck.tsx` asks until it is done. Stopping, leaving the page or losing the session ends it, and other work of the server goes in between.

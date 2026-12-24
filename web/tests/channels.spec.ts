@@ -38,9 +38,7 @@ nodes:
     input: high
     config: { name: out, type: csv, path: ./out.csv }
 `;
-/** Close to the most that the engine accepts in one workspace file. */
-const MANY = 1_000;
-const FIRST = 4_000;
+const MANY = 5_000;
 const name = (i: number) => `site-${String(i).padStart(4, "0")}`;
 
 /** A workspace with thousands of channels, open in the browser. */
@@ -50,7 +48,7 @@ async function workspace(page: Page, body: (at: { file: (path: string) => string
   const file = (path: string) => join(root, "work", path);
   mkdirSync(file("group"), { recursive: true });
   let settings = '[catalog.pipelines]\ndaily = "daily.yaml"\n[catalog.channels]\n';
-  for (let i = FIRST; i < FIRST + MANY; i++) {
+  for (let i = 0; i < MANY; i++) {
     settings += `"${name(i)}" = "channel/${name(i)}"\n`;
     mkdirSync(file(`channel/${name(i)}`), { recursive: true });
     writeFileSync(file(`channel/${name(i)}/channel.cfg.yaml`), `channel: { name: ${name(i)}, targets: [daily] }\nlabels: { tier: ${i % 2 ? "gold" : "basic"} }\n`);
@@ -91,18 +89,18 @@ test("one of thousands of channels is found, and the pipeline tested for it", as
     await press("Choose a channel");
     const dialog = page.getByRole("dialog");
     const rows = dialog.getByRole("list", { name: "Channels" }).getByRole("listitem").filter({ has: page.locator(".link") });
-    await expect(dialog.getByRole("status")).toHaveText("1,000 channels");
+    await expect(dialog.getByRole("status")).toHaveText("5,000 channels");
     await expect(rows).toHaveCount(50);
     await accessible(page, "the list of channels");
     await dialog.getByRole("button", { name: "Show more" }).click();
     await expect(rows).toHaveCount(100);
-    await dialog.getByLabel("Only channels that change").selectOption({ label: "Delimiter of readings (100)" });
-    await expect(dialog.getByRole("status")).toHaveText("100 of 1,000 channels");
+    await dialog.getByLabel("Only channels that change").selectOption({ label: "Delimiter of readings (500)" });
+    await expect(dialog.getByRole("status")).toHaveText("500 of 5,000 channels");
     await expect(rows.first()).toContainText("Delimiter of readings ;");
     await dialog.getByLabel("Only channels that change").selectOption("");
     const search = dialog.getByLabel("Find a channel by its name or a label");
     await search.fill("tier: gold 432");
-    await expect(dialog.getByRole("status")).toHaveText("5 of 1,000 channels");
+    await expect(dialog.getByRole("status")).toHaveText("5 of 5,000 channels");
     await search.fill("4335");
     await expect(rows).toHaveCount(1);
     await dialog.getByRole("button", { name: name(4335) }).click();
@@ -170,7 +168,7 @@ test("an entry of the workspace file that leads nowhere is named", async ({ page
     await page.getByRole("button", { name: "Choose a channel", exact: true }).click();
     const dialog = page.getByRole("dialog");
     await expect(dialog).toContainText("clinker.toml lists the pipeline weekly, but there is nothing at weekly.yaml. Clinker starts no run in this workspace until");
-    await expect(dialog.getByRole("status")).toHaveText("1,000 channels");
+    await expect(dialog.getByRole("status")).toHaveText("5,000 channels");
     await accessible(page, "channels of a workspace that cannot run");
     // The engine counts every entry, and refuses a file with more than this.
     const lines = (n: number) => Array.from({ length: n }, (_, i) => `"rule-${i}" = ".rules/${i}.cxl"\n`).join("");
@@ -182,8 +180,8 @@ test("an entry of the workspace file that leads nowhere is named", async ({ page
       await page.waitForTimeout(2_100);
       await page.getByRole("button", { name: "Choose a channel", exact: true }).click();
     };
-    await again(24);
-    await expect(dialog).toContainText("clinker.toml lists 1025 channels, pipelines and other files. This version of Clinker accepts 1024 and starts no run in a workspace with more.");
+    await again(60_536);
+    await expect(dialog).toContainText("clinker.toml lists 65537 channels, pipelines and other files. This version of Clinker accepts 65536 and starts no run in a workspace with more.");
     await expect(dialog.getByRole("button", { name: "New channel" })).toBeHidden();
   });
 });
@@ -205,7 +203,7 @@ test("a pipeline is checked for thousands of channels while the user goes on", a
     const values = dialog.getByRole("group", { name: "Values of Variable least" });
     await expect(values.getByRole("button")).toHaveText(["30 in 2 channels", "40 in 1 channel", "50 in 1 channel"]);
     await values.getByRole("button", { name: "30 in 2 channels" }).click();
-    await expect(dialog.getByRole("status")).toHaveText("2 of 1,000 channels");
+    await expect(dialog.getByRole("status")).toHaveText("2 of 5,000 channels");
     await accessible(page, "the values of a setting");
     await press("Check the pipeline for these 2");
     await expect(status).toHaveText("Checked 2 channels. It can start for all of them.");
@@ -213,8 +211,8 @@ test("a pipeline is checked for thousands of channels while the user goes on", a
 
     // All of them, with an edit on the way. The reply is about what was sent.
     await press("Choose a channel");
-    await press("Check the pipeline for all 1,000");
-    await expect(status).toContainText("for 1,000 channels. You can go on working.");
+    await press("Check the pipeline for all 5,000");
+    await expect(status).toContainText("for 5,000 channels. You can go on working.");
     await accessible(page, "a running check of channels");
     await press("YAML");
     await page.locator(".cm-line", { hasText: "level * 2" }).click();
@@ -226,7 +224,7 @@ test("a pipeline is checked for thousands of channels while the user goes on", a
     await expect(status).toContainText("Stopped after");
     await expect(status).not.toContainText("all of them");
     await press("Go on");
-    await expect(status).toHaveText("Checked 1,000 channels. It would not start for 3.", { timeout: 180_000 });
+    await expect(status).toHaveText("Checked 5,000 channels. It would not start for 3.", { timeout: 180_000 });
     const fails = check.locator("details", { hasText: "The pipeline would not start" });
     await expect(fails).toContainText("3 channels");
     await expect(fails).toContainText("gone");
@@ -451,7 +449,7 @@ test("a new channel is added and set up without YAML", async ({ page }) => {
     await expect(dialog).toContainText("Use letters without accents");
     await id.fill("nul.north");
     await expect(dialog).toContainText("Windows does not allow a folder of this name.");
-    await id.fill(name(4001));
+    await id.fill(name(1));
     await press("Add channel");
     await expect(dialog.getByRole("alert")).toContainText("There is a channel or a folder of that name already.");
     await id.fill("tenant.north");
@@ -475,7 +473,7 @@ test("a new channel is added and set up without YAML", async ({ page }) => {
     await expect(about).toContainText("1 change of its own");
     expect(readFileSync(overlay, "utf8")).toBe(`${start}vars:\n  static:\n    least: { type: int, default: 70 }\n`);
     await press("Another channel");
-    await expect(dialog.getByRole("status")).toHaveText("1,001 channels");
+    await expect(dialog.getByRole("status")).toHaveText("5,001 channels");
   });
 });
 
