@@ -365,6 +365,18 @@ pub(in crate::service) async fn accessible(
     Ok(checkout)
 }
 
+/// Check that a selected checkout is still open and may still be read.
+pub(in crate::service) async fn still(
+    host: &Host,
+    headers: &HeaderMap,
+    checkout: &Arc<Checkout>,
+) -> Result<()> {
+    match Arc::ptr_eq(&accessible(host, headers).await?, checkout) {
+        true => Ok(()),
+        false => Err(Error::StaleInputs.into()),
+    }
+}
+
 pub(super) async fn select(
     State(host): State<App>,
     headers: HeaderMap,

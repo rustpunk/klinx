@@ -245,6 +245,10 @@ test("a channel gets a value of its own, tried before it is saved", async ({ pag
     const out = page.locator(".steps > li", { has: page.getByText("out", { exact: true }) }).locator(".out");
     const dialog = page.getByRole("dialog");
     const about = page.getByRole("region", { name: "Channel" });
+    const overlay = file(`channel/${name(4335)}/daily.channel.yaml`);
+    // As a program on Windows writes it.
+    const before = "channel: { target: daily }\r\n";
+    writeFileSync(overlay, before);
     await press("Choose a file");
     await page.locator(".form input[type=file]").first().setInputFiles({ name: "readings.csv", mimeType: "text/csv", buffer: Buffer.from("sensor,level\na,5\nb,12\nc,60\n") });
     await press("Choose a channel");
@@ -252,8 +256,6 @@ test("a channel gets a value of its own, tried before it is saved", async ({ pag
     await dialog.getByRole("button", { name: name(4335) }).click();
     await expect(out).toHaveText("2 out");
 
-    const overlay = file(`channel/${name(4335)}/daily.channel.yaml`);
-    const before = readFileSync(overlay, "utf8");
     await press("Change its settings");
     const least = about.getByLabel(`least for ${name(4335)}`);
     await expect(about).toContainText("The group gold sets it.");
@@ -274,7 +276,7 @@ test("a channel gets a value of its own, tried before it is saved", async ({ pag
     await expect(out).toHaveText("3 out");
     await press(`Save for ${name(4335)}`);
     await expect(about.getByRole("button", { name: "Another channel" })).toBeVisible();
-    expect(readFileSync(overlay, "utf8")).toBe(`${before}vars:\n  static:\n    least: { type: int, default: 8 }\n`);
+    expect(readFileSync(overlay, "utf8")).toBe(`${before}vars:\r\n  static:\r\n    least: { type: int, default: 8 }\r\n`);
     await expect(run).toContainText(`The saved version for ${name(4335)}.`);
     await expect(out).toHaveText("3 out");
     await expect(about).toContainText("1 change of its own");
@@ -287,6 +289,12 @@ test("a channel gets a value of its own, tried before it is saved", async ({ pag
     await press(`Save for ${name(4335)}`);
     await expect(page.locator(".said")).toContainText("must be complete and name this pipeline");
     await press("Discard");
+    // A text box shows other line endings than those of the file.
+    await raw.press("Control+End");
+    await page.keyboard.type("# tried\n");
+    await press(`Save for ${name(4335)}`);
+    await expect(about.getByRole("button", { name: "Another channel" })).toBeVisible();
+    expect(readFileSync(overlay, "utf8")).toBe(`${before}vars:\r\n  static:\r\n    least: { type: int, default: 8 }\r\n# tried\r\n`);
 
     // Someone else was faster.
     await least.fill("9");

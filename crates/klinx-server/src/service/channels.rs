@@ -489,12 +489,21 @@ impl Index {
         })
     }
 
-    /// The name of a pipeline in the workspace file.
+    /// The name of a pipeline in the workspace file. The engine refuses a file
+    /// with several, and then the one that channels use is the one to tell of.
     fn pipeline(&self, path: &WorkspacePath) -> Option<&str> {
         let path = path.as_str().strip_prefix(&self.root)?;
-        (self.pipelines.iter())
-            .find(|(_, file)| *file == path)
-            .map(|(id, _)| id.as_str())
+        let mut names = (self.pipelines.iter())
+            .filter(|(_, file)| *file == path)
+            .map(|(id, _)| id.as_str());
+        let first = names.next()?;
+        let used = |name: &&str| self.channels.values().any(|channel| channel.covers(name));
+        match names.next() {
+            None => Some(first),
+            Some(second) => (std::iter::once(first).chain([second]).chain(names))
+                .find(used)
+                .or(Some(first)),
+        }
     }
 
     fn page(&self, pipeline: &str, query: &Query) -> serde_json::Value {
@@ -1706,6 +1715,23 @@ mod tests {
             &format!("{settings}lost = \"channel/lost\"\n"),
         );
         assert_eq!(told(&few).1, None);
+    }
+
+    #[test]
+    fn a_pipeline_that_is_listed_twice_stops_every_channel() {
+        for (first, second) in [("again", "daily"), ("daily", "later")] {
+            let few = Workspace::new(2);
+            let settings = fs::read_to_string(few.root.join("etl/clinker.toml")).unwrap();
+            let settings = settings.replace(
+                "daily = \"daily.yaml\"\n",
+                &format!("{first} = \"daily.yaml\"\n{second} = \"./daily.yaml\"\n"),
+            );
+            few.write("clinker.toml", &settings);
+            let (found, flaw) = told(&few);
+            assert!(flaw.is_some_and(|flaw| flaw.sure));
+            let kinds: Vec<_> = found.iter().map(|(_, kind, _)| kind.as_str()).collect();
+            assert_eq!(kinds, ["fails", "fails"], "{found:?}");
+        }
     }
 
     #[test]

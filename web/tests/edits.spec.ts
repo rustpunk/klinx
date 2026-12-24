@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import { readdirSync, readFileSync } from "node:fs";
 import { insert, insertBefore, insertSource, note, onError, option, removable, remove, setting } from "../src/edits";
 import { besides, condition, crowded, expression, nameable, read, rename, replaced, rewritten, sameFile, setStatement, sets, statements, typed, uncut } from "../src/pipeline";
-import { addValue, at, contentEnd, dropValue, insertItem, parse, removeItem, scalar, setKey, setLiteral, setScalar, string } from "../src/yaml";
+import { addValue, at, contentEnd, dropValue, insertItem, parse, removeItem, retyped, scalar, setKey, setLiteral, setScalar, string } from "../src/yaml";
 import type { Mapping, Scalar, Sequence } from "../src/yaml";
 import { lanes } from "../src/lanes";
 import { readCsv, records, source, starter, stepName } from "../src/start";
@@ -1071,4 +1071,22 @@ test("a field gets its new name wherever a pipeline uses it, and nowhere else", 
   expect(out("{ path: a.csv, mapping: [{ level: level }] }")).toEqual([]);
   expect(out("{ path: a.csv, mapping: [level], include_unmapped: false }")).toEqual(["out"]);
   expect(out("{ path: a.csv, mapping: [id], include_unmapped: false }")).toEqual([]);
+});
+
+test("text edited in a text box keeps the line endings around the edit", () => {
+  const shown = (text: string) => text.replace(/\r\n?/g, "\n");
+  for (const text of ["a: 1\r\nb: 2\r\n", "a: 1\nb: 2\n", "a: 1\r\nb: 2\nc: 3\r", "\r\n\r\n\n", ""]) {
+    expect(retyped(text, shown(text))).toBe(text);
+    const box = shown(text);
+    for (let from = 0; from <= box.length; from++)
+      for (let to = from; to <= box.length; to++)
+        for (const by of ["", "x", "\n", "y\nz"]) {
+          const edited = box.slice(0, from) + by + box.slice(to);
+          const next = retyped(text, edited);
+          expect(shown(next)).toBe(edited);
+          if (!text.includes("\r")) expect(next).toBe(edited);
+        }
+  }
+  expect(retyped("a: 1\r\nb: 2\r\n", "a: 1\nx: 3\nb: 2\n")).toBe("a: 1\r\nx: 3\r\nb: 2\r\n");
+  expect(retyped("a: 1\r\nb: 2\n", "a: 10\nb: 2\n")).toBe("a: 10\r\nb: 2\n");
 });

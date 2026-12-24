@@ -259,9 +259,20 @@ async fn start(
     };
     let app = host.clone();
     let active = checkout.clone();
+    // Without a channel, only what the client sent is used of a linked one.
+    let access = {
+        let (host, checkout) = (host.clone(), checkout.clone());
+        let channel = input.channel.is_some();
+        async move {
+            match channel {
+                true => github::checkout::still(&host, &headers, &checkout).await,
+                false => Ok(()),
+            }
+        }
+    };
     let data = move |stage: &str, chosen: Option<&str>| assigned(&app, &checkout, stage, chosen);
     let channel = move |id: &str| channels::select(&active, id, &read);
-    execute(host, owner, input, place, data, channel).await
+    execute(host, owner, input, place, access, data, channel).await
 }
 
 /// Data the operator assigned to a source, or its default when none is chosen.
@@ -321,7 +332,11 @@ async fn demo_start(State(host): State<App>, request: Request) -> Result<Json<se
     let data = move |stage: &str, _: Option<&str>| {
         Ok(demo::data(&path, stage).map(|(name, text)| (name.to_owned(), text.to_owned())))
     };
-    execute(host, owner, input, place, data, |_| Err(Error::Forbidden)).await
+    let access = async { Ok(()) };
+    execute(host, owner, input, place, access, data, |_| {
+        Err(Error::Forbidden)
+    })
+    .await
 }
 
 async fn demo_ask(
@@ -347,6 +362,7 @@ async fn execute(
     owner: Owner,
     input: Start,
     waiting: OwnedSemaphorePermit,
+    access: impl Future<Output = Result<()>>,
     data: impl Fn(&str, Option<&str>) -> std::result::Result<Option<(String, String)>, Error>
     + Send
     + 'static,
@@ -371,6 +387,8 @@ async fn execute(
         .acquire_owned()
         .await
         .map_err(|_| Error::Unavailable)?;
+    // It may have waited long, so ask only now.
+    access.await?;
     blocking(move || {
         let _permit = (permit, waiting);
         let mut files = BTreeMap::new();

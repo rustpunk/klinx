@@ -520,3 +520,27 @@ export function lineOf(text: string, at: number) {
     line++;
   return line;
 }
+
+/**
+ * What a text becomes when it is edited in a text box, which shows every line
+ * ending as `\n`. Only the part that was edited changes.
+ */
+export function retyped(before: string, shown: string) {
+  // Where each character that is shown begins in the text.
+  const at: number[] = [];
+  let old = "";
+  for (let i = 0; i < before.length; i++) {
+    at.push(i);
+    if (before[i] === "\r") {
+      old += "\n";
+      if (before[i + 1] === "\n") i++;
+    } else old += before[i];
+  }
+  at.push(before.length);
+  let start = 0;
+  while (start < old.length && start < shown.length && old[start] === shown[start]) start++;
+  let end = 0;
+  while (end < old.length - start && end < shown.length - start && old[old.length - 1 - end] === shown[shown.length - 1 - end]) end++;
+  const typed = shown.slice(start, shown.length - end).replace(/\n/g, newline(before));
+  return before.slice(0, at[start]) + typed + before.slice(at[old.length - end]);
+}

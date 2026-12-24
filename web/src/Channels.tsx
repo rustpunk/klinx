@@ -9,6 +9,7 @@ import { blank, give, own, release } from "./overlay";
 import { Entry, Line } from "./parts";
 import type { Setting } from "./pipeline";
 import { count, list, setting } from "./words";
+import { retyped } from "./yaml";
 
 /** A changed file of the chosen channel, and the one it was made from. */
 type Draft = { text: string; hash: string | null; from: string };
@@ -397,7 +398,7 @@ function Settings({ channel, text, settings, byGroup, onChange, onRefused }: { c
           {channel.file!.text === null && ", which is made when you save"}
         </span>
       </div>
-      {raw && <textarea className="code" aria-label={`File of ${channel.id} for this pipeline`} spellCheck={false} rows={Math.min(16, text.split("\n").length + 1)} value={text} onChange={(e) => onChange(e.target.value)} />}
+      {raw && <textarea className="code" aria-label={`File of ${channel.id} for this pipeline`} spellCheck={false} rows={Math.min(16, text.split("\n").length + 1)} value={text} onChange={(e) => onChange(retyped(text, e.target.value))} />}
     </div>
   );
 }

@@ -336,10 +336,12 @@ impl Selection {
             clinker_plan::config::apply_source_patches(config, patches)
                 .map_err(|error| Flaw::sure(error.to_string()))?;
         }
+        let before = ends(config);
         let nodes = std::mem::take(&mut config.nodes);
         config.nodes = clinker_plan::apply_overlay_ops(nodes, resolution.op_stream().to_vec())
             .map_err(|error| Flaw::sure(error.to_string()))?;
         shared(config)?;
+        unopened(&before, &ends(config)).map_or(Ok(()), Err)?;
         Ok(resolution)
     }
 
@@ -393,6 +395,48 @@ impl Selection {
         )
         .map_err(|error| problem(error.to_string()))
     }
+}
+
+/// What each input and output opens, by its kind and name. The fields of an
+/// input are not among it, because the engine takes those from the plan.
+fn ends(config: &PipelineConfig) -> BTreeMap<(&'static str, String), Option<Value>> {
+    let ends = config.nodes.iter().filter_map(|node| match &node.value {
+        PipelineNode::Source { header, config } => {
+            let mut opens = serde_json::to_value(config).ok();
+            if let Some(Value::Object(opens)) = &mut opens {
+                opens.remove("schema");
+            }
+            Some((("input", header.name.clone()), opens))
+        }
+        PipelineNode::Sink { header, config } => Some((
+            ("output", header.name.clone()),
+            serde_json::to_value(config).ok(),
+        )),
+        _ => None,
+    });
+    ends.collect()
+}
+
+/// The engine opens the files of a pipeline as they are without the steps that
+/// a channel changes, and then runs it with them. An input or output that only
+/// the channel has is therefore never opened, and the run stops. One that it
+/// replaces is read or written partly in the old way.
+fn unopened(
+    before: &BTreeMap<(&'static str, String), Option<Value>>,
+    after: &BTreeMap<(&'static str, String), Option<Value>>,
+) -> Option<Flaw> {
+    let added = after.keys().find(|end| !before.contains_key(end));
+    if let Some((kind, name)) = added {
+        return Some(Flaw::sure(format!(
+            "It adds the {kind} {name}. Clinker opens only the inputs and outputs that the pipeline itself has, so the run stops."
+        )));
+    }
+    let (kind, name) = (before.iter())
+        .find(|(end, opens)| opens.is_none() || after.get(end) != Some(opens))?
+        .0;
+    Some(Flaw::unsure(format!(
+        "It replaces or removes the {kind} {name}. Clinker still opens the one of the pipeline itself, so Klinx cannot tell what a run does."
+    )))
 }
 
 fn declares(config: &PipelineConfig, scope: &str, name: &str) -> bool {
@@ -586,6 +630,96 @@ mod tests {
             assert!(matches!(verdicts[0], Verdict::Unsure(_)), "{verdicts:?}");
         }
         assert!(matches!(run("nodes: [")[0], Verdict::Fails(_)));
+    }
+
+    /// Every verdict here is what the command line does with the same files,
+    /// except where it says that Klinx cannot tell.
+    #[test]
+    fn an_input_or_output_that_only_a_channel_has_is_not_opened() {
+        let text = "pipeline: { name: t }\nnodes:\n  - type: source\n    name: a\n    config: { name: a, type: csv, path: a.csv, schema: [{ name: x, type: int }, { name: y, type: string }] }\n  - type: transform\n    name: b\n    input: a\n    config: { cxl: 'emit x = x' }\n  - type: sink\n    name: out\n    input: b\n    config: { name: out, type: csv, path: ./out.csv }\n";
+        let apply = |changes: &str| {
+            let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+            std::fs::create_dir(&root).unwrap();
+            let own = "channel/north/t.channel.yaml";
+            let channel = Selection {
+                id: "north".into(),
+                pipeline: "t".into(),
+                path: "t.yaml".into(),
+                own: Some(own.into()),
+                flaw: None,
+                files: [
+                    ("clinker.toml", "[catalog.pipelines]\nt = \"t.yaml\"\n[catalog.channels]\nnorth = \"channel/north\"\n".into()),
+                    ("channel/north/channel.cfg.yaml", "channel: { name: north, targets: [t] }\n".into()),
+                    (own, format!("channel: {{ target: t }}\noverrides:\n{changes}")),
+                ]
+                .map(|(path, text): (&str, String)| (path.to_owned(), text))
+                .into(),
+            };
+            let mut config = clinker_plan::config::parse_config_without_env(text).unwrap();
+            let applied = channel.apply(&root, text, &mut config).map(|_| ());
+            std::fs::remove_dir(&root).unwrap();
+            applied
+        };
+        let sink = |name: &str, path: &str| {
+            format!(
+                "node: {{ type: sink, name: {name}, input: b, config: {{ name: {name}, type: csv, path: {path} }} }}"
+            )
+        };
+        let source = |name: &str, path: &str| {
+            format!(
+                "node: {{ type: source, name: {name}, config: {{ name: {name}, type: csv, path: {path}, schema: [{{ name: x, type: int }}] }} }}"
+            )
+        };
+        for (changes, end) in [
+            (
+                format!("  - {{ op: add, {} }}\n", sink("extra", "./b.csv")),
+                "output extra",
+            ),
+            (
+                format!("  - {{ op: add, {} }}\n", source("c", "c.csv")),
+                "input c",
+            ),
+            (
+                format!(
+                    "  - {{ op: remove, target: out }}\n  - {{ op: add, {} }}\n",
+                    sink("extra", "./b.csv")
+                ),
+                "output extra",
+            ),
+        ] {
+            let flaw = apply(&changes).unwrap_err();
+            assert!(flaw.sure && flaw.message.contains(end), "{flaw:?}");
+        }
+        for (changes, end) in [
+            (
+                format!(
+                    "  - {{ op: replace, target: out, {} }}\n",
+                    sink("out", "./b.csv")
+                ),
+                "output out",
+            ),
+            (
+                format!(
+                    "  - {{ op: replace, target: a, {} }}\n",
+                    source("a", "c.csv")
+                ),
+                "input a",
+            ),
+            ("  - { op: remove, target: out }\n".into(), "output out"),
+        ] {
+            let flaw = apply(&changes).unwrap_err();
+            assert!(!flaw.sure && flaw.message.contains(end), "{flaw:?}");
+        }
+        for changes in [
+            "  - { op: patch_schema, target: a, schema: { y: { rename: z } } }\n".into(),
+            "  - { op: patch_schema, target: a, schema: { y: remove } }\n".into(),
+            "  - { op: bypass, target: b }\n".into(),
+            "  - { op: set, target: b, field: config.cxl, value: 'emit x = x + 1' }\n".into(),
+            "  - { op: add, after: b, node: { type: transform, name: c, input: b, config: { cxl: 'emit x = x' } } }\n".into(),
+            format!("  - {{ op: replace, target: out, {} }}\n", sink("out", "./out.csv")),
+        ] {
+            assert_eq!(apply(&changes), Ok(()), "{changes}");
+        }
     }
 
     #[test]

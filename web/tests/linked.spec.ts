@@ -54,6 +54,7 @@ async function provider(root: string) {
   const asked = new Map<string, URLSearchParams>();
   const token = `gho_${randomUUID().replaceAll("-", "")}`;
   let origin = "";
+  let granted = true;
 
   const approve = (query: URLSearchParams, response: ServerResponse) => {
     const code = randomUUID();
@@ -140,7 +141,7 @@ async function provider(root: string) {
       case "/user/repos":
         return json([known]);
       case `/repos/${repository}`:
-        return json(known);
+        return granted ? json(known) : response.writeHead(404).end();
       default:
         response.writeHead(404).end();
     }
@@ -155,7 +156,7 @@ async function provider(root: string) {
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  return { origin, failures, stop: () => server.close() };
+  return { origin, failures, revoke: () => void (granted = false), stop: () => server.close() };
 }
 
 test("a pipeline in a linked repository is tested, committed and pushed", async ({ page }) => {
@@ -169,7 +170,12 @@ test("a pipeline in a linked repository is tested, committed and pushed", async 
   git("init", "-q", "-b", "main");
   git("config", "http.receivepack", "true");
   writeFileSync(join(remote, "daily.yaml"), pipeline);
-  git("add", "daily.yaml");
+  // A channel of the repository, which only those with access to it may read.
+  mkdirSync(join(remote, "channel/north"), { recursive: true });
+  writeFileSync(join(remote, "clinker.toml"), '[catalog.pipelines]\ndaily = "daily.yaml"\n[catalog.channels]\nnorth = "channel/north"\n');
+  writeFileSync(join(remote, "channel/north/channel.cfg.yaml"), "channel: { name: north, targets: [daily] }\n");
+  writeFileSync(join(remote, "channel/north/daily.channel.yaml"), "channel: { target: daily }\noverrides: [{ op: bypass, target: private-step }]\n");
+  git("add", "daily.yaml", "clinker.toml", "channel");
   git("-c", "user.name=Someone", "-c", "user.email=someone@example.invalid", "commit", "-qm", "Add readings");
   writeFileSync(join(root, "local", "daily.yaml"), pipeline);
   // The operator assigned this file to the local pipeline.
@@ -251,6 +257,30 @@ test("a pipeline in a linked repository is tested, committed and pushed", async 
     expect(git("show", "fix/level:daily.yaml")).toBe(pipeline.replace("level > 10", "level > 100").trim());
     expect(git("log", "-1", "--format=%s", "fix/level")).toBe("Raise the level");
     expect(git("show", "main:daily.yaml")).toBe(pipeline.trim());
+
+    // Once the hosting service withdraws access, nothing reads the channel.
+    const ask = (path: string, body: object) =>
+      page.evaluate(
+        async ([path, body]) => {
+          const reply = await fetch(`/api/v1/${path}`, { method: "POST", headers: { "x-klinx": "1", "content-type": "application/json" }, body: JSON.stringify(body) });
+          return { status: reply.status, text: await reply.text() };
+        },
+        [path, body] as const,
+      );
+    const { git_ref, target } = JSON.parse((await ask("open", {})).text);
+    const { inputs_revision } = JSON.parse((await ask("channel", { document: document.id, git_ref, id: "north" })).text);
+    const requests: [string, object][] = [
+      ["compile", { identity: { document: document.id, draft_revision: "1", inputs_revision, target, channel: "north" }, text: pipeline }],
+      ["channel-check", { document: document.id, text: pipeline, query: { words: "" } }],
+      ["trial/start", { document: document.id, text: pipeline, inputs: {}, channel: "north" }],
+    ];
+    for (const [path, body] of requests) expect((await ask(path, body)).text, path).toContain("private-step");
+    host.revoke();
+    for (const [path, body] of requests) {
+      const { status, text } = await ask(path, body);
+      expect(text, path).not.toContain("private-step");
+      expect(status, path).toBe(403);
+    }
     expect(host.failures).toEqual([]);
   } finally {
     server.stop();

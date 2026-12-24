@@ -668,6 +668,10 @@ async fn build(
         Some("projection=raw") => compile::Projection::Raw,
         _ => return Err(Error::InvalidRequest.into()),
     };
+    // Without a channel, only what the client sent is used.
+    if request.identity.channel.is_some() {
+        github::checkout::still(&host, &headers, &checkout).await?;
+    }
     jobs::respond(
         host.clone(),
         headers,
@@ -714,6 +718,7 @@ async fn check_channels(
         (slots.clone().try_acquire_owned()).map_err(|_| Failure(Error::Unavailable))
     };
     let held = (slot(&host.checks)?, slot(&host.compilers)?);
+    github::checkout::still(&host, &headers, &checkout).await?;
     let active = checkout.clone();
     let work = blocking(move || {
         let _held = held;
