@@ -817,6 +817,112 @@ fn a_failed_look_up_lists_both_records_once() {
     assert_eq!(rows[0]["at"]["stage"], "joined");
 }
 
+/// People and their managers, both read from one file.
+#[test]
+fn an_error_is_not_given_to_the_record_that_was_looked_up() {
+    let test = |miss: &str| {
+        let text = listed(&pipeline(&format!(
+            "{}{}{}",
+            source(
+                "staff",
+                &[("id", "string"), ("boss", "string"), ("level", "string")]
+            ),
+            format_args!(
+                "  - type: combine\n    name: led\n    input: {{ a: staff, b: staff }}\n    config:\n      where: 'a.boss == b.id'\n      match: first\n      on_miss: {miss}\n      cxl: |\n        emit id = a.id\n        emit n = b.level.to_int()\n      propagate_ck: driver\n"
+            ),
+            sink("out", "led"),
+        )));
+        // Nobody leads person 2, whose own level spoils the record of person 1.
+        let capture = run(&text, &[("staff", "id,boss,level\n1,2,5\n2,99,x\n3,1,7\n")]);
+        let all = counts(&capture.summary(&[]).unwrap(), "led");
+        let stopped = capture.errors(None, 0, 9).unwrap()["rows"][0]["cells"][0].clone();
+        assert_eq!(stopped, "1");
+        all.into_iter()
+            .map(|(key, n)| (key.split(':').next().unwrap().to_owned(), n))
+            .collect::<Vec<_>>()
+    };
+    let is = |found: Vec<(String, u64)>, expected: [(&str, u64); 3]| {
+        assert_eq!(found, expected.map(|(k, n)| (k.to_owned(), n)));
+    };
+    is(
+        test("skip"),
+        [("matched", 1), ("stopped", 1), ("left_out", 1)],
+    );
+    is(
+        test("null_fields"),
+        [("matched", 1), ("unmatched", 1), ("stopped", 1)],
+    );
+}
+
+/// The command line checks these before it runs anything.
+#[test]
+fn a_draft_no_run_would_start_is_not_shown_as_finishing() {
+    let two = [
+        source("a", &[("id", "string")]),
+        source("b", &[("id", "string")]),
+        "  - type: merge\n    name: both\n    inputs: [a, b]\n    config: {}\n".into(),
+    ]
+    .concat();
+    let test = |nodes: &str| {
+        let data = [("a", "id\n1\n"), ("b", "id\n2\n")];
+        attempt(
+            &pipeline(nodes),
+            &data[..if nodes.contains("name: b\n") { 2 } else { 1 }],
+        )
+    };
+    let to = |path: &str| [&two, &*sink("out", "both").replace("./out.csv", path)].concat();
+    let refused = |nodes: &str, why: &str| match test(nodes) {
+        Err(Refusal::Invalid(message)) => assert!(message.contains(why), "{message}"),
+        other => panic!("{:?}", other.err()),
+    };
+    refused(&two, "no output");
+    refused(&to("'./{date}.csv'"), "unknown path template token");
+    refused(&to("'./{source_name}.csv'"), "ambiguous");
+    refused(&to("./"), "names a folder");
+    let one = source("a", &[("id", "string")]) + &sink("out", "a");
+    for path in [
+        "{source_name}",
+        "{source_file}",
+        "{timestamp}_{execution_id}",
+    ] {
+        let all = test(&one.replace("./out.csv", &format!("'./{path}.csv'"))).unwrap();
+        is(&all.summary(&[]).unwrap(), "out", &[("written", 1)]);
+    }
+}
+
+#[test]
+fn a_test_that_needs_other_files_names_the_stage_that_does() {
+    use klinx_core::snapshot::Needs;
+    let text = pipeline(&(source("a", &[("id", "string")]) + &sink("out", "a")));
+    let refused = |from: &str, to: &str| {
+        assert!(text.contains(from));
+        match attempt(&text.replace(from, to), &[("a", "id\n1\n")]) {
+            Err(Refusal::External { stage, needs }) => (stage, needs),
+            other => panic!("{:?}", other.err()),
+        }
+    };
+    let at = |stage: &str| Some(stage.to_owned());
+    assert_eq!(
+        refused("path: ./a.csv", "glob: ./*.csv"),
+        (at("a"), Needs::OtherData)
+    );
+    assert_eq!(
+        refused("path: ./a.csv", "path: /data/a.csv"),
+        (at("a"), Needs::Path)
+    );
+    assert_eq!(
+        refused("path: ./out.csv", "path: ../out.csv"),
+        (at("out"), Needs::Path)
+    );
+    assert_eq!(
+        refused(
+            "{ strategy: continue }",
+            "{ strategy: continue, dlq: { path: /e.csv } }"
+        ),
+        (None, Needs::Path)
+    );
+}
+
 #[test]
 fn a_record_that_cannot_be_written_is_not_counted_as_written() {
     let text = listed(&pipeline(

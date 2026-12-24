@@ -107,7 +107,7 @@ export type Errors = {
 export type Used = { stage: string; kind: "yours" | "assigned"; name?: string };
 export type Trial = Totals & { trial: string; inputs: Used[] };
 export type Refused = {
-  refused: "external" | "file_names" | "limit" | "engine" | "too_large" | { invalid: string } | { missing_input: string } | { together: { first: Stop; rejected: number; failure: string | null } };
+  refused: "file_names" | "limit" | "engine" | "too_large" | { invalid: string } | { missing_input: string } | { external: { stage: string | null; needs: "shared_steps" | "other_data" | "path" | "schema" | "rules" } } | { together: { first: Stop; rejected: number; failure: string | null } };
   /** Kept when the rejected records can still be listed. */
   trial?: string;
 };

@@ -1,4 +1,4 @@
-use super::{current_schema_syntax, independent_node, independent_settings};
+use super::{current_schema_syntax, node_needs, settings_need};
 use clinker_plan::{
     config::{CxlFieldScope, PipelineConfig, PipelineNode, composition::CompositionFile},
     resources::collect_direct_imports,
@@ -41,7 +41,7 @@ pub fn composition_bindings(
     if !(1..=8).contains(&contracts.len())
         || !literal(root_text)
         || !root.body_source_patches.is_empty()
-        || !independent_settings(root_text, root)
+        || settings_need(root_text, root).is_some()
     {
         return None;
     }
@@ -105,7 +105,7 @@ pub fn direct_composition_paths(text: &str, contract: bool) -> Option<Vec<String
         direct_calls(text, &body.nodes, "")?
     } else {
         let root = clinker_plan::config::parse_config(text).ok()?;
-        if !root.body_source_patches.is_empty() || !independent_settings(text, &root) {
+        if !root.body_source_patches.is_empty() || settings_need(text, &root).is_some() {
             return None;
         }
         direct_calls(text, &root.nodes, "")?
@@ -178,7 +178,7 @@ fn direct_calls(text: &str, nodes: &[Spanned<PipelineNode>], folder: &str) -> Op
                 return None;
             }
             calls.push((name.to_owned(), format!("{folder}{child}")));
-        } else if !independent_node(&node.value) {
+        } else if node_needs(&node.value).is_some() {
             return None;
         }
     }

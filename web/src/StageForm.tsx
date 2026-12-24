@@ -566,7 +566,7 @@ export function StageForm(props: FormProps) {
               ["false", "Only fields the steps set"],
             ]}
           />
-          <p className="hint">This test does not write the file.</p>
+          <p className="hint">This test does not write the file, and cannot check that a real run finds its folder.</p>
         </>
       )}
       {(stage.kind === "reshape" || stage.kind === "cull") && (

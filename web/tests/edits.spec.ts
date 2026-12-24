@@ -274,6 +274,15 @@ test("blank lines that belong to a text stay in it", () => {
     if (blanks) expect(removeItem(text, list, 1), mark).toBe(text.replace("  - c: 2\n\n", ""));
     expect(removeItem(text, list, 0), mark).toBe("a:\n  - c: 2\n\n  - d: 3\n");
   }
+  // Nor may the blank line that sets a new step or section apart.
+  const last = "nodes:\n  - type: source\n    name: a\n    config: { name: a }\n\n  - type: sink\n    name: b\n    input: a\n    config: { name: b }\n    description: |+\n      one\n\n";
+  const step = { kind: "sink", name: "c", body: "name: c" };
+  const all = read(last)!;
+  expect(insert(last, all, all.stages[1], undefined, step)!.startsWith(`${last}  - type: sink`)).toBe(true);
+  expect(onError(last, parse(last) as Mapping, "strategy", "continue")).toBe(`${last}error_handling:\n  strategy: continue\n`);
+  // Without a line break at the end of the file, a text has none either.
+  for (const [mark, now] of [["|", "|-"], ["|+", "|-"], [">", ">-"], ["|2", "|2-"], ["|- # why", "|- # why"], ["| # why", "|- # why"]])
+    expect(setKey(`a: ${mark}\n  one`, parse(`a: ${mark}\n  one`) as Mapping, "b", "2"), mark).toBe(`a: ${now}\n  one\nb: 2`);
   const end = "a:\r\n  b: |+\r\n    one\r\n\r\n";
   expect(setKey(end, at(parse(end), "a") as Mapping, "c", "2")).toBe(`${end}  c: 2\r\n`);
 });

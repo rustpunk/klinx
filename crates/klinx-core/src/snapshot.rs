@@ -24,12 +24,27 @@ fn inline_schema(schema: &SourceSchema) -> bool {
     }
 }
 
-fn independent_node(node: &PipelineNode) -> bool {
+/// What a pipeline needs beyond its own text and one named file per source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Needs {
+    /// Steps kept in another file.
+    SharedSteps,
+    /// Files chosen by a pattern or a property, or data from elsewhere.
+    OtherData,
+    /// A path that is empty, absolute or leaves the pipeline's folder.
+    Path,
+    /// Fields described in another file, or in a form no longer supported.
+    Schema,
+    /// Rules kept in another file.
+    Rules,
+}
+
+fn node_needs(node: &PipelineNode) -> Option<Needs> {
     match node {
         PipelineNode::Source { config, .. } => {
             let source = &config.source;
-            config.resource.is_none()
-                && inline_schema(&config.schema)
+            let named = config.resource.is_none()
                 && source.transport.is_file()
                 && source.glob.is_none()
                 && source.regex.is_none()
@@ -38,17 +53,28 @@ fn independent_node(node: &PipelineNode) -> bool {
                 && source.modified_before.is_none()
                 && source.min_size.is_none()
                 && source.max_size.is_none()
-                && source.files.is_none()
-                && match (&source.path, &source.paths) {
-                    (Some(path), None) => relative(path),
-                    (None, Some(paths)) => !paths.is_empty() && paths.iter().all(|p| relative(p)),
-                    _ => false,
-                }
+                && source.files.is_none();
+            let paths: Vec<_> = match (&source.path, &source.paths) {
+                (Some(path), None) => vec![path],
+                (None, Some(paths)) => paths.iter().collect(),
+                _ => vec![],
+            };
+            if !named || paths.is_empty() {
+                Some(Needs::OtherData)
+            } else if !inline_schema(&config.schema) {
+                Some(Needs::Schema)
+            } else {
+                (!paths.iter().all(|p| relative(p))).then_some(Needs::Path)
+            }
         }
         PipelineNode::Sink { config, .. } => {
-            relative(&config.sink.path) && config.sink.schema.as_ref().is_none_or(inline_schema)
+            if !config.sink.schema.as_ref().is_none_or(inline_schema) {
+                Some(Needs::Schema)
+            } else {
+                (!relative(&config.sink.path)).then_some(Needs::Path)
+            }
         }
-        PipelineNode::Composition { .. } => false,
+        PipelineNode::Composition { .. } => Some(Needs::SharedSteps),
         PipelineNode::Transform { .. }
         | PipelineNode::Aggregate { .. }
         | PipelineNode::Route { .. }
@@ -56,7 +82,7 @@ fn independent_node(node: &PipelineNode) -> bool {
         | PipelineNode::Combine { .. }
         | PipelineNode::Reshape { .. }
         | PipelineNode::Cull { .. }
-        | PipelineNode::Envelope { .. } => true,
+        | PipelineNode::Envelope { .. } => None,
     }
 }
 
@@ -82,25 +108,39 @@ fn current_schema_syntax(text: &str) -> bool {
     })
 }
 
-/// Check the authored schema keys as well as the parsed pipeline. A legacy
-/// format schema can be silently ignored by the unified schema parser.
+/// Whether a pipeline can be used with nothing but its own text. This checks
+/// the authored schema keys as well as the parsed pipeline, because the unified
+/// schema parser can silently ignore a legacy format schema.
 pub fn independent(text: &str, config: &PipelineConfig) -> bool {
-    independent_settings(text, config) && config.nodes.iter().all(|n| independent_node(&n.value))
+    needs(text, config).is_none()
 }
 
-fn independent_settings(text: &str, config: &PipelineConfig) -> bool {
-    current_schema_syntax(text)
-        && config.pipeline.rules_path.is_none()
-        && config
-            .pipeline
-            .metrics
-            .as_ref()
-            .and_then(|m| m.spool_dir.as_deref())
-            .is_none_or(relative)
-        && config.error_handling.dlq.as_ref().is_none_or(|d| {
-            d.path.as_deref().is_none_or(relative)
-                && d.per_source
-                    .values()
-                    .all(|s| s.path.as_deref().is_none_or(relative))
-        })
+/// The first thing a pipeline needs beyond its own text, with the stage that
+/// needs it, if it is one.
+pub fn needs<'a>(text: &str, config: &'a PipelineConfig) -> Option<(Option<&'a str>, Needs)> {
+    config
+        .nodes
+        .iter()
+        .find_map(|n| Some((Some(n.value.name()), node_needs(&n.value)?)))
+        .or_else(|| Some((None, settings_need(text, config)?)))
+}
+
+fn settings_need(text: &str, config: &PipelineConfig) -> Option<Needs> {
+    if !current_schema_syntax(text) {
+        return Some(Needs::Schema);
+    }
+    if config.pipeline.rules_path.is_some() {
+        return Some(Needs::Rules);
+    }
+    let spool = config
+        .pipeline
+        .metrics
+        .iter()
+        .filter_map(|m| m.spool_dir.as_deref());
+    let errors = config.error_handling.dlq.iter().flat_map(|d| {
+        let sources = d.per_source.values().filter_map(|s| s.path.as_deref());
+        d.path.as_deref().into_iter().chain(sources)
+    });
+    let all_relative = spool.chain(errors).all(relative);
+    (!all_relative).then_some(Needs::Path)
 }

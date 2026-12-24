@@ -726,6 +726,13 @@ test("a run that would fail says so beside its errors", async ({ page }) => {
   }, parcels.replace("path: ./errors.csv", "path: ./errors.csv, max_rate: 0.1, min_records: 1"));
 });
 
+test("a pipeline that cannot be tested says which step stops it, and why", async ({ page }) => {
+  await workspace(async (at) => {
+    await signIn(page, at);
+    await expect(page.locator(".run")).toContainText("scans uses a path that a test cannot.");
+  }, parcels.replace("path: ./scans.csv", "path: /data/scans.csv"));
+});
+
 test("a large file is tested as truly as a small one", async ({ page }) => {
   test.setTimeout(90_000);
   await workspace(async (at) => {

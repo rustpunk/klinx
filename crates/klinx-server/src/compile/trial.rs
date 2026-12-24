@@ -19,10 +19,12 @@ use clinker_exec::{
 use clinker_plan::{
     config::{
         DlqConfig, DlqGranularity, IfExistsPolicy, NodeInput, NullOrder, SortFieldSpec,
+        path_template::{TemplateContext, resolve_output_path_templates_in_place},
         pipeline_node::{MatchMode, OnMiss},
     },
     error::PipelineError,
 };
+use klinx_core::snapshot::Needs;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -173,8 +175,12 @@ pub(crate) struct Report {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Refusal {
     Invalid(String),
-    /// The pipeline reads shared steps, remote data or other files.
-    External,
+    /// The pipeline needs more than its own text and the files of the test.
+    /// The stage that does is absent when a setting of the pipeline does.
+    External {
+        stage: Option<String>,
+        needs: Needs,
+    },
     MissingInput(String),
     /// The pipeline uses the names of its files and reads several from one
     /// source, of which a test has only one.
@@ -340,8 +346,11 @@ fn run(most: u64, pass: Pass, request: &Request, root: &Path) -> Outcome {
     }
     let mut config = clinker_plan::config::parse_config_without_env(&request.text)
         .map_err(|e| Refusal::Invalid(e.to_string()))?;
-    if !klinx_core::snapshot::independent(&request.text, &config) {
-        return Err(Refusal::External);
+    if let Some((stage, needs)) = klinx_core::snapshot::needs(&request.text, &config) {
+        return Err(Refusal::External {
+            stage: stage.map(str::to_owned),
+            needs,
+        });
     }
     let names = ["$source.file", "$source.path"];
     let several = config.nodes.iter().any(|n| match &n.value {
@@ -359,6 +368,7 @@ fn run(most: u64, pass: Pass, request: &Request, root: &Path) -> Outcome {
         )));
     }
     let context = CompileContext::new(root);
+    ready(&mut config).map_err(Refusal::Invalid)?;
     let compile = |config: &PipelineConfig| {
         config
             .compile(&context)
@@ -757,6 +767,32 @@ fn attachments(stages: &[Stage]) -> Vec<Tap> {
     taps
 }
 
+/// What the command line does and checks before it runs a pipeline, and the
+/// engine leaves to its caller. The attached outputs would hide some of it.
+fn ready(config: &mut PipelineConfig) -> Result<(), String> {
+    if config.sink_configs().next().is_none() {
+        return Err("The pipeline has no output. A real run needs at least one.".into());
+    }
+    // Fills in the names an output path is made of, or says why it cannot.
+    let context = TemplateContext {
+        pipeline_hash: config.source_hash,
+        timestamp: Some("2000-01-01T00-00-00Z"),
+        execution_id: Some("test-run"),
+        batch_id: Some("test-run"),
+        ..Default::default()
+    };
+    resolve_output_path_templates_in_place(config, &context).map_err(|e| e.to_string())?;
+    for output in config.sink_configs() {
+        if output.path.ends_with('/') || Path::new(&output.path).file_name().is_none() {
+            return Err(format!(
+                "The path of output {:?} names a folder and not a file.",
+                output.name
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn attach(text: &str, original: &PipelineConfig, taps: &[Tap]) -> Option<PipelineConfig> {
     // Names come from the parsed draft. Serialize them as JSON strings, which
     // YAML also accepts, so no name can add syntax of its own.
@@ -769,6 +805,7 @@ fn attach(text: &str, original: &PipelineConfig, taps: &[Tap]) -> Option<Pipelin
     }
     let extra: PipelineConfig = clinker_plan::yaml::from_str(&extra).ok()?;
     let mut config: PipelineConfig = clinker_plan::yaml::from_str(text).ok()?;
+    ready(&mut config).ok()?;
     use_own_files(&mut config);
     for tap in taps.iter().filter(|t| t.matched) {
         let mut copy = original.nodes[tap.stage].clone();

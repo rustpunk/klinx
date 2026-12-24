@@ -7,19 +7,21 @@ const parser = yaml().language.parser;
 type Syntax = ReturnType<typeof parser.parse>["topNode"];
 
 type Span = { from: number; to: number };
+/** Where a block of text says how it ends, as in "|+", and whether it keeps
+ * the blank lines after it as a part of it. */
+type Block = { mark: Span; keeps: boolean };
 export type Scalar = Span & {
   kind: "scalar";
   value: string;
   style: "plain" | "quoted" | "literal";
-  /** The blank lines after it are part of it. */
-  keeps?: boolean;
+  block?: Block;
 };
 export type Pair = Span & { key: string; value: Yaml | null };
 export type Mapping = Span & { kind: "map"; flow: boolean; pairs: Pair[] };
 export type Sequence = Span & { kind: "seq"; flow: boolean; items: Item[] };
 type Item = Span & { value: Yaml | null };
 /** Valid YAML this module does not interpret, such as an alias or a tag. */
-type Other = Span & { kind: "other"; end: number; keeps: boolean };
+type Other = Span & { kind: "other"; end: number; block?: Block };
 export type Yaml = Scalar | Mapping | Sequence | Other;
 
 export type Path = readonly (string | number)[];
@@ -50,10 +52,14 @@ export function parse(text: string): Yaml | undefined {
   const read = (node: Syntax) => text.slice(node.from, node.to);
   const span = ({ from, to }: Syntax): Span => ({ from, to });
 
-  const open = (block: Syntax) => read(block.getChild("BlockLiteralHeader") ?? block).split("#")[0].includes("+");
+  const block = (node: Syntax): Block | undefined => {
+    if (node.name !== "BlockLiteral") return;
+    const mark = /^[|>][\d+-]*/.exec(text.slice(node.from))![0];
+    return { mark: { from: node.from, to: node.from + mark.length }, keeps: mark.includes("+") };
+  };
   const other = (node: Syntax): Other => {
     const last = ending(node);
-    return { ...span(node), kind: "other", end: last.to, keeps: last.name === "BlockLiteral" && open(last) };
+    return { ...span(node), kind: "other", end: last.to, block: block(last) };
   };
   function convert(node: Syntax): Yaml {
     const at = span(node);
@@ -94,7 +100,7 @@ export function parse(text: string): Yaml | undefined {
           .map((l) => l.slice(depth).replace(/\r$/, ""))
           .join("\n")
           .replace(/\n+$/, "");
-        return { from, to: content.to, kind: "scalar", value, style: "literal", keeps: open(node) };
+        return { from, to: content.to, kind: "scalar", value, style: "literal", block: block(node) };
       }
       case "BlockMapping":
       case "FlowMapping": {
@@ -265,12 +271,24 @@ export function insertPair(text: string, map: Mapping, entry: string) {
   if (!last) return;
   const eol = newline(text);
   const pad = indentAt(text, last.from);
-  const end = contentEnd(text, last);
   const block = entry
     .split("\n")
     .map((l) => (l ? pad + l : l))
     .join(eol);
-  return text.slice(0, end) + eol + block + text.slice(end);
+  return append(text, last, eol + block);
+}
+
+/** Add lines after a node, without a change to a text at the end of it. */
+function append(text: string, node: Pair | Item, lines: string) {
+  const end = contentEnd(text, node);
+  const block = ends(lastValue(node));
+  // A blank line in front would become a part of it.
+  const added = block?.keeps ? lines.replace(/^(\r?\n)+/, newline(text)) : lines;
+  let before = text.slice(0, end);
+  // It ends with the file, without a line break, and would gain one.
+  if (block && !text.slice(end).includes("\n") && before.trimEnd().length > block.mark.to)
+    before = replace(before, block.mark, text.slice(block.mark.from, block.mark.to).replace(/[+-]/, "") + "-");
+  return before + added + text.slice(end);
 }
 
 /** Whether the rest of the file repeats a value that this part defines. It
@@ -310,8 +328,7 @@ export function insertItem(text: string, list: Sequence, after: number, entry: s
     const start = lineStart(text, first.from);
     return text.slice(0, start) + block + eol + text.slice(start);
   }
-  const end = contentEnd(text, list.items[after]);
-  return text.slice(0, end) + eol + block + text.slice(end);
+  return append(text, list.items[after], eol + block);
 }
 
 export function removeItem(text: string, list: Sequence, index: number) {
@@ -349,7 +366,7 @@ function removeLines(text: string, node: Item, before?: Yaml) {
   // Take one separating blank line along, but never a comment.
   const blank = text.slice(end).match(/^[ \t]*\r?\n/);
   // A text before it that keeps the blank lines after it would gain these.
-  if (keeps(before)) end += text.slice(end).match(/^([ \t]*\r?\n)*/)![0].length;
+  if (ends(before)?.keeps) end += text.slice(end).match(/^([ \t]*\r?\n)*/)![0].length;
   else if (blank && /(^|\n)[ \t]*\r?\n$/.test(text.slice(0, start))) end += blank[0].length;
   return text.slice(0, start) + text.slice(end);
 }
@@ -372,7 +389,7 @@ function lastValue(node?: Yaml | Pair | Item | null): Yaml | undefined {
   return lastValue(node.kind === "map" ? node.pairs.at(-1) : node.items.at(-1));
 }
 
-const keeps = (value?: Yaml) => !!value && "keeps" in value && !!value.keeps;
+const ends = (value?: Yaml) => (value && "block" in value ? value.block : undefined);
 
 /** Where a node's own text ends, without the blank lines and comments that
  * the parser counts as part of it. A comment on its last line is its own. */
@@ -390,7 +407,7 @@ export function contentEnd(text: string, node: Yaml | Pair | Item) {
   const note = /^[ \t]+#[^\r\n]*/.exec(text.slice(end));
   const stop = end + (note?.[0].trimEnd().length ?? 0);
   // All but the last of the line breaks that follow, which ends the text.
-  const blank = keeps(value) && /^[ \t]*(\r?\n[ \t]*(?=\r?\n))*/.exec(text.slice(stop));
+  const blank = ends(value)?.keeps && /^[ \t]*(\r?\n[ \t]*(?=\r?\n))*/.exec(text.slice(stop));
   return stop + (blank ? blank[0].length : 0);
 }
 

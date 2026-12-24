@@ -621,7 +621,8 @@ impl Capture {
             for parent in &arrived {
                 if let Some(event) = source(parent) {
                     // Writing can fail as well.
-                    let outcome = match self.fate(parent, &event, stops, &by_row, &mut told) {
+                    let outcome = match self.fate(parent, &event, stops, &by_row, &mut told, false)
+                    {
                         Fate::Stopped(stop) => {
                             level.stops.insert(level.events.len() as u32, stop);
                             level.stopped(&mut reasons, &self.stops[stop as usize])
@@ -852,6 +853,8 @@ impl Capture {
 
     /// What the engine's error rows say about a record that arrived. A row names
     /// only the source record, which can have reached a stage more than once.
+    /// Those of a look-up also name the record that was found, which may have
+    /// arrived as well and have an ending of its own.
     fn fate(
         &self,
         parent: &Parent,
@@ -859,6 +862,7 @@ impl Capture {
         stops: Rejected<'_>,
         by_row: &ByRow<'_>,
         told: &mut HashSet<u32>,
+        lookup: bool,
     ) -> Fate {
         let Some(stops) = stops.filter(|s| !s.is_empty()) else {
             return Fate::Unnamed;
@@ -872,7 +876,10 @@ impl Capture {
             .get(&row)
             .into_iter()
             .flatten()
-            .filter(|s| origin.is_none_or(|o| self.stops[**s as usize].origin == o))
+            .filter(|s| {
+                let stop = &self.stops[**s as usize];
+                origin.is_none_or(|o| stop.origin == o) && (stop.own || !lookup)
+            })
             .copied()
             .collect();
         let Some(first) = found.first() else {
@@ -916,6 +923,9 @@ impl Capture {
         by_row: &ByRow<'_>,
         silent: bool,
     ) -> bool {
+        // One that tries every match can fail for some and pass its record on
+        // for others.
+        let lookup = level.stage.kind == Kind::Combine;
         let mut clear = true;
         let mut told = HashSet::new();
         let left: HashSet<_> = level
@@ -936,7 +946,7 @@ impl Capture {
                 continue;
             };
             let event = level.events.len() as u32;
-            let outcome = match self.fate(parent, &from, stops, by_row, &mut told) {
+            let outcome = match self.fate(parent, &from, stops, by_row, &mut told, lookup) {
                 Fate::Unclear => {
                     clear = false;
                     continue;
@@ -970,9 +980,6 @@ impl Capture {
                 ..from
             });
         }
-        // A failed look-up also names the records that were looked up. One that
-        // tries every match can fail for some and pass its record on for others.
-        let lookup = level.stage.kind == Kind::Combine;
         clear && self.explained(stops, &told, lookup)
     }
 

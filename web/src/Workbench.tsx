@@ -72,7 +72,6 @@ function character(text: string, byte: number) {
 }
 
 function whyRefused(why: Refused["refused"]): [string, string?] {
-  if (why === "external") return ["This pipeline runs shared steps from another file. Test runs cannot include those yet, so records are not shown."];
   if (why === "file_names") return ["This pipeline uses the names of its files, and one source reads several. A test has one file for each source, so its result could be wrong."];
   if (why === "limit") return ["This test needed more time or memory than a test run may use. Test with a smaller file. If the pipeline sets a low memory limit, raise it."];
   if (why === "engine") return ["Clinker met a fault of its own in this test, so there are no records to show. A real run may meet it too, or may finish."];
@@ -83,6 +82,21 @@ function whyRefused(why: Refused["refused"]): [string, string?] {
     return [
       (failure ? `This run would fail. ${failure.split("\n")[0]} ` : "") + "Stage counts cannot be shown for this data. In this pipeline one failed record also rejects the others in its group or file.",
       `The first failure is record ${count(first.row)}${first.origin && first.origin !== first.stage ? ` of ${first.origin}` : ""} at ${first.stage ?? "a split"}: ${rejection(first.reason, first.field)}${value}. ${count(rejected)} ${rejected === 1 ? "record" : "records"} would be rejected.`,
+    ];
+  }
+  if ("external" in why) {
+    const { stage, needs } = why.external;
+    const who = stage ?? "This pipeline";
+    return [
+      needs === "shared_steps"
+        ? `${who} runs shared steps from another file. Test runs cannot include those yet, so records are not shown.`
+        : needs === "other_data"
+          ? `${who} chooses its files by a pattern or reads from somewhere else. A test needs each source to name its file, so records are not shown.`
+          : needs === "path"
+            ? `${who} uses a path that a test cannot. Use one that starts at the pipeline's folder, stays inside it, and has no colon or backslash.`
+            : needs === "schema"
+              ? `${who} describes its fields in another file or in an old form. A test needs them in the pipeline itself.`
+              : "This pipeline takes rules from another file. Test runs cannot include those yet, so records are not shown.",
     ];
   }
   if ("missing_input" in why) return [`Choose a file to test ${why.missing_input} with.`];
