@@ -36,7 +36,7 @@ function Outcomes({ stage, filtered, picked, onPick }: { stage: Counted; filtere
   return (
     <div className="outcomes counts">
       {stage.outcomes.map((o) => {
-        const { n, says, rest } = tally(o, stage.kind, filtered);
+        const { n, says, rest } = tally(o, stage, filtered);
         const bad = isProblem(o) && (!filtered || o.shown);
         return (
           <button

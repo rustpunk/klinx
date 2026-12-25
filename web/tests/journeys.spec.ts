@@ -1,7 +1,7 @@
 import type { Page } from "@playwright/test";
 import type { Counted, Ends, Journey } from "../src/api";
 import { draw, unitFor } from "../src/strands";
-import { tell, whole } from "../src/words";
+import { tally, tell, whole } from "../src/words";
 import { expect, test } from "./server";
 
 const outcome = (key: string, total: number, kind = "passed", ends = false) => ({ key, kind, total, shown: total, ends });
@@ -142,7 +142,7 @@ test("the headline claims no more than is known", () => {
     [ends(1, 0, 0, 0, true), "The record does not go through"],
     [ends(1, 0, 0, 0, false, true), "0 of 1 record goes through, but records stopped at priced", only("stopped")],
     // One group without a match counts for its records, which are as many as the misses.
-    [ends(5, 5, 2, 0, false), "5 records go through, 2 of them without a match at priced and named", [step("sums", "aggregate", [], []), step("priced", "combine", [], [outcome("miss", 1, "unmatched")]), step("named", "combine", [], [outcome("miss", 1, "unmatched")])]],
+    [ends(5, 5, 2, 0, false), "5 records go through, but records found no match at priced and named", [step("sums", "aggregate", [], []), step("priced", "combine", [], [outcome("miss", 1, "unmatched")]), step("named", "combine", [], [outcome("miss", 1, "unmatched")])]],
   ];
   // Where a problem is only possible beside the numbers, the steps say so.
   for (const [facts, says, at] of cases) expect(whole(facts, at ?? (facts.clean ? plain : stages))).toBe(says);
@@ -203,6 +203,21 @@ test("records that went the same way are counted, shown and followed together", 
 const choice = (page: Page) => page.getByRole("group", { name: "Chosen records" });
 const number = (page: Page, stage: string, name: RegExp) => row(page, stage).locator(".counts").getByRole("button", { name });
 
+test("copies of a chosen record are not called others", () => {
+  const to = (port: string, total: number, shown: number) => ({ ...outcome(`to:${port}`, total, "to"), port, shown }) as Counted["outcomes"][number];
+  const split = (...outcomes: Counted["outcomes"]) => step("r", "route", ["a"], outcomes, { received: 3 });
+  const said = (s: Counted) => s.outcomes.map((o) => tally(o, s, true)).map((t) => `${t.n} ${t.says}${t.rest && `, ${t.rest}`}`);
+  expect(said(split(to("low", 3, 3), to("high", 3, 0)))).toEqual(["3 to low", "3 to high, not chosen"]);
+  expect(said(split(to("low", 2, 1), to("high", 2, 0)))).toEqual(["1 to low, 1 not chosen", "2 to high, not chosen"]);
+  expect(said(split(to("low", 2, 2), to("high", 1, 0)))).toEqual(["2 to low", "1 other to high"]);
+});
+
+test("a group without a match names the one step it was at", () => {
+  const facts = { records: 5, through: 5, unmatched: 2, lost: 0, stopped: false, clean: false };
+  const at = [step("sums", "aggregate", [], []), step("priced", "combine", [], [outcome("miss", 2, "unmatched")])];
+  expect(whole(facts, at)).toBe("5 records go through, 2 of them without a match at priced");
+});
+
 test("a click on a number replaces what was chosen", async ({ page, demo }) => {
   await page.goto(`${demo}/?pipeline=order_fulfillment.yaml`);
   await expect(page.getByText("All records are shown.")).toBeVisible();
@@ -253,6 +268,48 @@ for (const [width, height] of [[1440, 500], [320, 500]])
     await page.getByRole("button", { name: "Show all", exact: true }).click();
     await expect(choice(page)).toHaveCount(0);
   });
+
+test("several conditions hide nothing that has the keyboard", async ({ page, demo }) => {
+  await page.setViewportSize({ width: 320, height: 500 });
+  await page.goto(`${demo}/?pipeline=order_fulfillment.yaml`);
+  await number(page, "product_lookup", /4 matched/).click();
+  for (const value of ["-1", "-2", "-3"]) {
+    await page.getByLabel("Comparison").selectOption("above");
+    await page.getByLabel("Field to search").selectOption("quantity");
+    await page.getByLabel("Value to find").fill(value);
+    await page.getByRole("button", { name: "Find", exact: true }).click();
+    await expect(page.getByRole("button", { name: new RegExp(`^Stop showing only .*${value}$`) })).toBeAttached();
+  }
+  const covered = () =>
+    page.evaluate(() => {
+      const [bar, at] = [document.querySelector(".picked-out")!, document.activeElement!];
+      return !bar.contains(at) && at !== document.body && at.getBoundingClientRect().top < bar.getBoundingClientRect().bottom && at.getBoundingClientRect().bottom > bar.getBoundingClientRect().top;
+    });
+  await row(page, "priority_report").locator(".stage-name").focus();
+  for (let i = 0; i < 25; i++) {
+    await page.keyboard.press("Shift+Tab");
+    if (await page.evaluate(() => document.activeElement?.matches(".picked-out *, .journeys *"))) break;
+    expect(await covered()).toBe(false);
+  }
+  expect(await page.locator(".picked-out").evaluate((e) => e.clientHeight)).toBeLessThan(130);
+  // With its button gone, the keyboard goes on from the same place.
+  await page.getByRole("button", { name: "Show all", exact: true }).press("Enter");
+  await expect(page.getByText("All records are shown.")).toBeFocused();
+});
+
+test("the choice is named and can be undone while the YAML is incomplete", async ({ page, demo }) => {
+  await page.goto(`${demo}/?pipeline=order_fulfillment.yaml`);
+  await number(page, "product_lookup", /1 no match found/).click();
+  await expect(choice(page)).toContainText("Showing 1 of 5 records");
+  await page.getByRole("button", { name: "YAML", exact: true }).click();
+  await page.locator(".cm-content").getByText("on_miss: null_fields").click();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" [");
+  await page.getByRole("button", { name: "Steps", exact: true }).click();
+  await expect(choice(page)).toContainText("Showing 1 of 5 records");
+  await choice(page).getByRole("button", { name: "Show all" }).click();
+  await expect(row(page, "orders")).toContainText("5 read");
+});
 
 test("a line reaches each step as it opens and closes", async ({ page, demo }) => {
   await page.goto(`${demo}/?pipeline=order_fulfillment.yaml`);

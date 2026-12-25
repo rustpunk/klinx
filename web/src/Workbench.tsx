@@ -682,8 +682,8 @@ export function Workbench({
           <JourneyBar journeys={journeys} records={result?.ends?.records ?? 0} told={told} filtered={filtered} picked={picked} onPick={journey} />
         )}
         {stages && !journeys && !failure && !broken && !withheld && (view === "steps" || view === "graph") && <p className="hint more">The journeys of these records take too much room to list.</p>}
-        {listing && shown && !broken && (
-          <Choice filters={active} stages={fitting?.stages} hint={!failure && !withheld && view !== "yaml"} onRemove={toggle} onClear={() => setFilters([])} />
+        {listing && shown && (active.length > 0 || !broken) && (
+          <Choice filters={active} stages={fitting?.stages} hint={!broken && !failure && !withheld && view !== "yaml"} onRemove={toggle} onClear={() => setFilters([])} />
         )}
         <div className="controls">
           {listing && here && shown && (
@@ -868,13 +868,14 @@ export function Workbench({
                 const o = c.outcomes.find((x) => x.key === key)!;
                 // Records that are only looked up say nothing about the others,
                 // and those of the only source are all there are.
+                const id = `${s.name} ${key}`;
                 const all = s.kind === "source" && o.total === result?.ends?.records;
-                if (c.supply || all) {
+                if (active[0]?.id !== id && (all || (c.supply && c.outcomes.length === 1))) {
                   if (all) setFilters([]);
                   setSelected(s.name);
                   setPart("records");
                 } else {
-                  choose({ id: `${s.name} ${key}`, label: `${s.name}: ${outcome(o, s.kind)}`, clause: { stage: s.name, outcome: key } });
+                  choose({ id, label: `${s.name}: ${outcome(o, s.kind)}`, clause: { stage: s.name, outcome: key } });
                 }
               }}
             >

@@ -1883,3 +1883,33 @@ test("a followed field is seen in its time window and under the name that is wri
     await expect(page.locator(".cable.dashed")).toHaveCount(3);
   }, clicks);
 });
+
+test("records left out before they are looked up can be chosen", async ({ page }) => {
+  const original = readFileSync(join(examples, "order_fulfillment.yaml"), "utf8");
+  const step = '  - type: transform\n    name: sold\n    input: products\n    config:\n      cxl: |\n        filter product_code != "PROD-B"\n';
+  const text = original.replace("      products: products\n", "      products: sold\n").replace("  - type: combine\n", `${step}  - type: combine\n`);
+  await workspace(
+    async (at) => {
+      await signIn(page, at);
+      await button(page, "Form").click();
+      for (const name of ["orders", "products"]) {
+        await row(page, name).locator(".stage-name").click();
+        await row(page, name).locator("input[type=file]").setInputFiles(join(examples, `data/${name}.csv`));
+      }
+      await tested(page);
+      const left = row(page, "sold").locator(".counts").getByRole("button", { name: /left out by the filter/ });
+      const bar = page.getByRole("group", { name: "Chosen records" });
+      await left.click();
+      await expect(bar).toContainText("sold: left out by the filter");
+      await expect(row(page, "sold")).toContainText("1 other passed");
+      await left.click();
+      await expect(bar).toHaveCount(0);
+      // The only number of a looked-up step opens it.
+      await row(page, "products").locator(".counts").getByRole("button").click();
+      await expect(details(page).getByRole("heading").first()).toContainText("at products");
+      await expect(bar).toHaveCount(0);
+    },
+    text,
+    `${text}# first\n`,
+  );
+});
