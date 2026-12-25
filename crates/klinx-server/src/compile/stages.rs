@@ -688,6 +688,27 @@ mod tests {
         assert_eq!(kept("nodes: [".into()), (false, None));
     }
 
+    /// Some settings of an output may name a field that is not there.
+    #[test]
+    fn an_output_that_looks_for_the_old_name_is_not_the_same() {
+        let from = "- {name: tags, type: string}\n- {name: m, type: int}\n";
+        let to = from.replace("tags", "label");
+        let input = "type: csv, path: a.csv, schema: a.schema.yaml";
+        for left in [
+            "split: {max_records: 2, group_key: tags}",
+            "sort_order: [tags]",
+            "sort_order: [{field: tags, order: desc}]",
+            "mapping: [{x: tags}]",
+            "exclude: [tags]",
+        ] {
+            let output = format!("type: csv, path: out.csv, {left}");
+            let said = relisted(input, &output, from, &to, None);
+            assert_ne!(said, "Some(true)", "{left}");
+            let other = output.replace("tags", "m");
+            assert_eq!(relisted(input, &other, from, &to, None), "Some(true)");
+        }
+    }
+
     /// What the pipeline of an input and an output comes to when both, or one
     /// of them, take their columns from a list that changes.
     fn relisted(input: &str, output: &str, from: &str, to: &str, draft: Option<&str>) -> String {

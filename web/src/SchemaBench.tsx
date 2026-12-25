@@ -220,7 +220,8 @@ export function SchemaBench({
         return told.length ? [{ steps: [...sure, ...unsure], reason: `${told.join(" and ")}, which ${why}` }] : [];
       });
       const stops = !use.unchecked && !use.was && (!!use.now || draft !== undefined);
-      const differs = works && !stops && use.kept === false;
+      // What cannot be followed is never said to work.
+      const differs = works && !stops && (use.kept === false || (following && !!change?.stuck));
       const left = !following || !(stops || differs) || !change || !check.current ? undefined : change.text === undefined ? `Klinx cannot tell every place where ${change.stuck.length ? list(change.stuck) : "it"} uses the name, so change this one yourself.` : "With the new name it would not do the same, so change this one yourself.";
       const steps = change?.stuck?.length ? change.stuck : why.flatMap((w) => w.steps);
       return { use, stops, differs, left, steps: stops || differs || use.now ? [...new Set(steps)] : [], reasons: why.map((w) => w.reason) };

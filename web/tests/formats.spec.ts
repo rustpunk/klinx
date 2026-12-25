@@ -218,6 +218,8 @@ test("a file that cannot be read says why", async ({ page, demo }) => {
     ["a.xml", "<a><b></a>", "a.xml is not complete XML."],
     ["a.xml", '<?xml version="1.0" encoding="windows-1252"?><a><b><c>1</c></b></a>', "Clinker reads XML in UTF-8 only."],
     ["a.json", Buffer.from('[{"a":"\xe9"}]', "latin1"), "Clinker reads JSON in UTF-8 only."],
+    ["a.hl7", Buffer.from("MSH|^~\\&|A|B|C|D|20260101||ADT^A01|1|P|2.5\rPID|1||7||Zo\xeb\r", "latin1"), "Clinker reads HL7 messages in UTF-8 only."],
+    ["a.edi", Buffer.from("UNB+UNOY:4+A+B+260101:1200+1'UNH+1+ORDERS:D:96A:UN'FTX+AAA+++Zo\xeb'UNT+3+1'UNZ+1+1'", "latin1"), "Clinker reads EDIFACT files that say UNOY in UTF-8 only."],
     ["a.hl7", "MSH|^~\\&|A|B\nEVN|A01\nPID|1", "a.hl7 starts new lines without a carriage return."],
     ["a.txt", "\n\n", "a.txt does not hold any rows of text."],
   ];

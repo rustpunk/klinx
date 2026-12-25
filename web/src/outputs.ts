@@ -98,7 +98,7 @@ export function output(kind: Kind, name: string, fields: Field[], given: { [labe
     for (const { name: field, type } of fields) {
       const width = (widths[field] ?? String(usualWidth(type))).trim();
       if (!width) left.push(field);
-      else if (!/^[1-9]\d{0,3}$/.test(width)) return { missing: `Enter the width of ${field} in characters, or nothing to leave it out.` };
+      else if (!/^[1-9]\d{0,3}$/.test(width)) return { missing: `Enter the width of ${field} in bytes, or nothing to leave it out.` };
       else {
         const plain = type?.replace(/\?$/, "") ?? "";
         columns.push(`  - { name: ${scalar(field, true)}, type: ${PLAIN.test(plain) ? plain : "string"}, width: ${width} }`);

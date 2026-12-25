@@ -199,7 +199,7 @@ export function AddStep(props: FormProps) {
           ))}
           {file === "fixed_width" && (
             <fieldset>
-              <legend>Width of each field, in characters</legend>
+              <legend>Width of each field, in bytes</legend>
               {fields.map((f) => (
                 <label key={f.name} className="row">
                   <span className="line-label code">{f.name}</span>
@@ -208,7 +208,7 @@ export function AddStep(props: FormProps) {
               ))}
             </fieldset>
           )}
-          {file === "fixed_width" && <p className="hint">Longer text is cut off, and a real run says how often. A number that does not fit makes the run fail.</p>}
+          {file === "fixed_width" && <p className="hint">Letters such as é take up two bytes or more, others one. Longer text is cut off, and a real run says how often. A number that does not fit makes the run fail.</p>}
           {isDated(file) && !missing && <p className="hint">The file says that it was made today. You can change that and its control number in the YAML.</p>}
           {!missing && placeless(file, fields).length > 0 && <p className="hint">Such a file has no place for {list(placeless(file, fields))}, so {placeless(file, fields).length > 1 ? "they are" : "it is"} left out.</p>}
         </>
