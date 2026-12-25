@@ -1,6 +1,6 @@
 // Every sentence about stages and records. Only the built-in words appear
 // here. Any other noun comes from the pipeline itself.
-import type { Cell, Counted, Journey, Journeys, Outcome, Varies } from "./api";
+import type { Cell, Counted, Journey, Ends, Outcome, Varies } from "./api";
 import { apart, condition, driver, matches, statements, unread } from "./pipeline";
 import type { Condition, Pipeline, Stage } from "./pipeline";
 import { at, string, strings } from "./yaml";
@@ -320,19 +320,19 @@ export function tell(journeys: Journey[], stages: Counted[]): Told[] {
     if (stopped) {
       const at = stopped.stage.name;
       const why = rejection(stopped.outcome!.category, stopped.outcome!.field, stopped.stage.kind === "source");
-      return { what: `stopped at ${at}`, where: why + from, bad: true, at, says: (n) => `${noun(n)} stopped at ${at}: ${why}` };
+      return { what: `stopped at ${at}`, where: why + (outputs.length ? `, but also ${to}` : "") + from, bad: true, at, says: (n) => `${noun(n)} stopped at ${at}: ${why}` };
     }
     if (left) {
       const at = left.stage.name;
       const why = outcome(left.outcome!, left.stage.kind).replace(/^left out,? ?/, "");
-      return { what: `left out at ${at}`, where: ends.length ? where : (why || "to no output") + from, bad: !!unmatched, at, says: (n) => `${noun(n)} ${n === 1 ? "is" : "are"} left out at ${at}` };
+      return { what: `left out at ${at}`, where: ends.length ? `but also ${where}` : (why || "to no output") + from, bad: !!unmatched, at, says: (n) => (ends.length ? `${goes(n)}, and ${n === 1 ? "is" : "are"} left out at ${at}` : `${noun(n)} ${n === 1 ? "is" : "are"} left out at ${at}`) };
     }
     if (unmatched) {
       const at = unmatched.stage.name;
       return { what: lookups > 1 ? `no match at ${at}` : "no match", where, bad: true, at, says: (n) => `${goes(n)} without a match at ${at}` };
     }
-    const what = kind === "aggregate" ? "groups" : lookups && find("matched") ? "matched" : "no problem";
-    return { what, where, bad: false, at: way.at(-1)?.stage.name ?? j.start, says: (n) => `${goes(n)} without a problem` };
+    const what = kind === "aggregate" ? "groups" : lookups && find("matched") ? "matched" : j.sure ? "no problem" : "no known problem";
+    return { what, where, bad: false, at: way.at(-1)?.stage.name ?? j.start, says: (n) => `${goes(n)}${j.sure && outputs.length ? " without a problem" : lost ? `, and cannot be followed past it` : ""}` };
   });
   // Two that end alike went through different parts of a split.
   return all.map((t, i) => {
@@ -343,12 +343,18 @@ export function tell(journeys: Journey[], stages: Counted[]): Told[] {
 }
 
 /** What became of all records, in one sentence. */
-export function whole({ records, stopped, left_out, unmatched }: Journeys) {
-  const through = records - stopped - left_out;
+export function whole({ records, through, unmatched, lost, clean }: Ends, stages: Counted[]) {
   if (!records) return "No records were read";
-  const verb = through === 1 ? "goes" : "go";
-  if (records === through && !unmatched) return records === 1 ? "The record goes through without a problem" : `All ${count(records)} records go through without a problem`;
-  const start = records === through ? count(records) : `${count(through)} of ${count(records)}`;
-  const missed = !unmatched ? "" : unmatched === through ? " without a match" : `, ${count(unmatched)} of them without a match`;
-  return `${start} ${records === 1 ? "record" : "records"} ${verb} through${missed}`;
+  const noun = records === 1 ? "record" : "records";
+  if (through === records && clean) return records === 1 ? "The record goes through without a problem" : `All ${count(records)} records go through without a problem`;
+  // Those that cannot be followed may have reached an output or not.
+  if (lost) return `${count(records)} ${noun} ${records === 1 ? "was" : "were"} read, and ${lost === records ? (records === 1 ? "it" : "they") : `${count(lost)} of them`} cannot be followed to the end`;
+  const start = through === records ? count(records) : `${count(through)} of ${count(records)}`;
+  const goes = `${start} ${noun} ${through === 1 ? "goes" : "go"} through`;
+  if (unmatched) return unmatched === through ? `${goes} without a match` : `${goes}, ${count(unmatched)} of them without a match`;
+  if (through < records || clean) return goes;
+  // All went through, so what went wrong was beside them.
+  const steps = stages.filter(hasProblem).map((s) => s.name);
+  if (!steps.length) return `${goes}, but it is not certain that all is well`;
+  return `${goes}, but ${steps.length > 2 ? `${count(steps.length)} steps` : list(steps)} had problems`;
 }

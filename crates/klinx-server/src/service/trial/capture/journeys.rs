@@ -1,9 +1,13 @@
 //! Records that went the same way through a pipeline, as one journey.
 use super::*;
 use std::fmt::Write;
+use std::sync::Arc;
 
 /// Beyond this many ways, listing them says no more than the records do.
 const WAYS: usize = 4096;
+/// The most steps to keep while ways are put together, over all of them. The
+/// rest of a way is kept from every stage on it, so long ways need more.
+const STEPS: usize = 4 << 20;
 /// The most journeys in one answer.
 const LISTED: usize = 60;
 /// Stands for an outcome when a record is only known to have arrived: it
@@ -11,7 +15,7 @@ const LISTED: usize = 60;
 const ARRIVED: u32 = u32::MAX;
 
 /// The stages a record came to, each with what happened there.
-type Way = Vec<(u32, u32)>;
+type Way = Arc<[(u32, u32)]>;
 
 struct Journey {
     /// The same in every run in which records go this way.
@@ -27,8 +31,6 @@ pub(super) struct Journeys {
     all: Vec<Journey>,
     /// For a stage where records start, the journey of each.
     of: HashMap<u32, Vec<u32>>,
-    /// Stages whose records are only looked up.
-    supply: Vec<bool>,
 }
 
 /// Every different way, stored once.
@@ -36,16 +38,19 @@ struct Ways {
     all: Vec<Way>,
     seen: HashMap<Way, u32>,
     joined: HashMap<(u32, u32), u32>,
+    steps: usize,
 }
 
 impl Ways {
-    fn keep(&mut self, way: Way) -> Option<u32> {
-        if let Some(id) = self.seen.get(&way) {
+    fn keep(&mut self, way: Vec<(u32, u32)>) -> Option<u32> {
+        if let Some(id) = self.seen.get(&way[..]) {
             return Some(*id);
         }
-        if self.all.len() == WAYS {
+        self.steps += way.len();
+        if self.steps > STEPS {
             return None;
         }
+        let way: Way = way.into();
         let id = self.all.len() as u32;
         self.all.push(way.clone());
         self.seen.insert(way, id);
@@ -64,8 +69,8 @@ impl Ways {
         if let Some(id) = self.joined.get(&pair) {
             return Some(*id);
         }
-        let mut way = self.all[a as usize].clone();
-        way.extend(&self.all[b as usize]);
+        let mut way = self.all[a as usize].to_vec();
+        way.extend(self.all[b as usize].iter());
         way.sort_unstable();
         way.dedup();
         let id = self.keep(way)?;
@@ -85,9 +90,10 @@ impl Journeys {
         let order = capture.order();
         let supply = supply(capture, &order);
         let mut ways = Ways {
-            all: vec![vec![]],
-            seen: HashMap::from([(vec![], 0)]),
+            all: vec![Arc::new([])],
+            seen: HashMap::from([(Arc::from([]), 0)]),
             joined: HashMap::new(),
+            steps: 0,
         };
         // What became of each record after the stage it is at.
         let mut after: Vec<Vec<u32>> = levels.iter().map(|l| vec![0; l.events.len()]).collect();
@@ -139,15 +145,11 @@ impl Journeys {
                 }
             }
         }
-        Some(Self::collect(capture, ways, starts, supply))
+        let found = Self::collect(capture, ways, starts);
+        (found.all.len() <= WAYS).then_some(found)
     }
 
-    fn collect(
-        capture: &Capture,
-        ways: Ways,
-        starts: BTreeMap<u32, Vec<u32>>,
-        supply: Vec<bool>,
-    ) -> Self {
+    fn collect(capture: &Capture, ways: Ways, starts: BTreeMap<u32, Vec<u32>>) -> Self {
         let mut all = vec![];
         let mut known = HashMap::new();
         let mut of = HashMap::new();
@@ -194,7 +196,6 @@ impl Journeys {
                 .filter_map(|i| sorted[*i as usize].take())
                 .collect(),
             of,
-            supply,
         }
     }
 
@@ -202,10 +203,6 @@ impl Journeys {
         let of: usize = self.of.values().map(|v| v.len() * size_of::<u32>()).sum();
         let ways: usize = self.all.iter().map(|j| size_of_val(&j.way[..])).sum();
         of + ways + self.all.len() * size_of::<Journey>()
-    }
-
-    pub(super) fn supplies(&self, at: usize) -> bool {
-        self.supply.get(at).copied().unwrap_or_default()
     }
 
     /// Mark the records at a stage that start this journey.
@@ -235,21 +232,11 @@ impl Journeys {
             (journey.way.iter()).any(|step| outcome(step).is_some_and(|o| o.kind == kind))
         };
         let troubled = |journey: &Journey| has(journey, "stopped") || has(journey, "unmatched");
-        let (mut records, mut stopped, mut left_out, mut unmatched) = (0, 0, 0, 0);
-        for journey in &self.all {
-            let start = &capture.levels[journey.start as usize].stage;
-            if start.kind != Kind::Source {
-                continue;
-            }
-            records += journey.count;
-            if has(journey, "stopped") {
-                stopped += journey.count;
-            } else if has(journey, "left_out") {
-                left_out += journey.count;
-            } else if has(journey, "unmatched") {
-                unmatched += journey.count;
-            }
-        }
+        let unsure = capture.unsure();
+        // Whether nothing can have gone wrong that the way does not tell.
+        let sure = |journey: &Journey| {
+            (journey.way.iter()).all(|(at, outcome)| *outcome != ARRIVED && !unsure[*at as usize])
+        };
         // Half of the room is for problems, so neither can crowd out the other.
         let (bad, good): (Vec<_>, Vec<_>) =
             (0..self.all.len()).partition(|i| troubled(&self.all[*i]));
@@ -270,20 +257,105 @@ impl Journeys {
                 let start = journey.start as usize;
                 json!({
                     "key": journey.key, "start": capture.levels[start].stage.name,
-                    "count": journey.count, "trouble": troubled(journey), "way": way,
+                    "count": journey.count, "trouble": troubled(journey), "sure": sure(journey), "way": way,
                     "shown": (!lost[start]).then_some(shown[*i]),
                 })
             })
             .collect();
-        json!({
-            "all": self.all.len(), "list": list, "records": records,
-            "stopped": stopped, "left_out": left_out, "unmatched": unmatched,
-        })
+        json!({"all": self.all.len(), "list": list})
+    }
+}
+
+/// What became of the records of the sources, followed through groups too.
+#[derive(Clone, Copy, Default, Serialize)]
+pub(super) struct Ends {
+    records: u64,
+    /// Reached an output, themselves or in a group.
+    through: u64,
+    /// Of those, the ones that found no match on their way.
+    unmatched: u64,
+    /// Did not, as far as is known, but they cannot be followed to the end.
+    lost: u64,
+    /// No record anywhere was rejected or found no match, and that is certain.
+    clean: bool,
+}
+
+const WRITTEN: u8 = 1;
+const UNMATCHED: u8 = 2;
+const LOST: u8 = 4;
+
+impl Ends {
+    pub(super) fn new(capture: &Capture) -> Self {
+        let levels = &capture.levels;
+        let order = capture.order();
+        let supply = supply(capture, &order);
+        // What is ahead of each record, from the last stage to the first.
+        let mut ahead: Vec<Vec<u8>> = levels.iter().map(|l| vec![0; l.events.len()]).collect();
+        for at in order.iter().rev().copied() {
+            let level = &levels[at];
+            let grouping = level.stage.kind == Kind::Aggregate;
+            let known = level.traced && level.seen;
+            let mut told = HashSet::new();
+            for (index, event) in level.events.iter().enumerate() {
+                let outcome = level.outcomes.get(event.outcome as usize);
+                ahead[at][index] |= match outcome.map(|o| o.kind) {
+                    Some("written") if level.seen => WRITTEN,
+                    Some("written") => LOST,
+                    Some("unmatched") => UNMATCHED,
+                    _ => 0,
+                };
+                let from = event.parent;
+                if from != UNKNOWN {
+                    ahead[from.stage as usize][from.event as usize] |= ahead[at][index];
+                    told.insert((from.stage, from.event));
+                }
+            }
+            for ((stage, event), group) in &level.joined {
+                ahead[*stage as usize][*event as usize] |= ahead[at][*group as usize];
+                told.insert((*stage, *event));
+            }
+            if known && !grouping {
+                continue;
+            }
+            for input in level.stage.inputs.iter().filter(|i| !i.lookup) {
+                let Some(from) = capture.find(&input.stage) else {
+                    continue;
+                };
+                for event in levels[from].passed(input) {
+                    if !told.contains(&(from as u32, event)) {
+                        ahead[from][event as usize] |= LOST;
+                    }
+                }
+            }
+        }
+        let mut ends = Self {
+            clean: capture.stops.is_empty()
+                && levels.iter().all(|l| l.seen)
+                && (levels.iter()).all(|l| {
+                    (l.events.iter()).all(|e| l.outcomes[e.outcome as usize].kind != "unmatched")
+                }),
+            ..Self::default()
+        };
+        for (at, level) in levels.iter().enumerate() {
+            if level.stage.kind != Kind::Source || supply[at] {
+                continue;
+            }
+            for ahead in &ahead[at] {
+                ends.records += 1;
+                if ahead & WRITTEN != 0 {
+                    ends.through += 1;
+                    ends.unmatched += u64::from(ahead & UNMATCHED != 0);
+                } else if ahead & LOST != 0 {
+                    ends.lost += 1;
+                }
+            }
+        }
+        ends
     }
 }
 
 /// The stages whose records reach others only by being looked up.
-fn supply(capture: &Capture, order: &[usize]) -> Vec<bool> {
+pub(super) fn supply(capture: &Capture, order: &[usize]) -> Vec<bool> {
     let mut supply = vec![false; capture.levels.len()];
     for at in order.iter().rev().copied() {
         let name = &capture.levels[at].stage.name;
@@ -301,6 +373,30 @@ fn supply(capture: &Capture, order: &[usize]) -> Vec<bool> {
 }
 
 impl Capture {
+    /// The stages where something can have gone wrong that no record there
+    /// tells, because it cannot be said which one it was.
+    fn unsure(&self) -> Vec<bool> {
+        let unplaced = |name: &str| {
+            (self.stops.iter().enumerate()).any(|(i, stop)| {
+                let here = stop.stage.as_deref().is_none_or(|s| s == name);
+                here && !self.spots.contains_key(&(i as u32))
+            })
+        };
+        (self.levels.iter())
+            .map(|level| {
+                let started = matches!(level.stage.kind, Kind::Source | Kind::Aggregate);
+                let orphan = (level.events.iter()).any(|e| {
+                    e.parent == UNKNOWN
+                        && matches!(
+                            level.outcomes[e.outcome as usize].kind,
+                            "stopped" | "unmatched"
+                        )
+                });
+                !level.seen || !started && orphan || unplaced(&level.stage.name)
+            })
+            .collect()
+    }
+
     fn key(&self, start: u32, way: &[(u32, u32)]) -> String {
         let mut said = self.levels[start as usize].stage.name.clone();
         for (at, outcome) in way {

@@ -46,7 +46,7 @@ export function Strands({
   const y = useRows(list, steps);
   if (y.length < steps) return null;
   const side = narrow ? 5 : 8;
-  const faint = (journey: number) => picked && journeys[journey].shown === 0;
+  const faint = (journey: number) => picked && !journeys[journey].shown;
   // A bend starts below the row before, so that it crosses no other step.
   const bend = (from: number, to: number, x: number, end: number) => {
     const start = Math.max(y[to - 1] + (to - 1 === from ? 0 : NAME), y[to] - BEND);

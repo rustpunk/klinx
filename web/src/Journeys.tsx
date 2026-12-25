@@ -8,12 +8,15 @@ const SHOWN = 6;
 /** Every record, sorted by the way it went. Choosing one way shows only that. */
 export function JourneyBar({
   journeys,
+  records,
   told,
   filtered,
   picked,
   onPick,
 }: {
   journeys: Journeys;
+  /** Of all sources together. */
+  records: number;
   told: Told[];
   /** Some conditions apply. */
   filtered: boolean;
@@ -36,7 +39,7 @@ export function JourneyBar({
       <ul>
         <li>
           <button aria-pressed={!filtered} onClick={() => onPick()}>
-            <strong>{count(journeys.records)}</strong>
+            <strong>{count(records)}</strong>
             <span>all records</span>
             <span>
               in {count(journeys.all)} {journeys.all === 1 ? "journey" : "journeys"}
@@ -48,7 +51,7 @@ export function JourneyBar({
           const { what, where, bad } = told[i];
           return (
             <li key={key}>
-              <button aria-pressed={key === picked} className={`${bad ? "bad" : ""} ${filtered && shown === 0 ? "none" : ""}`} onClick={() => onPick(key === picked ? undefined : i)}>
+              <button aria-pressed={key === picked} className={`${bad ? "bad" : ""} ${filtered && !shown ? "none" : ""}`} onClick={() => onPick(key === picked ? undefined : i)}>
                 <strong>{filtered && shown !== null && shown !== n ? `${count(shown)} of ${count(n)}` : count(n)}</strong>
                 <span className="what">
                   {bad && (
@@ -59,6 +62,7 @@ export function JourneyBar({
                   {what}
                 </span>
                 <span>{where}</span>
+                {filtered && shown === null && <span>It is not known which of these fit</span>}
               </button>
             </li>
           );

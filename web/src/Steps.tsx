@@ -153,7 +153,8 @@ export function Steps({
   // The lines need every step to be in the test, connected as it is now.
   const drawing = useMemo(() => {
     const stages = pipeline.stages.flatMap((s) => counted.get(s.name) ?? []);
-    const alike = (s: Stage, i: number) => stages[i]?.name === s.name && stages[i].inputs.map((n) => n.stage).sort().join("\n") === s.inputs.map((n) => n.stage).sort().join("\n");
+    const reads = (inputs: { stage: string; port?: string | null }[]) => JSON.stringify(inputs.map((n) => [n.stage, n.port ?? null]).sort());
+    const alike = (s: Stage, i: number) => stages[i]?.name === s.name && reads(stages[i].inputs) === reads(s.inputs);
     return journeys?.list.length && counted.size === pipeline.stages.length && pipeline.stages.every(alike) ? draw(stages, journeys.list, narrow) : undefined;
   }, [pipeline, counted, journeys, narrow]);
   const list = useRef<HTMLOListElement>(null);

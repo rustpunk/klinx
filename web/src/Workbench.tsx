@@ -312,11 +312,13 @@ export function Workbench({
   const followed = useAnswer<Followed[]>(host, opened, follows ? trial : undefined, "follow", only, start);
   const trail = useMemo(() => (follows && followed.current && followed.value ? new Map(followed.value.map((f) => [f.stage, f])) : undefined), [follows, followed.current, followed.value]);
   // The saved version on the same data, to say how many records each step had.
-  const saw = dirty && !stale && !filtered && !failure && runs.base?.text === saved && runs.base.inputs === mine && !runs.base.result.failure ? runs.base.result : undefined;
+  const saw = dirty && !stale && !filtered && !failure && !runs.base?.failure ? runs.base : undefined;
   const before = useMemo(() => saw && new Map(saw.stages.map((s) => [s.name, s.out])), [saw]);
   const headline = (() => {
-    if (!journeys || !told.length) return;
-    if (!active.length) return whole(journeys);
+    // The numbers of another version are no result of this one.
+    if (stale || !result?.ends || !stages) return;
+    if (!active.length) return whole(result.ends, stages);
+    if (!journeys) return "Only the records that fit your conditions";
     const fit = journeys.list.map((j, i) => ({ told: told[i], n: j.shown })).filter((j) => j.n !== 0);
     if (fit.length === 1 && fit[0].n !== null) return fit[0].told.says(fit[0].n);
     return "Only the records that fit your conditions";
@@ -591,7 +593,7 @@ export function Workbench({
                 </span>
               ) : run.state === "failed" ? (
                 <span>
-                  <strong>The test did not run.</strong> {run.why}
+                  <strong>The test did not run.</strong> {run.why} {shown && stale && pipeline && "The counts below are from an earlier version."}
                 </span>
               ) : runs.waiting ? (
                 <span>
@@ -659,8 +661,9 @@ export function Workbench({
           </p>
         )}
         {journeys && told.length > 0 && !broken && (view === "steps" || view === "graph") && (
-          <JourneyBar journeys={journeys} told={told} filtered={active.length > 0} picked={picked} onPick={journey} />
+          <JourneyBar journeys={journeys} records={result?.ends?.records ?? 0} told={told} filtered={active.length > 0} picked={picked} onPick={journey} />
         )}
+        {stages && !journeys && !failure && !broken && !withheld && (view === "steps" || view === "graph") && <p className="hint more">These records went too many different ways to list them.</p>}
         <div className="controls">
           {listing && here && shown && (
             <form

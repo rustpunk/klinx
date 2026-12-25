@@ -103,6 +103,8 @@ export type Journey = {
   count: number;
   /** Some did not find a match, or stopped. */
   trouble: boolean;
+  /** Nothing can have gone wrong that the way does not tell. */
+  sure: boolean;
   /** Each stage they came to and the outcome there, or null where only that they came is known. */
   way: [string, string | null][];
   /** How many fit the conditions, if that is known. */
@@ -112,11 +114,18 @@ export type Journeys = {
   /** The number of journeys, of which the most telling are listed. */
   all: number;
   list: Journey[];
-  /** All records of the sources, and those that did not simply go through. */
+};
+/** What became of the records of the sources, followed through groups too. */
+export type Ends = {
   records: number;
-  stopped: number;
-  left_out: number;
+  /** Reached an output, themselves or in a group. */
+  through: number;
+  /** Of those, the ones without a match on their way. */
   unmatched: number;
+  /** Not known to have reached one, because they cannot be followed that far. */
+  lost: number;
+  /** Nothing went wrong with any record at any step, and that is certain. */
+  clean: boolean;
 };
 
 /** Why two runs over the same data can differ, if they can. */
@@ -125,6 +134,8 @@ export type Totals = {
   stages: Counted[];
   /** Null when the run failed, or there are too many to tell apart. */
   journeys: Journeys | null;
+  /** Null when the run failed. */
+  ends: Ends | null;
   failure: string | null;
   /** Why another run can reject other records, or fail where this one did not. */
   varies: Varies;

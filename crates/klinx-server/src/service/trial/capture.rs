@@ -10,7 +10,7 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 mod journeys;
-use journeys::Journeys;
+use journeys::{Ends, Journeys};
 
 const NONE: u32 = u32::MAX;
 const PAGE: usize = 200;
@@ -214,6 +214,10 @@ pub(super) struct Capture {
     varies: Option<Varies>,
     failure: Option<String>,
     journeys: Option<Journeys>,
+    /// What became of all records, if the run finished.
+    ends: Option<Ends>,
+    /// Stages whose records are only looked up.
+    supply: Vec<bool>,
 }
 
 /// Rejected records that share a stage and a reason.
@@ -522,6 +526,8 @@ impl Capture {
                 .or(report.by_time.then_some(Varies::Time)),
             failure: report.failure,
             journeys: None,
+            ends: None,
+            supply: vec![],
         };
         // A draft that fails for it fails every time.
         if capture.failure.is_none() && capture.stops.iter().any(|s| s.reason == UNSETTLED) {
@@ -584,6 +590,10 @@ impl Capture {
             for (event, stop) in &level.stops {
                 capture.spots.entry(*stop).or_insert((at as u32, *event));
             }
+        }
+        capture.supply = journeys::supply(&capture, &capture.order());
+        if capture.failure.is_none() && !capture.together {
+            capture.ends = Some(Ends::new(&capture));
         }
         capture.journeys = Journeys::new(&capture);
         if capture.journeys.as_ref().is_some_and(|j| j.weight() > left) {
@@ -1374,6 +1384,20 @@ impl Capture {
                 }
             }
         }
+        // Rows that were looked up say nothing of what they were used for, so
+        // that none of them fits is not known either.
+        for i in order.iter().rev() {
+            let level = &self.levels[*i];
+            for input in &level.stage.inputs {
+                if let Some(from) = self.find(&input.stage)
+                    && self.supply.get(from) == Some(&true)
+                    && reach[*i] != Reach::Apart
+                    && reach[from] == Reach::Apart
+                {
+                    raise(&mut reach[from], Reach::Lost);
+                }
+            }
+        }
         reach.into_iter().map(|r| r == Reach::Lost).collect()
     }
 
@@ -1472,13 +1496,13 @@ impl Capture {
                     "traced": level.traced, "seen": level.seen, "varies": level.varies,
                     "by_time": level.stage.by_time,
                     "followed": !lost[at],
-                    "supply": self.journeys.as_ref().is_some_and(|j| j.supplies(at)),
+                    "supply": self.supply.get(at),
                 })
             })
             .collect();
         let journeys = (self.journeys.as_ref()).map(|j| j.answer(self, marks.as_ref(), &lost));
         Some(
-            json!({"stages": stages, "failure": self.failure, "journeys": journeys,
+            json!({"stages": stages, "failure": self.failure, "journeys": journeys, "ends": self.ends,
             "varies": self.varies, "errors": self.stops.len()}),
         )
     }
@@ -1645,7 +1669,8 @@ impl Capture {
             .sum();
         let events: usize = self.levels.iter().map(Level::weight).sum();
         let stops: usize = self.stops.iter().map(weight).sum();
-        text + columns + events + stops
+        let journeys = self.journeys.as_ref().map_or(0, Journeys::weight);
+        text + columns + events + stops + journeys
     }
 
     /// The field that sorts these records into the fewest groups. Fields with

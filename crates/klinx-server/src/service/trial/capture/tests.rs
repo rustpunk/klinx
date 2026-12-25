@@ -705,7 +705,8 @@ fn a_condition_on_looked_up_records_is_not_answered_with_zero() {
             .collect()
     };
     assert_eq!(followed("members"), [true, true, false, false]);
-    assert_eq!(followed("loans"), [true; 4]);
+    // The member was used for this loan, but no row says so.
+    assert_eq!(followed("loans"), [true, false, true, true]);
     assert_eq!(followed("report"), [true, false, true, true]);
 }
 
@@ -3525,6 +3526,10 @@ fn journeys(summary: &Value) -> Vec<(u64, String)> {
         .collect()
 }
 
+fn ends(records: u64, through: u64, unmatched: u64, lost: u64, clean: bool) -> Value {
+    json!({"records": records, "through": through, "unmatched": unmatched, "lost": lost, "clean": clean})
+}
+
 #[test]
 fn records_that_go_the_same_way_make_one_journey() {
     let capture = readings(80);
@@ -3546,10 +3551,9 @@ fn records_that_go_the_same_way_make_one_journey() {
         ]
     );
     let told = &all["journeys"];
-    assert_eq!(
-        (&told["records"], &told["left_out"], &told["all"]),
-        (&json!(5), &json!(2), &json!(4))
-    );
+    assert_eq!(told["all"], 4);
+    // Two of the five were left out, and none of them had a problem.
+    assert_eq!(all["ends"], ends(5, 3, 0, 0, true));
 
     let key = told["list"][0]["key"].clone();
     let hot = clause(json!({"stage": "readings", "journey": key}));
@@ -3605,10 +3609,7 @@ fn a_journey_tells_problems_and_does_not_count_records_that_are_only_looked_up()
     );
     let trouble: Vec<_> = (0..3).map(|i| told["list"][i]["trouble"] == true).collect();
     assert_eq!(trouble, [false, true, true]);
-    assert_eq!(
-        (&told["records"], &told["stopped"], &told["unmatched"]),
-        (&json!(4), &json!(1), &json!(1))
-    );
+    assert_eq!(all["ends"], ends(4, 3, 1, 0, false));
     let supply: Vec<_> = (0..5).map(|i| all["stages"][i]["supply"] == true).collect();
     assert_eq!(supply, [false, true, true, false, false]);
 }
@@ -3653,7 +3654,7 @@ fn a_problem_is_listed_however_many_other_journeys_are_larger() {
         .summary(&[])
         .unwrap();
     assert_eq!(all["journeys"]["all"], 71);
-    assert_eq!(all["journeys"]["records"], 141);
+    assert_eq!(all["ends"], ends(141, 140, 0, 0, false));
     let list = all["journeys"]["list"].as_array().unwrap();
     assert_eq!(list.len(), 60);
     assert_eq!(list.iter().filter(|j| j["trouble"] == true).count(), 1);
@@ -3685,4 +3686,140 @@ fn a_followed_record_is_given_at_every_stage_it_came_to() {
     let ends = capture.follow(&[read]).unwrap();
     assert!(ends.as_array().unwrap().iter().all(|r| r["stage"] == "log"));
     assert!(capture.follow(&[]).is_none());
+}
+
+const KEYED: &[(&str, &str)] = &[("k", "string"), ("v", "int")];
+
+#[test]
+fn a_group_that_stops_takes_its_records_with_it() {
+    let nodes = [
+        source("a", KEYED),
+        "  - type: aggregate\n    name: g\n    input: a\n    config:\n      group_by: [k]\n      cxl: |\n        emit k = k\n        emit n = sum(v)\n".to_owned(),
+        step("d", "g", "filter n < 100\n        emit z = 10 / (n - 4)"),
+        sink("out", "d"),
+    ]
+    .concat();
+    let rows = "k,v\nx,1\nx,2\ny,4\nz,900\n";
+    let all = run(&listed(&pipeline(&nodes)), &[("a", rows)])
+        .summary(&[])
+        .unwrap();
+    // Group y stopped and group z was filtered out.
+    is(&all, "out", &[("written", 1)]);
+    assert_eq!(all["ends"], ends(4, 2, 0, 0, false));
+}
+
+#[test]
+fn records_that_cannot_be_followed_are_not_said_to_have_gone_through() {
+    // Both steps give the merge the same source records.
+    let nodes = [
+        source("a", KEYED),
+        step("t1", "a", "emit x = v"),
+        step("t2", "a", "emit x = v + 1"),
+        "  - type: merge\n    name: m\n    inputs: [t1, t2]\n    config: { mode: concat }\n"
+            .to_owned(),
+        step("d", "m", "filter x > 3\n        emit z = 10 / (x - 5)"),
+        sink("out", "d"),
+    ]
+    .concat();
+    let all = run(
+        &listed(&pipeline(&nodes)),
+        &[("a", "k,v\nx,1\nx,2\ny,4\nz,9\n")],
+    )
+    .summary(&[])
+    .unwrap();
+    assert_eq!(all["ends"], ends(4, 0, 0, 4, false));
+    let list = all["journeys"]["list"].as_array().unwrap();
+    assert!(list.iter().all(|j| j["sure"] == false));
+}
+
+#[test]
+fn a_record_written_once_went_through_whatever_its_other_ways() {
+    let nodes = [
+        source("a", KEYED),
+        step("few", "a", "filter v > 2"),
+        sink("out", "a"),
+        sink("some", "few"),
+    ]
+    .concat();
+    let all = run(&pipeline(&nodes), &[("a", "k,v\nx,1\ny,2\nz,3\n")])
+        .summary(&[])
+        .unwrap();
+    assert_eq!(all["ends"], ends(3, 3, 0, 0, true));
+
+    // Nothing reads the other branch.
+    let split = "  - type: route\n    name: r\n    input: a\n    config:\n      mode: exclusive\n      conditions: { hi: 'v > 2' }\n      default: rest\n";
+    let nodes = [source("a", KEYED), split.to_owned(), sink("out", "r.hi")].concat();
+    let all = run(&pipeline(&nodes), &[("a", "k,v\nx,1\ny,2\nz,3\n")])
+        .summary(&[])
+        .unwrap();
+    assert_eq!(all["ends"], ends(3, 1, 0, 0, true));
+}
+
+fn look_up(matches: &str, cxl: &str) -> String {
+    let nodes = [
+        source("a", KEYED),
+        source("b", &[("k", "string"), ("w", "int")]),
+        format!(
+            "  - type: combine\n    name: c\n    input: {{ l: a, r: b }}\n    config:\n      where: 'l.k == r.k'\n      match: {matches}\n      on_miss: skip\n      cxl: |\n        emit k = l.k\n        emit w = {cxl}\n      propagate_ck: driver\n"
+        ),
+        sink("out", "c"),
+    ];
+    listed(&pipeline(&nodes.concat()))
+}
+
+#[test]
+fn a_problem_beside_the_records_that_went_through_is_not_hidden() {
+    // A row that is only looked up could not be read.
+    let a = ("a", "k,v\nx,1\ny,2\n");
+    let all = run(
+        &look_up("first", "r.w"),
+        &[a, ("b", "k,w\nx,1\ny,2\nq,no\n")],
+    )
+    .summary(&[])
+    .unwrap();
+    assert_eq!(all["ends"], ends(2, 2, 0, 0, false));
+
+    // One of two rows that x matches gives no result.
+    let all = run(
+        &look_up("all", "6 / r.w"),
+        &[a, ("b", "k,w\nx,1\nx,0\ny,2\n")],
+    )
+    .summary(&[])
+    .unwrap();
+    assert_eq!(all["ends"], ends(2, 2, 0, 0, false));
+    let list = all["journeys"]["list"].as_array().unwrap();
+    assert!(
+        list.iter()
+            .all(|j| j["trouble"] == true || j["sure"] == false)
+    );
+
+    // What was looked up for some records is not known.
+    let capture = run(&look_up("first", "r.w"), &[a, ("b", "k,w\nx,1\n")]);
+    let read = clause(json!({"stage": "a", "record": 0}));
+    let one = capture.summary(&[read]).unwrap();
+    let followed: Vec<_> = (0..4)
+        .map(|i| one["stages"][i]["followed"] == true)
+        .collect();
+    assert_eq!(followed, [true, false, true, true]);
+}
+
+#[test]
+fn a_long_pipeline_still_tells_its_journeys() {
+    let mut nodes = source("a", KEYED);
+    let mut from = "a".to_owned();
+    for i in 0..89 {
+        let name = format!("f{i}");
+        nodes += &step(&name, &from, &format!("filter v > {i}"));
+        from = name;
+    }
+    nodes += &sink("out", &from);
+    let mut rows = String::from("k,v\n");
+    for i in 0..90 {
+        rows += &format!("k{i},{i}\n");
+    }
+    let all = run(&pipeline(&nodes), &[("a", &rows)])
+        .summary(&[])
+        .unwrap();
+    assert_eq!(all["journeys"]["all"], 90);
+    assert_eq!(all["ends"], ends(90, 1, 0, 0, true));
 }

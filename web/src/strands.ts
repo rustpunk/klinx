@@ -43,7 +43,7 @@ export function draw(stages: Counted[], journeys: Journey[], narrow = false): Dr
   });
   const rows = ways.map((w) => [...w.keys()].map((s) => row.get(s)!).sort((a, b) => a - b));
   const goes = (journey: number, from: Counted, to: Counted) =>
-    to.inputs.some((n) => !n.lookup && n.stage === from.name && ways[journey].has(to.name) && !!(n.port === null ? ways[journey].get(from.name) : ways[journey].get(from.name)?.has(`to:${n.port}`)));
+    to.inputs.some((n) => !n.lookup && n.stage === from.name && ways[journey].has(to.name) && [...(ways[journey].get(from.name) ?? [])].some((key) => from.outcomes.some((o) => o.key === key && !o.ends && (o.port ?? null) === n.port)));
   // Lines that leave first are on the right, so that they cross no others.
   // Those that end leave first of all.
   const right = (a: number, b: number) => {

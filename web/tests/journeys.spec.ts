@@ -1,12 +1,13 @@
 import type { Page } from "@playwright/test";
-import type { Counted, Journey } from "../src/api";
+import type { Counted, Ends, Journey } from "../src/api";
 import { draw, unitFor } from "../src/strands";
+import { tell, whole } from "../src/words";
 import { expect, test } from "./server";
 
 const outcome = (key: string, total: number, kind = "passed", ends = false) => ({ key, kind, total, shown: total, ends });
 const step = (name: string, kind: string, inputs: string[], outcomes: object[], more: object = {}) =>
   ({ name, kind, inputs: inputs.map((stage) => ({ stage, port: null, lookup: false })), outcomes, out: 0, supply: false, ...more }) as unknown as Counted;
-const way = (count: number, steps: [string, string | null][], trouble = false) => ({ key: steps.map((s) => s.join()).join(), start: steps[0][0], count, shown: count, trouble, way: steps }) as Journey;
+const way = (count: number, steps: [string, string | null][], trouble = false) => ({ key: steps.map((s) => s.join()).join(), start: steps[0][0], count, shown: count, trouble, sure: true, way: steps }) as Journey;
 
 const stages = [
   step("orders", "source", [], [outcome("ok", 20_000)]),
@@ -61,6 +62,41 @@ test("nothing is drawn when a step is listed before one that it reads", () => {
   expect(draw([stages[2], stages[0], stages[1], stages[3]], journeys)).toBeUndefined();
 });
 
+test("lines take only the connections that records took", () => {
+  const to = (port: string, n: number) => ({ ...outcome(`to:${port}`, n, "to"), port });
+  const drawing = draw(
+    [
+      step("a", "source", [], [outcome("ok", 4)]),
+      step("r", "cull", ["a"], [outcome("kept", 2), to("gone", 2)]),
+      step("t", "transform", [], [outcome("ok", 2)], { inputs: [{ stage: "r", port: "gone", lookup: false }] }),
+      step("m", "merge", ["r", "t"], [outcome("ok", 4)]),
+    ],
+    [way(2, [["a", "ok"], ["r", "kept"], ["m", "ok"]]), way(2, [["a", "ok"], ["r", "to:gone"], ["t", "ok"], ["m", "ok"]])],
+  )!;
+  const taken = (from: number, to: number) => drawing.segments.filter((s) => s.from === from && s.to === to).map((s) => s.journey);
+  expect([taken(1, 3), taken(1, 2), taken(2, 3)]).toEqual([[0, 0], [1, 1], [1, 1]]);
+});
+
+test("the headline claims no more than is known", () => {
+  const ends = (records: number, through: number, unmatched: number, lost: number, clean: boolean): Ends => ({ records, through, unmatched, lost, clean });
+  for (const [facts, says] of [
+    [ends(4, 4, 0, 0, true), "All 4 records go through without a problem"],
+    [ends(1, 1, 0, 0, true), "The record goes through without a problem"],
+    [ends(4, 2, 0, 0, true), "2 of 4 records go through"],
+    [ends(4, 4, 0, 0, false), "4 records go through, but priced had problems"],
+    [ends(4, 4, 1, 0, false), "4 records go through, 1 of them without a match"],
+    [ends(4, 0, 0, 4, false), "4 records were read, and they cannot be followed to the end"],
+    [ends(4, 1, 0, 3, true), "4 records were read, and 3 of them cannot be followed to the end"],
+    [ends(0, 0, 0, 0, true), "No records were read"],
+  ] as const)
+    expect(whole(facts, stages)).toBe(says);
+  // A way that leaves something open is not called free of problems.
+  const [open] = tell([{ ...journeys[0], sure: false }], stages);
+  expect(open.says(3)).toBe("3 records go to out");
+  const [lost] = tell([way(3, [["orders", "ok"], ["priced", null]])], stages);
+  expect(lost.says(3)).toBe("3 records go to priced, and cannot be followed past it");
+});
+
 const bar = (page: Page) => page.getByRole("region", { name: "Journeys" });
 const row = (page: Page, stage: string) => page.locator(".steps > li", { has: page.locator(".stage-name strong", { hasText: new RegExp(`^${stage}$`) }) });
 
@@ -101,6 +137,17 @@ test("one followed record says what each step made of it", async ({ page, demo }
   await expect(row(page, "orders").locator(".made")).toContainText("PROD-X");
   await expect(row(page, "normalize_fields").locator(".made")).toContainText("line_total199.98");
   await expect(row(page, "normalize_fields").locator(".made")).not.toContainText("PROD-X");
+});
+
+test("numbers of an earlier version are never the headline of a draft", async ({ page, demo }) => {
+  await page.goto(`${demo}/?pipeline=order_fulfillment.yaml`);
+  await expect(page.locator(".headline")).toBeVisible();
+  await page.route("**/demo/trial/start", (r) => r.fulfill({ status: 500, json: {} }));
+  await page.getByRole("button", { name: "Form", exact: true }).click();
+  await page.getByRole("radio", { name: /Leave the record out/ }).check();
+  await expect(page.locator(".run")).toContainText("The test did not run.");
+  await expect(page.locator(".run")).toContainText("The counts below are from an earlier version.");
+  await expect(page.locator(".headline")).toHaveCount(0);
 });
 
 test("a draft shows what its steps passed on before", async ({ page, demo }) => {
