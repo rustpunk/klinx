@@ -29,6 +29,10 @@ test("messages of the engine are said in plain words", () => {
   expect(says(`E200 CXL type error in "clean": cannot mix decimal and float without an explicit cast; field 'price' is declared as Decimal in schema but used as Float here`)).toBe(
     "clean mixes an exact decimal number, price, with one that is not exact. Turn one of them into the other, with .to_decimal() or .to_float().",
   );
+  expect(says(`E200 CXL type error in "clean": cannot mix decimal and float without an explicit cast; field 'a' is declared as Float in schema but used as Decimal here`)).toBe(
+    "clean mixes an exact decimal number with one that is not exact. Turn one of them into the other, with .to_decimal() or .to_float().",
+  );
+  expect(says(`E203 CXL name resolution failed in "clean": unknown vars key '$vars.limt'`)).toBe("clean uses the shared setting limt, which this pipeline does not have.");
   expect(says(`E001 duplicate node name: "clean"`)).toBe("Two steps are called clean. Give one of them another name.");
   expect(says(`E001 composition node "tidy": body file ./a.comp.yaml declares duplicate node name: "clean"`)).toBe("Two of the shared steps in tidy are called clean. Give one of them another name.");
   expect(says(`E202 CXL parse error in "clean": expected ')', got Newline`)).toBe("An expression in clean cannot be read. A closing bracket is missing.");
@@ -146,6 +150,23 @@ test("a formula tells nothing of a record that is left out", async ({ page, demo
   const box = page.getByLabel("Value of quantity");
   await box.fill("quantity * 100");
   await expect(page.locator(".formula", { has: box }).locator(".says")).toHaveText(/^Record 2: quantity (\d+) gives \1(00)$/);
+});
+
+test("a formula for a field that is set again later claims no result", async ({ page, demo }) => {
+  await page.route("**/demo/examples", async (r) => {
+    const reply = await r.fetch();
+    const all = (await reply.json()) as { document: { text: string } }[];
+    for (const { document } of all) document.text = document.text.replace(/^( +)emit line_total = quantity \* unit_price$/m, "$1emit line_total = quantity\n$&");
+    await r.fulfill({ json: all });
+  });
+  await form(page, demo, "normalize_fields");
+  const box = (n: number) => page.locator(".formula", { has: page.getByLabel("Value of line_total") }).nth(n);
+  await box(1).getByRole("textbox").focus();
+  await expect(box(1).locator(".says")).toHaveText("First record: quantity 5, unit_price 29.99 gives 149.95");
+  await box(0).getByRole("textbox").focus();
+  await expect(box(0).getByRole("group", { name: "Fields to use" })).toBeVisible();
+  await page.waitForTimeout(1000);
+  await expect(box(0).locator(".says")).toHaveText("");
 });
 
 test("a new field or step waits until its names are known", async ({ page, demo }) => {

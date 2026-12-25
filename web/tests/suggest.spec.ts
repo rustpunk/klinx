@@ -132,11 +132,14 @@ test("only names that the engine reads there are offered", () => {
   const line = (typed: string) => after("input: sales\n    config:", `\n      cxl: "let q = shop\\n${typed}`);
   expect(line("emit s")).toBeUndefined();
   expect(line("emit a = s")).toEqual(["shop", "price", "q", "$vars.limit"]);
+  // YAML takes these for true or false.
+  const short = (step: string) => (step === "find" ? [{ name: "n" }, { name: "no" }, { name: "note" }] : fieldsOf(step));
+  expect(offers(FILE.slice(0, FILE.indexOf("group_by: [") + 11) + "no", read(FILE)!, short, true)?.names.map((n) => n.name)).toEqual(["note"]);
   // Words of the language, although a field has that name.
   const own = (step: string) => (step === "sales" ? [...FIELDS.sales, { name: "match" }, { name: "by" }] : fieldsOf(step));
   expect(offers(FILE.slice(0, FILE.indexOf("emit code = ") + 12) + "s", read(FILE)!, own, false)?.names.map((n) => n.name)).toEqual(["shop", "price", "half", "$vars.limit"]);
   // Where a module or a new name belongs, and settings with fixed words.
-  for (const typed of ["use s", "emit each s"]) expect(after("emit code = shop", `\n        ${typed}`), typed).toBeUndefined();
+  for (const typed of ["use s", "emit each s", "emit a = [1 for s", "emit a = [sh for sh in shop.split(1) if sh", "distinct s"]) expect(after("emit code = shop", `\n        ${typed}`), typed).toBeUndefined();
   const each = "\n        emit each one in shop.split(1) {\n          ";
   expect(after("emit code = shop", `${each}emit a = o`)).toContain("one");
   expect(after("emit code = shop", `${each}emit a = one\n        }\n        emit b = o`)).not.toContain("one");

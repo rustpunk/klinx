@@ -5,7 +5,7 @@ import { kindOf } from "./faults";
 import { TOTALS, following, nameable, reserved } from "./pipeline";
 import type { Pipeline } from "./pipeline";
 import { APART, BY_FIELD, CXL, FIELDS, GROUPS } from "./renames";
-import { at } from "./yaml";
+import { at, scalar } from "./yaml";
 import { KINDS } from "./words";
 
 export type Field = { name: string; type?: string };
@@ -95,7 +95,8 @@ function placed(before: string[]): Place | undefined {
   return { step: says("name"), kind: says("type"), keys, value, above, block };
 }
 
-const plain = (name: string) => /^[A-Za-z_][\w-]*$/.test(name);
+/** YAML reads some names as something else, such as no, without quotes. */
+const plain = (name: string) => /^[A-Za-z_][\w-]*$/.test(name) && scalar(name) === name;
 
 /** Whether something is typed between the brackets of a total. */
 function totalled(lead: string) {
@@ -141,7 +142,7 @@ export function offers(before: string, pipeline: Pipeline, fieldsOf: (step: stri
     const word = /[\w$.]*$/.exec(code)![0];
     const lead = code.slice(0, code.length - word.length);
     // In a text, in a comment, in a number, or where a new name is given.
-    if (/["'#]/.test(code) || /^[\d.]/.test(word) || /(^|[\s;{])(emit|let|each|use|as)\s+$/.test(lead)) return;
+    if (/["'#]/.test(code) || /^[\d.]/.test(word) || /(^|[\s;{])(emit|let|each|use|as|for)\s+$/.test(lead)) return;
     if (!asked && key === "cxl" && !lead.trim()) return;
     const names: Offer[] = [];
     // The statement that is being written, and what stands above it.
@@ -150,6 +151,8 @@ export function offers(before: string, pipeline: Pipeline, fieldsOf: (step: stri
     const own = [lead];
     while (!begins(own[0]) && above.length) own.unshift(above.pop()!);
     const now = own.join("\n");
+    // Only a certain word can stand here.
+    if (/^\s*distinct\s*$/.test(now)) return;
     // Outside its totals a group has only the values that make it.
     const by = at(step.config, kind === "cull" ? "partition_by" : "group_by");
     const grouped = ((kind === "aggregate" && key === "cxl" && !/^\s*(let|filter)\b/.test(now)) || key === "drop_group_when") && !totalled(now);
@@ -160,7 +163,7 @@ export function offers(before: string, pipeline: Pipeline, fieldsOf: (step: stri
     if (kind === "combine") for (const i of step.inputs) names.push(...fieldsOf(i.stage).filter(fits).map((f) => ({ ...told(f), name: `${i.role ?? i.stage}.${f.name}` })));
     else names.push(...arriving.filter(fits).map(told));
     // A name may be complete although it cannot be used here.
-    const known = arriving.map((f) => f.name);
+    const known = [...arriving.map((f) => f.name), ...[...now.matchAll(/\bfor\s+([A-Za-z_]\w*)/g)].map((m) => m[1])];
     above.forEach((line, i) => {
       const [, how, each] = /^\s*(let|emit(?:\s+each)?)\s+([A-Za-z_]\w*)\b/.exec(line) ?? [];
       if (!how) return;

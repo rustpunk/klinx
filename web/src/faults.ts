@@ -81,6 +81,8 @@ export function fault(message: string, arriving: (step: string) => string[] = ()
   const raw = { step, first, says: reason(line) };
   if (code === "E203" && step) {
     const names = [...new Set([...rest.matchAll(/unresolved identifier '([^']+)'/g)].map((m) => m[1]))];
+    const settings = [...new Set([...rest.matchAll(/unknown vars key '\$vars\.([^']+)'/g)].map((m) => m[1]))];
+    if (!names.length && settings.length) return { step, first, says: `${step} uses ${settings.length === 1 ? "the shared setting" : "the shared settings"} ${list(settings)}, which this pipeline does not have.` };
     if (!names.length) return raw;
     const close = names.length === 1 ? meant(names[0], arriving(step)) : undefined;
     return { step, first, names, says: `${step} uses ${list(names)}, which no step before it provides.${close ? ` Did you mean ${close}?` : ""}` };
@@ -88,7 +90,7 @@ export function fault(message: string, arriving: (step: string) => string[] = ()
   if (code === "E200" && step) {
     // Both are numbers in plain words, so the way out has to say more.
     if (/cannot mix decimal and float/.test(rest)) {
-      const name = /field '([^']+)' is declared as/.exec(rest)?.[1];
+      const name = /field '([^']+)' is declared as (?:Nullable\()?Decimal\b/.exec(rest)?.[1];
       return { step, first, names: name ? [name] : undefined, any: true, says: `${step} mixes an exact decimal number${name ? `, ${name},` : ""} with one that is not exact. Turn one of them into the other, with .to_decimal() or .to_float().` };
     }
     const used = /field '([^']+)' is declared as ([\w()]+) in schema but used as ([\w()]+) here/.exec(rest);

@@ -128,6 +128,7 @@ export function Formula({
   fine,
   settings,
   placeholder,
+  again = false,
   children,
   ...reading
 }: Reading & {
@@ -151,6 +152,8 @@ export function Formula({
   /** The names of the settings of the pipeline. */
   settings: string[];
   placeholder?: string;
+  /** The step sets the field once more later, so what it ends up with is not from here. */
+  again?: boolean;
   children?: (value: string) => ReactNode;
 }) {
   const id = useId();
@@ -265,7 +268,7 @@ export function Formula({
         }}
       />
       <span id={`${id}-says`} role="status" className="says">
-        {bad && (now.trim() || !live) ? <span className="problem-text">{bad}</span> : told ? <span className="problem-text">{told}</span> : held || (live && unsure) ? <span className="hint">Checking this before it is applied…</span> : open && tried?.sample ? <First sample={tried.sample} source={now} name={name} {...reading} /> : null}
+        {bad && (now.trim() || !live) ? <span className="problem-text">{bad}</span> : told ? <span className="problem-text">{told}</span> : held || (live && unsure) ? <span className="hint">Checking this before it is applied…</span> : open && tried?.sample && !again ? <First sample={tried.sample} source={now} name={name} {...reading} /> : null}
       </span>
       {children?.(now)}
       {open && (

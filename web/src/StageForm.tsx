@@ -172,6 +172,7 @@ function Fields_({ props, group = false }: { props: FormProps; group?: boolean }
                 {...reading}
                 group={group}
                 taken={lets(s)}
+                again={all.slice(all.indexOf(s) + 1).some((next) => next.word === "emit" && next.name === s.name)}
                 onApply={(next) => put(s, `emit ${s.name} = ${next}`)}
               />
             )}
