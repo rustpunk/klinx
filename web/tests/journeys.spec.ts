@@ -58,6 +58,28 @@ test("a looked-up source that is also read has a line to where it is looked up",
   expect(drawing.supplies).toMatchObject([{ from: 1, to: 2 }]);
 });
 
+test("records that stop at a step that is only looked up are drawn to there", () => {
+  const drawing = draw(
+    [
+      step("a", "source", [], [outcome("ok", 4)]),
+      step("p", "transform", ["a"], [outcome("ok", 3), outcome("bad", 1, "stopped", true)], { supply: true }),
+      step("q", "transform", ["p"], [outcome("ok", 3)], { supply: true }),
+      step("c", "combine", [], [outcome("ok", 4)], {
+        inputs: [
+          { stage: "a", port: null, lookup: false },
+          { stage: "q", port: null, lookup: true },
+        ],
+      }),
+    ],
+    [way(3, [["a", "ok"], ["p", "ok"], ["q", "ok"], ["c", "ok"]]), way(1, [["a", "ok"], ["p", "bad"], ["c", "ok"]], true)],
+  )!;
+  const into = (row: number) => drawing.segments.filter((s) => s.to === row).map((s) => s.journey).sort();
+  expect([into(1), into(2), into(3)]).toEqual([[0, 0, 0, 1], [0, 0, 0], [0, 0, 0, 1]]);
+  expect(drawing.stubs).toMatchObject([{ row: 1, journey: 1, stopped: true }]);
+  expect(drawing.supplies).toMatchObject([{ from: 2, to: 3 }]);
+  expect(drawing.stations).toHaveLength(4);
+});
+
 test("the lines fit beside the steps on a phone", () => {
   const drawing = draw(stages, journeys, true)!;
   expect(drawing.width).toBeLessThanOrEqual(80);

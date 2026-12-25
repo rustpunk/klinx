@@ -41,6 +41,8 @@ export function draw(stages: Counted[], journeys: Journey[], narrow = false): Dr
     for (const [stage, outcome] of j.way) way.set(stage, (way.get(stage) ?? new Set()).add(outcome));
     return way;
   });
+  // What is only looked up has no lines, unless records with a journey come to it.
+  const beside = stages.map((s) => s.supply && !ways.some((w) => w.has(s.name)));
   const rows = ways.map((w) => [...w.keys()].map((s) => row.get(s)!).sort((a, b) => a - b));
   const goes = (journey: number, from: Counted, to: Counted) =>
     to.inputs.some((n) => !n.lookup && n.stage === from.name && ways[journey].has(to.name) && [...(ways[journey].get(from.name) ?? [])].some((key) => from.outcomes.some((o) => o.key === key && !o.ends && (o.port ?? null) === n.port)));
@@ -79,12 +81,12 @@ export function draw(stages: Counted[], journeys: Journey[], narrow = false): Dr
   };
 
   for (const [at, stage] of stages.entries()) {
-    if (stage.supply) {
-      const main = stage.inputs.map((n) => row.get(n.stage)!).find((p) => stages[p].supply);
+    if (beside[at]) {
+      const main = stage.inputs.map((n) => row.get(n.stage)!).find((p) => beside[p]);
       supplied.set(at, main === undefined ? supplied.size : supplied.get(main)!);
       continue;
     }
-    if (stages.some((s) => s.inputs.some((n) => n.lookup && n.stage === stage.name))) supplied.set(at, supplied.size);
+    if (stages.some((s, to) => s.inputs.some((n) => (n.lookup || beside[to]) && n.stage === stage.name))) supplied.set(at, supplied.size);
     const later = stages.slice(at + 1);
     const arriving: (Line & { was: number; from: number })[] = [];
     let stays = false;
@@ -135,10 +137,10 @@ export function draw(stages: Counted[], journeys: Journey[], narrow = false): Dr
   const track = new Map([...new Set(supplied.values())].map((lane, i) => [lane, fit(most) + (narrow ? 10 + i * 5 : 26 + i * 14)]));
   for (const [from, lane] of supplied)
     for (const [to, stage] of stages.entries())
-      if (stage.inputs.some((n) => n.stage === stages[from].name && (n.lookup || stages[from].supply))) {
+      if (stage.inputs.some((n) => n.stage === stages[from].name && (n.lookup || beside[from] || beside[to]))) {
         const x = track.get(lane)!;
         const station = out.stations.find((s) => s.row === to);
-        out.supplies.push({ from, to, x, end: stage.supply || !station ? track.get(supplied.get(to) ?? lane)! : fit(station.to) });
+        out.supplies.push({ from, to, x, end: beside[to] || !station ? track.get(supplied.get(to) ?? lane)! : fit(station.to) });
       }
   return {
     ...out,
