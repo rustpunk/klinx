@@ -219,6 +219,8 @@ export function Graph({
               const { x, y } = box(stage.name);
               const c = counted.get(stage.name);
               const lost = filtered && c?.followed === false;
+              const none = filtered && !lost && !!c && !c.outcomes.some((o) => o.shown);
+              const blank = lost ? LOST : none ? "None of the chosen records came here." : "";
               const mark = marks.get(stage.name);
               const on = stage.name === selected;
               const onPath = path?.fields.has(stage.name) || !!notes.length || path?.deciders.has(stage.name);
@@ -233,10 +235,10 @@ export function Graph({
                   <button className="card-head" style={{ height: HEAD }} aria-pressed={on} onClick={() => onSelect(stage)} onKeyDown={(e) => move(e, i)}>
                     <span>
                       <strong title={stage.name}>{breaks(stage.name)}</strong>
-                      {lost ? (
-                        <span className="number" title={LOST}>
+                      {blank ? (
+                        <span className="number" title={blank}>
                           <span aria-hidden="true">–</span>
-                          <span className="visually-hidden">. {LOST}</span>
+                          <span className="visually-hidden">. {blank}</span>
                         </span>
                       ) : (
                         c && (

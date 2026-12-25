@@ -9,7 +9,7 @@ import type { DecorationSet } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
 import type { Counted } from "./api";
 import type { Pipeline } from "./pipeline";
-import { count, doubt, isProblem, outcome } from "./words";
+import { LOST, doubt, isProblem, tally } from "./words";
 
 export type Problem = { from: number; to: number; message: string };
 type Notes = { selected: string; pipeline?: Pipeline; counted: Map<string, Counted>; stale: boolean; problems: Problem[] };
@@ -20,7 +20,7 @@ class CountsWidget extends WidgetType {
     super();
   }
   private get key() {
-    return `${this.stale}${doubt(this.stage)}${this.stage.outcomes.map((o) => `${o.key}${o.shown}/${o.total}`).join()}`;
+    return `${this.stale}${this.stage.followed}${doubt(this.stage)}${this.stage.outcomes.map((o) => `${o.key}${o.shown}/${o.total}`).join()}`;
   }
   eq(other: CountsWidget) {
     return other.key === this.key;
@@ -28,12 +28,17 @@ class CountsWidget extends WidgetType {
   toDOM() {
     const row = document.createElement("div");
     row.className = `cm-counts ${this.stale ? "stale" : ""}`;
+    if (this.stage.followed === false) {
+      row.append(LOST);
+      return row;
+    }
     for (const o of this.stage.outcomes) {
       const part = document.createElement("span");
-      if (isProblem(o)) part.className = "bad";
+      const { n: number, says, rest } = tally(o, this.stage.kind, true);
+      if (isProblem(o) && o.shown) part.className = "bad";
       const n = document.createElement("strong");
-      n.textContent = o.shown === o.total ? count(o.total) : `${count(o.shown)} of ${count(o.total)}`;
-      part.append(n, ` ${outcome(o, this.stage.kind)}`);
+      n.textContent = number;
+      part.append(n, ` ${says}${rest && `, ${rest}`}`);
       row.append(part);
     }
     const why = doubt(this.stage);

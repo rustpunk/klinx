@@ -183,6 +183,27 @@ export function outcome(o: Outcome, kind: string): string {
   return kind === "cull" ? "kept" : "passed";
 }
 
+/** What happened at a stage, for those chosen and for the others. */
+export function tally(o: Outcome, kind: string, filtered: boolean): { n: string; says: string; rest: string } {
+  const others = o.total - o.shown;
+  if (!filtered || !others) return { n: count(o.total), says: outcome(o, kind), rest: "" };
+  const other = others === 1 ? "other" : "others";
+  if (o.shown) return { n: count(o.shown), says: outcome({ ...o, total: o.shown }, kind), rest: `${count(others)} ${other}` };
+  if (o.kind === "unmatched") return { n: count(others), says: `${other} found no match`, rest: "" };
+  return { n: count(others), says: o.kind === "groups" ? `other ${outcome(o, kind)}` : `${other} ${outcome(o, kind)}`, rest: "" };
+}
+
+/** How many of the records that were read are chosen, where that is known. */
+export function chosen(stages: Counted[]): { shown: number; total: number } | undefined {
+  const sum = (of: Counted[], key: "shown" | "total") => of.flatMap((s) => s.outcomes).reduce((n, o) => n + o[key], 0);
+  const read = stages.filter((s) => s.kind === "source" && !s.supply);
+  if (read.some((s) => s.followed === false)) return;
+  const shown = sum(read, "shown");
+  // Records that are only looked up can be chosen too.
+  if (!shown && sum(stages, "shown")) return;
+  return { shown, total: sum(read, "total") };
+}
+
 export const LOST = "Records cannot be followed here from these conditions.";
 
 /** Why the counts of a stage are not the whole story, if they are not. */
@@ -365,6 +386,7 @@ export function tell(journeys: Journey[], stages: Counted[]): Told[] {
 export function whole({ records, through, unmatched, lost, stopped, clean }: Ends, stages: Counted[]) {
   if (!records) return "No records were read";
   const noun = records === 1 ? "record" : "records";
+  if (!through && !lost && records === 1 && clean) return "The record does not go through";
   if (through === records && clean) return records === 1 ? "The record goes through without a problem" : `All ${count(records)} records go through without a problem`;
   const at = (kind: Outcome["kind"]) => {
     const steps = stages.filter((s) => s.outcomes.some((o) => o.kind === kind && o.total > 0)).map((s) => s.name);
@@ -388,7 +410,10 @@ export function whole({ records, through, unmatched, lost, stopped, clean }: End
     return wrong.length ? `${said}. ${wrong.join(" and ").replace(/^./, (c) => c.toUpperCase())}` : said;
   }
   const start = through === records ? count(records) : `${count(through)} of ${count(records)}`;
-  const goes = `${start} ${noun} ${through === 1 ? "goes" : "go"} through`;
-  if (without) return `${goes}${without === through ? " without a match" : `, ${count(without)} of them without a match`}${but}`;
+  const goes = `${start} ${noun} ${through === 1 || records === 1 ? "goes" : "go"} through`;
+  // A group without a match counts here for all of its records, so the numbers
+  // can agree by chance. The steps are named then.
+  const step = stages.some((s) => s.kind === "aggregate") ? ` at ${at("unmatched")}` : "";
+  if (without) return `${goes}${without === through ? " without a match" : `, ${count(without)} of them without a match`}${step}${but}`;
   return goes + but;
 }
