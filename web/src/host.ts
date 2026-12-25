@@ -1,5 +1,5 @@
 // Where pipelines come from: the bundled demo, or a signed-in workspace.
-import { Failed, post } from "./api";
+import { Failed, patient, post } from "./api";
 import type { Channel, ChannelPage, ChannelTurn, Clause, Compiled, Document, Id, Ref, Refused, SchemaCheck, Trial } from "./api";
 import type { Schemas } from "./schemas";
 
@@ -103,9 +103,10 @@ export function host(demo: boolean): Host {
       return documents[0]?.text ?? null;
     },
     check: ({ document, git_ref }, draft, signal) => post("schema-check", { document: document.id, git_ref: git_ref ?? undefined, path: document.id.path, ...draft }, signal),
-    channels: ({ document, git_ref }, query, signal) => post("channels", { document: document.id, git_ref: git_ref ?? undefined, query }, signal),
+    // Reading thousands of channels for the first time keeps the server busy.
+    channels: ({ document, git_ref }, query, signal) => patient(() => post("channels", { document: document.id, git_ref: git_ref ?? undefined, query }, signal)),
     checkChannels: ({ document }, text, schemas, query, signal) => post("channel-check", { document: document.id, text, schemas, query }, signal),
-    channel: ({ document, git_ref }, id) => post("channel", { document: document.id, git_ref: git_ref ?? undefined, id }),
+    channel: ({ document, git_ref }, id) => patient(() => post("channel", { document: document.id, git_ref: git_ref ?? undefined, id })),
     saveChannel: ({ document }, id, text, hash) => post("channel-save", { document: document.id, id, text, expected: hash === null ? "create" : { match: hash } }),
     createChannel: ({ document }, id, labels) => post("channel-create", { document: document.id, id, labels }),
     start: ({ document, channel, channel_text }, text, inputs, schemas, signal) =>

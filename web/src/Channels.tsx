@@ -167,7 +167,8 @@ export function ChooseChannel({ host, opened, chosen, onChoose, onCheck, onClose
             setProblem(explain(e));
             setBusy(false);
           }),
-      page ? 200 : 0,
+      // Not one request for every letter, also while the first list is read.
+      page || words ? 200 : 0,
     );
     return () => {
       clearTimeout(wait);

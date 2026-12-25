@@ -168,7 +168,7 @@ test("an entry of the workspace file that leads nowhere is named", async ({ page
     writeFileSync(file("clinker.toml"), readFileSync(file("clinker.toml"), "utf8").replace("[catalog.channels]", 'weekly = "weekly.yaml"\n[catalog.channels]'));
     await page.getByRole("button", { name: "Choose a channel", exact: true }).click();
     const dialog = page.getByRole("dialog");
-    await expect(dialog).toContainText("clinker.toml lists the pipeline weekly, but there is nothing at weekly.yaml. Clinker starts no run in this workspace until");
+    await expect(dialog).toContainText("clinker.toml lists the pipeline weekly, but there is nothing at weekly.yaml. Clinker starts no run in this workspace until", { timeout: 20_000 });
     await expect(dialog.getByRole("status")).toHaveText("5,000 channels");
     await accessible(page, "channels of a workspace that cannot run");
     // The engine counts every entry, and refuses a file with more than this.
@@ -511,7 +511,22 @@ test("a value of a channel changes only its own characters", () => {
   expect(give("channel:\n\ttarget: daily\n", least, "3")).toBeUndefined();
 });
 
+test("a list of channels waits for a busy server", async ({ page }) => {
+  test.setTimeout(90_000);
+  await workspace(page, async () => {
+    let refused = 0;
+    await page.route("**/api/v1/channels", (route) => (refused < 3 ? (refused++, route.fulfill({ status: 503, json: {} })) : route.continue()));
+    await page.getByRole("button", { name: "Choose a channel", exact: true }).click();
+    const dialog = page.getByRole("dialog");
+    await page.keyboard.type("4001");
+    await expect(dialog.getByRole("status")).toHaveText("1 of 5,000 channels", { timeout: 60_000 });
+    await expect(dialog.getByRole("alert")).toHaveCount(0);
+    expect(refused).toBe(3);
+  });
+});
+
 test("the keyboard keeps its place when a channel is chosen and left", async ({ page }) => {
+  test.setTimeout(90_000);
   await workspace(page, async () => {
     const about = page.getByRole("region", { name: "Channel", exact: true });
     const choose = page.getByRole("button", { name: "Choose a channel", exact: true });

@@ -10,6 +10,20 @@ export class Failed extends Error {
   }
 }
 
+export const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
+
+/** Ask again while the server is busy with other work, for some seconds. */
+export async function patient<T>(ask: () => Promise<T>): Promise<T> {
+  for (let tries = 1; ; tries++) {
+    try {
+      return await ask();
+    } catch (e) {
+      if (!(e instanceof Failed && e.status === 503) || tries === 40) throw e;
+    }
+    await sleep(500);
+  }
+}
+
 export async function post<T>(path: string, body: unknown = {}, signal?: AbortSignal): Promise<T> {
   const response = await fetch(`/api/v1/${path}`, {
     method: "POST",

@@ -2,7 +2,7 @@
 // compiles it for a few at a time, so thousands are checked while the user goes
 // on working, and closing the page ends it.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Failed } from "./api";
+import { Failed, sleep } from "./api";
 import type { ChannelFinding } from "./api";
 import { explain } from "./host";
 import type { ChannelQuery, Host, Opened } from "./host";
@@ -24,7 +24,6 @@ type State = {
   after?: string;
 };
 
-const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
 /** Add what one reply found to what is known. */
 export function merge(all: ChannelFinding[], next: ChannelFinding[]): ChannelFinding[] {
