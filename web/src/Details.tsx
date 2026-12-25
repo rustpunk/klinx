@@ -3,7 +3,7 @@ import type { Clause, Counted, Effect, Groups, Outcome, Record_, Row, Rows, Tota
 import { diff } from "./diff";
 import type { Host, Opened } from "./host";
 import { Pager, Pick } from "./parts";
-import { expressions } from "./lineage";
+import { expressions, uses } from "./lineage";
 import type { Path, Pin, View } from "./lineage";
 import { driver, rewritten, unread } from "./pipeline";
 import type { Pipeline, Stage } from "./pipeline";
@@ -418,12 +418,7 @@ export function FieldsLens({
     return from ? { stage: from.stage, field } : body ? { made: body } : undefined;
   };
   const rows = names.map((name) => {
-    const out = view?.field_edges.filter((e) => e.from_node === at && e.from_field === name && !e.to_field.startsWith("$")) ?? [];
-    // The same field can feed a later stage in several ways. Name each once.
-    const uses = new Map<string, string[]>();
-    for (const e of out)
-      if (e.kind !== "passthrough") uses.set(label(e.to_node), [...new Set([...(uses.get(label(e.to_node)) ?? []), e.to_field])]);
-    return { name, from: origin(name), uses: [...uses] };
+    return { name, from: origin(name), uses: view ? uses(view, at, name, pipeline) : [] };
   });
   return (
     <>
@@ -432,7 +427,7 @@ export function FieldsLens({
         <h2>
           {count(names.length)} {names.length === 1 ? "field" : "fields"} at {stage.name}
         </h2>
-        <p className="hint">Where each field comes from, and what later steps make from it. Select a field to follow it through the whole pipeline.</p>
+        <p className="hint">Where each field comes from, and what the next steps do with it. Select a field to follow it through the whole pipeline.</p>
       </div>
       <div className="table" tabIndex={0} role="region" aria-label={`Fields at ${stage.name}`}>
         <table className="fields">
@@ -440,7 +435,7 @@ export function FieldsLens({
             <tr>
               <th scope="col">field</th>
               <th scope="col">comes from</th>
-              <th scope="col">later used for</th>
+              <th scope="col">in the next steps</th>
             </tr>
           </thead>
           <tbody>
@@ -465,10 +460,9 @@ export function FieldsLens({
                 </td>
                 <td>
                   {r.uses.length ? (
-                    r.uses.map(([to, fields]) => (
+                    r.uses.map(({ to, says }) => (
                       <button key={to} className="link block" onClick={() => onSelect(to)}>
-                        {to}: {fields.slice(0, 4).join(", ")}
-                        {fields.length > 4 && ` and ${fields.length - 4} more`}
+                        {to}: {says}
                       </button>
                     ))
                   ) : (

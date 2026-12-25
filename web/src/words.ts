@@ -226,6 +226,12 @@ export function repeated(stages: Counted[], failed = false): Set<string> {
 export const doubled = ({ name, kind, inputs }: Counted, copies: Set<string>) =>
   copies.has(name) || (kind === "aggregate" && inputs.some((i) => !i.lookup && copies.has(i.stage)));
 
+/** The step that a failed run names as the one it failed at. */
+export function broke(failure: string, stages: string[]) {
+  const named = /\b(?:source|combine|transform|aggregate|aggregation|route|merge|cull|reshape|envelope|sink|output|node|composition)[ =:]+["'`]?([\w.-]*\w)/i.exec(failure.split("\n")[0])?.[1];
+  return stages.find((s) => s === named);
+}
+
 /** What happened at a stage, for those chosen and for the others. `twice` says
  * that one record can be counted there several times. */
 export function tally(o: Outcome, { kind }: Counted, filtered: boolean, twice = false): { n: string; says: string; rest: string } {

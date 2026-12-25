@@ -122,6 +122,23 @@ export function how(path: Path, stage: Stage, field: string): string {
   return names.length === 1 && expression ? `was ${names[0]}` : `made from ${list(names)}`;
 }
 
+/** What the next steps do with a field: the fields they make from its value, or
+ * what it decides there. Where they do neither, it only goes on. */
+export function uses(view: View, at: number, field: string, pipeline: Pipeline): { to: string; says: string }[] {
+  const all = new Map<number, FieldEdge[]>();
+  for (const e of view.field_edges) if (e.from_node === at && e.from_field === field) all.set(e.to_node, [...(all.get(e.to_node) ?? []), e]);
+  return [...all].map(([to, edges]) => {
+    const { id } = view.stages[to];
+    const stage = pipeline.stages.find((s) => s.name === id);
+    const made = [...new Set(edges.filter((e) => e.kind !== "passthrough" && !DECIDES.has(e.kind) && !e.to_field.startsWith("$")).map((e) => e.to_field))];
+    const kinds = [...new Set(edges.filter((e) => DECIDES.has(e.kind)).map((e) => e.kind))];
+    const none: Path = { values: [], decisions: kinds.map((kind) => ({ from: view.stages[at].id, field, to: id, kind })), fields: new Map(), deciders: new Map(), unwritten: new Map(), unsure: false };
+    const decides = stage ? decided(none, stage) : [];
+    const parts = [made.length ? `${list(made.slice(0, 4))}${made.length > 4 ? ` and ${made.length - 4} more` : ""}` : "", ...decides.map((d) => (d.startsWith(field) ? d : d.replace(/^./, (c) => c.toLowerCase())))].filter(Boolean);
+    return { to: id, says: parts.join(". ") || "goes on as it is" };
+  });
+}
+
 /** What the fields of a path decide at a stage, in words. */
 export function decided(path: Path, stage: Stage): string[] {
   const by = new Map<string, string[]>();

@@ -1,26 +1,47 @@
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent, PointerEvent } from "react";
-import type { Counted } from "./api";
+import type { Counted, Outcome } from "./api";
 import { CARD, PORT, arrange, thread } from "./layout";
 import type { Wire } from "./layout";
 import { decided, how } from "./lineage";
 import type { Path, Pin } from "./lineage";
 import type { Pipeline, Stage } from "./pipeline";
 import type { Mark } from "./Steps";
-import { LOST, absent, count, does, doubt, hasProblem, list } from "./words";
+import { LOST, absent, broke, count, does, doubt, hasProblem, isProblem, list, doubled, tally } from "./words";
 
-const HEAD = 2 * PORT;
 const ROW = 28;
 const TALL = 44;
+/** What fits beside the edges of a card, for the room to keep for its texts. */
+const LETTERS = 30;
+/** The same for a name in large letters. */
+const WIDE = 14;
 /** Fields a card lists before it offers the rest. */
 const SOME = 6;
 /** The smallest a graph is drawn unless all of it is asked for. Smaller is hard to read, and to hit. */
 const LEGIBLE = 0.9;
 /** Below this only the names are drawn, larger. */
 const FAR = 0.65;
+/** The least height of the frame. */
+const LOW = 220;
 
 type Line = { field: string; says: string; role?: "value" | "decides"; top: number; height: number };
-type Card = { stage: Stage; lines: Line[]; notes: string[]; more: number; height: number };
+/** What became of the records at a step, or a branch whose records are not counted. */
+type Row = { key: string; port?: string; outcome?: Outcome; n?: string; says: string; rest: string; bad: boolean; top: number; height: number };
+type Card = { stage: Stage; head: number; about: string; said: { text: string; bad: boolean; height: number }[]; rows: Row[]; lines: Line[]; notes: string[]; more: number; height: number };
+
+/** The lines a name takes in large letters, broken after its underscores. */
+const nameLines = (name: string) => {
+  let [n, left] = [1, WIDE];
+  for (const { length } of name.split(/(?<=_)/)) {
+    if (length > left && left < WIDE) [n, left] = [n + 1, WIDE];
+    n += Math.ceil(length / WIDE) - 1;
+    left -= length > WIDE ? length % WIDE : length;
+  }
+  return n;
+};
+
+/** The room for a text that may go on over some lines. */
+const room = (text: string, most: number) => 10 + 18 * Math.min(most, Math.ceil(text.length / LETTERS));
 
 /** A long name may go on a second line after an underscore. */
 const breaks = (name: string) =>
@@ -31,18 +52,36 @@ const breaks = (name: string) =>
     </Fragment>
   ));
 
+const SIDES = [
+  ["left", "to the left", -1, 0],
+  ["above", "above", 0, -1],
+  ["below", "below", 0, 1],
+  ["right", "to the right", 1, 0],
+] as const;
+
+/** The mark of a problem, beside its words. */
+const Cross = () => (
+  <svg aria-hidden="true" className="cross" width="11" height="11" viewBox="0 0 12 12">
+    <path d="M2 2l8 8M10 2l-8 8" />
+  </svg>
+);
+
 export function Graph({
   pipeline,
   counted,
   filtered,
   stale,
+  failure,
+  copies,
   certain,
   selected,
+  picked,
   marks,
   fieldsOf,
   pin,
   path,
   onSelect,
+  onOutcome,
   onPin,
 }: {
   pipeline: Pipeline;
@@ -50,22 +89,40 @@ export function Graph({
   /** Only some records are asked for. */
   filtered: boolean;
   stale: boolean;
+  /** What stopped the run that the counts are from, if something did. */
+  failure?: string | null;
+  /** The steps where one record can be counted several times. */
+  copies: Set<string>;
   /** No chosen record came to a step that counts none. */
   certain: boolean;
   selected: string;
+  /** The number that was chosen, if one was. */
+  picked?: { stage: string; outcome: string };
   marks: Map<string, Mark>;
   fieldsOf: (stage: string) => { name: string }[];
   pin?: Pin;
   path?: Path;
   onSelect: (stage: Stage) => void;
+  onOutcome: (stage: Stage, key: string) => void;
   onPin: (pin: Pin) => void;
 }) {
   const [every, setEvery] = useState(false);
   const [full, setFull] = useState<string[]>([]);
   const [whole, setWhole] = useState(false);
 
-  const { cards, drawing } = useMemo(() => {
+  const at = useMemo(() => (failure ? broke(failure, pipeline.stages.map((s) => s.name)) : undefined), [failure, pipeline]);
+  const measure = useCallback((far: boolean) => {
     const cards = pipeline.stages.map((stage): Card => {
+      const c = counted.get(stage.name);
+      const mark = marks.get(stage.name);
+      const lost = filtered && c?.followed === false;
+      const about = mark?.idle ?? does(stage, pipeline);
+      const said: Card["said"] = [];
+      const say = (text: string, bad: boolean, most: number) => said.push({ text, bad, height: far ? 0 : room(text, most) });
+      if (mark?.problem) say(mark.problem, true, 4);
+      if (stage.name === at) say("The run failed here.", true, 1);
+      else if (failure && !c) say("The run failed before this was finished.", false, 2);
+      if (lost) say(LOST, false, 3);
       const values = path?.fields.get(stage.name) ?? [];
       const deciders = path?.deciders.get(stage.name) ?? [];
       const on = [...values, ...deciders];
@@ -76,7 +133,21 @@ export function Graph({
       const some = path ? 0 : SOME;
       const shown = open || (some && all.length <= some + 1) ? all : all.filter((f, i) => i < some || on.includes(f));
       const notes = path ? decided(path, stage) : [];
-      let y = HEAD + notes.length * ROW;
+      // Far away, a card holds its name, a number and what went wrong.
+      const troubled = !!mark?.problem || stage.name === at || !!c?.outcomes.some((o) => isProblem(o) && (!filtered || o.shown));
+      const head = far ? 44 + 26 * nameLines(stage.name) + (troubled ? 28 : 0) : 36 + 18 * (`${mark?.changed ?? ""} ${about}`.length > LETTERS ? 2 : 1);
+      let y = head + said.reduce((n, s) => n + s.height, 0);
+      const rows: Row[] = [];
+      const row = (key: string, more: Omit<Row, "key" | "top" | "height">) => {
+        const text = [more.n, more.says].filter(Boolean).join(" ") + (more.rest && `, ${more.rest}`);
+        const height = far ? 0 : room(text, 2);
+        rows.push({ key, ...more, top: y, height });
+        y += height;
+      };
+      if (!lost) for (const o of c?.outcomes ?? []) row(o.key, { port: o.port, outcome: o, ...tally(o, c!, filtered, doubled(c!, copies)), bad: isProblem(o) && (!filtered || o.shown > 0) });
+      // A branch is named also where nothing is counted, for its line to begin at.
+      for (const port of stage.ports) if (!rows.some((r) => r.port === port)) row(`port ${port}`, { port, says: `to ${port}`, rest: "", bad: false });
+      y += notes.length * ROW;
       const lines = shown.map((field): Line => {
         const role = values.includes(field) ? "value" : deciders.includes(field) ? "decides" : undefined;
         const says = role === "value" ? how(path!, stage, field) : "";
@@ -85,25 +156,66 @@ export function Graph({
         return line;
       });
       const more = all.length - shown.length;
-      return { stage, lines, notes, more, height: y + (more ? ROW : 0) + (lines.length || notes.length ? 6 : 0) };
+      return { stage, head, about, said, rows, lines, notes, more, height: y + (more ? ROW : 0) + (lines.length || notes.length || rows.length || said.length ? 6 : 0) };
     });
-    return { cards, drawing: arrange(pipeline, new Map(cards.map((c) => [c.stage.name, c.height]))) };
-  }, [pipeline, path, every, full, selected, whole, fieldsOf]);
+    const drawing = arrange(pipeline, new Map(cards.map((c) => [c.stage.name, c.height])));
+    // Branches are listed from top to bottom as the steps that read them are.
+    for (const c of cards) {
+      const to = (r: Row) => Math.min(...pipeline.stages.filter((s) => s.inputs.some((n) => n.stage === c.stage.name && n.port === r.port)).map((s) => drawing.boxes.get(s.name)!.y));
+      const branches = c.rows.filter((r) => r.port).sort((a, b) => to(a) - to(b) || 0);
+      let top = c.rows[0]?.top;
+      c.rows = [...c.rows.filter((r) => !r.port), ...branches].map((r) => {
+        const placed = { ...r, top };
+        top += r.height;
+        return placed;
+      });
+    }
+    return { cards, drawing };
+  }, [pipeline, counted, copies, marks, filtered, failure, at, path, every, full, selected, whole, fieldsOf]);
 
   const frame = useRef<HTMLDivElement>(null);
-  const [room, setRoom] = useState({ width: 0, height: 0 });
+  const [size, setSize] = useState({ width: 0, most: 0 });
   useLayoutEffect(() => {
     const at = frame.current;
     if (!at) return;
-    const watch = new ResizeObserver(() => setRoom({ width: at.offsetWidth, height: at.offsetHeight }));
+    const look = () => setSize({ width: at.offsetWidth, most: Math.round(innerHeight * 0.7) });
+    const watch = new ResizeObserver(look);
     watch.observe(at);
-    return () => watch.disconnect();
+    addEventListener("resize", look);
+    return () => {
+      watch.disconnect();
+      removeEventListener("resize", look);
+    };
   }, []);
-  const fit = room.width ? Math.min(1, room.width / drawing.width, room.height / drawing.height) : 1;
+  const fits = (d: { width: number; height: number }) => (size.width ? Math.min(1, size.width / d.width, size.most / d.height) : 1);
+  const near = useMemo(() => measure(false), [measure]);
+  // Names and numbers need larger cards to be read from further away.
+  const far = whole && fits(near.drawing) < FAR;
+  const { cards, drawing } = useMemo(() => (far ? measure(true) : near), [far, measure, near]);
+  const fit = fits(drawing);
   const zoom = whole ? fit : Math.max(LEGIBLE, fit);
+  // As high as the drawing, but never so high that the details are out of reach.
+  const wide = drawing.width * zoom > size.width + 1;
+  const height = size.width ? Math.max(LOW, Math.min(size.most, Math.ceil(drawing.height * zoom) + (wide ? 16 : 0))) : LOW;
+
+  const [beyond, setBeyond] = useState({ left: 0, right: 0, above: 0, below: 0 });
+  /** Count the steps that are out of view, by the side they are on. */
+  const survey = useCallback(() => {
+    const at = frame.current;
+    if (!at) return;
+    const now = { left: 0, right: 0, above: 0, below: 0 };
+    const [l, t] = [at.scrollLeft / zoom, at.scrollTop / zoom];
+    const [r, b] = [l + at.clientWidth / zoom, t + at.clientHeight / zoom];
+    for (const box of drawing.boxes.values()) {
+      const side = box.x + CARD / 2 > r ? "right" : box.x + CARD / 2 < l ? "left" : box.y + PORT > b ? "below" : box.y + PORT < t ? "above" : undefined;
+      if (side) now[side]++;
+    }
+    setBeyond((was) => (JSON.stringify(was) === JSON.stringify(now) ? was : now));
+  }, [drawing, zoom]);
+  useLayoutEffect(survey, [survey, size, height]);
   useEffect(() => {
     frame.current?.querySelector("li[data-on] > .card-head")?.scrollIntoView({ block: "nearest", inline: "center" });
-  }, [selected, room.width > 0]);
+  }, [selected, size.width > 0]);
   /** Move the sheet by dragging the space between the cards. */
   const drag = (event: PointerEvent<HTMLDivElement>) => {
     const at = event.currentTarget;
@@ -140,6 +252,25 @@ export function Graph({
   const box = (name: string) => drawing.boxes.get(name)!;
   const wire = new Map(drawing.wires.map((w) => [`${w.from} ${w.to}`, w]));
   const line = (stage: string, field: string) => card.get(stage)?.lines.find((l) => l.field === field);
+
+  /** One line for each branch that is read. None of the records asked for, or
+   * of all of them, took an idle one. */
+  const wires = pipeline.stages.flatMap((s) =>
+    s.inputs.flatMap(({ stage: from, port }, i) => {
+      const w = wire.get(`${from} ${s.name}`);
+      if (!w || s.inputs.some((n, k) => k < i && n.stage === from && n.port === port)) return [];
+      const [a, b] = [counted.get(from), counted.get(s.name)];
+      const row = card.get(from)!.rows.find((r) => (port ? r.port === port : false));
+      const none = (c?: Counted) => filtered && !!c && c.followed !== false && !c.outcomes.some((o) => o.shown);
+      const way = port ? row?.outcome : undefined;
+      // A copy of a chosen record can have gone this way, which is not known here.
+      const unsure = filtered && (copies.has(from) || copies.has(s.name));
+      const passed = way ? (filtered && !unsure ? way.shown : way.total) : a?.out;
+      const idle = failure ? !a : (!unsure && (none(a) || none(b))) || (!!a && !(filtered && a.followed === false) && passed === 0);
+      const start = row && !far ? row.top + row.height / 2 : PORT;
+      return [{ key: `${from} ${port ?? ""} ${s.name}`, idle, d: thread([{ x: box(from).x + CARD, y: box(from).y + start }, ...w.by, { x: box(s.name).x, y: box(s.name).y + PORT }]) }];
+    }),
+  );
 
   /** The wires from one step to another that is further on. */
   const between = (from: string, to: string) => {
@@ -195,8 +326,16 @@ export function Graph({
         ) : (
           <span className="hint">Select a field to follow it from start to end.</span>
         )}
+        {wires.some((w) => w.idle) && (
+          <span className="legend hint">
+            <svg aria-hidden="true" width="28" height="8">
+              <line className="idle" x1="0" x2="28" y1="4" y2="4" />
+            </svg>
+            {failure ? "not finished when the run failed" : filtered ? "none of the chosen records went this way" : "no records went this way"}
+          </span>
+        )}
       </div>
-      <div className={`graph ${path ? "tracing" : ""} ${whole ? "whole" : ""} ${zoom < FAR ? "far" : ""}`} ref={frame} onPointerDown={drag}>
+      <div className={`graph ${path ? "tracing" : ""} ${whole ? "whole" : ""} ${far ? "far" : ""}`} style={{ height }} ref={frame} onPointerDown={drag} onScroll={survey}>
         <div className="sheet" style={{ width: drawing.width, height: drawing.height, zoom }}>
           <svg aria-hidden="true" width={drawing.width} height={drawing.height}>
             <defs>
@@ -204,21 +343,13 @@ export function Graph({
                 <path d="M0 0L8 4L0 8Z" />
               </marker>
             </defs>
-            {drawing.wires.map((w) => (
-              <path
-                key={`${w.from} ${w.to}`}
-                className="wire"
-                d={thread([
-                  { x: box(w.from).x + CARD, y: box(w.from).y + PORT },
-                  ...w.by,
-                  { x: box(w.to).x, y: box(w.to).y + PORT },
-                ])}
-              />
+            {wires.map((w) => (
+              <path key={w.key} className={`wire ${w.idle ? "idle" : ""}`} d={w.d} />
             ))}
             {cables?.map((c) => <path key={c.key} className={`cable ${c.dashed ? "dashed" : ""}`} d={c.d} markerEnd="url(#tip)" />)}
           </svg>
           <ol aria-label="Steps and how they connect">
-            {cards.map(({ stage, lines, notes, more, height }, i) => {
+            {cards.map(({ stage, head, about, said, rows, lines, notes, more, height }, i) => {
               const { x, y } = box(stage.name);
               const c = counted.get(stage.name);
               const lost = filtered && c?.followed === false;
@@ -227,39 +358,77 @@ export function Graph({
               const mark = marks.get(stage.name);
               const on = stage.name === selected;
               const onPath = path?.fields.has(stage.name) || !!notes.length || path?.deciders.has(stage.name);
+              const wrong = c?.outcomes.filter((o) => isProblem(o) && (!filtered || o.shown)) ?? [];
+              const trouble = stage.name === at ? "failed here" : mark?.problem ? "has a mistake" : wrong.length ? rows.find((r) => r.bad)!.n + " " + rows.find((r) => r.bad)!.says : "";
               const before = [...new Set(stage.inputs.map((n) => n.stage))];
               return (
                 <li
                   key={stage.name}
                   data-on={on || undefined}
-                  className={`card ${stage.kind === "composition" ? "shared" : ""} ${onPath ? "on-path" : ""} ${mark?.problem || hasProblem(c) ? "bad" : ""}`}
+                  className={`card ${stage.kind === "composition" ? "shared" : ""} ${onPath ? "on-path" : ""} ${none ? "none" : ""}`}
                   style={{ left: x, top: y, width: CARD, height }}
                 >
-                  <button className="card-head" style={{ height: HEAD }} aria-pressed={on} onClick={() => onSelect(stage)} onKeyDown={(e) => move(e, i)}>
-                    <span>
-                      <strong title={stage.name}>{breaks(stage.name)}</strong>
-                      {blank ? (
-                        <span className="number" title={blank}>
-                          <span aria-hidden="true">–</span>
-                          <span className="visually-hidden">. {blank}</span>
-                        </span>
-                      ) : (
-                        c && (
-                          <span className={`number ${stale ? "stale" : ""}`} title={doubt(c)}>
-                            {doubt(c) && <span aria-hidden="true">≈ </span>}
-                            {count(c.out)}
-                            <span className="visually-hidden"> out{doubt(c) && `. ${doubt(c)}`}</span>
+                  <button className="card-head" style={{ height: head }} aria-pressed={on} title={`${stage.name}. ${about}`} onClick={() => onSelect(stage)} onKeyDown={(e) => move(e, i)}>
+                    <strong>{breaks(stage.name)}</strong>
+                    {far ? (
+                      <>
+                        {blank ? (
+                          <span className="number">
+                            <span aria-hidden="true">–</span>
+                            <span className="visually-hidden">. {blank}</span>
                           </span>
-                        )
-                      )}
-                    </span>
-                    <small>
-                      {mark?.changed && <em>{mark.changed} </em>}
-                      {mark?.idle ?? does(stage, pipeline)}
-                    </small>
+                        ) : (
+                          c && (
+                            <span className={`number ${stale ? "stale" : ""}`}>
+                              {doubt(c) && <span aria-hidden="true">≈ </span>}
+                              {count(c.out)} out<span className="visually-hidden">{doubt(c) && `. ${doubt(c)}`}</span>
+                            </span>
+                          )
+                        )}
+                        {trouble && (
+                          <span className="wrong">
+                            <Cross /> {trouble}
+                          </span>
+                        )}
+                      </>
+                    ) : (
+                      <small>
+                        {mark?.changed && <em>{mark.changed} </em>}
+                        {about}
+                      </small>
+                    )}
                     {(mark?.problem || hasProblem(c)) && <span className="visually-hidden">. Has a problem</span>}
                     {before.length > 0 && <span className="visually-hidden">. After {list(before)}</span>}
                   </button>
+                  {!far && said.map((s) => (
+                    <p key={s.text} className={`said-here ${s.bad ? "wrong" : ""}`} title={s.text} style={{ height: s.height }}>
+                      {s.bad && <Cross />} {s.text}
+                    </p>
+                  ))}
+                  {!far && rows.length > 0 && (
+                    <div className={`tallies ${stale ? "stale" : ""}`}>
+                      {rows.map((r) => {
+                        const text = `${r.n ? `${r.n} ` : ""}${r.says}${r.rest && `, ${r.rest}`}`;
+                        const look = `tally ${r.height > ROW ? "long" : ""} ${r.bad ? "wrong" : ""} ${filtered && r.outcome && !r.outcome.shown ? "none" : ""}`;
+                        const inside = (
+                          <span>
+                            {r.bad && <Cross />} {c && doubt(c) && <span aria-hidden="true">≈ </span>}
+                            {r.n && <strong>{r.n}</strong>} {r.says}
+                            {r.rest && <span className="rest">, {r.rest}</span>}
+                          </span>
+                        );
+                        return r.outcome ? (
+                          <button key={r.key} className={look} style={{ height: r.height }} title={[text, c && doubt(c)].filter(Boolean).join(". ")} aria-pressed={picked?.stage === stage.name && picked.outcome === r.key} aria-label={`${stage.name}: show ${text}${c && doubt(c) ? `. ${doubt(c)}` : ""}`} onClick={() => onOutcome(stage, r.key)}>
+                            {inside}
+                          </button>
+                        ) : (
+                          <p key={r.key} className={look} style={{ height: r.height }} title={text}>
+                            {inside}
+                          </p>
+                        );
+                      })}
+                    </div>
+                  )}
                   {notes.map((n) => (
                     <p key={n} className="note" title={n} style={{ height: ROW }}>
                       {n}
@@ -294,6 +463,17 @@ export function Graph({
           </ol>
         </div>
       </div>
+      {!whole && (beyond.left || beyond.right || beyond.above || beyond.below) > 0 && (
+        <div className="beyond">
+          {SIDES.map(([side, says, x, y]) =>
+            beyond[side] ? (
+              <button key={side} className="link" onClick={() => frame.current?.scrollBy({ left: x * frame.current.clientWidth * 0.8, top: y * frame.current.clientHeight * 0.8 })}>
+                {count(beyond[side])} more {beyond[side] === 1 ? "step" : "steps"} {says}
+              </button>
+            ) : null,
+          )}
+        </div>
+      )}
     </>
   );
 }

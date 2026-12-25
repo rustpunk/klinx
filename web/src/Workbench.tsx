@@ -313,6 +313,7 @@ export function Workbench({
   const certain = useMemo(() => sure(stages ?? [], !!failure, copies, active.length > 1), [stages, failure, copies, active.length]);
   const told = useMemo(() => (journeys && stages ? tell(journeys.list, stages) : []), [journeys, stages]);
   const picked = active.length === 1 && "journey" in active[0].clause ? active[0].clause.journey : undefined;
+  const pickedOutcome = active.length === 1 && "outcome" in active[0].clause ? active[0].clause : undefined;
   const follows = active.some((f) => "record" in f.clause);
   const followed = useAnswer<Followed[]>(host, opened, follows ? trial : undefined, "follow", only, start);
   const trail = useMemo(() => (follows && followed.current && followed.value ? new Map(followed.value.map((f) => [f.stage, f])) : undefined), [follows, followed.current, followed.value]);
@@ -372,6 +373,25 @@ export function Workbench({
     if (f.clause.stage !== stage?.name) select(f.clause.stage);
     setPart("records");
     if (view === "rejected" || view === "changes") setView("steps");
+  };
+  /** Choose one of the numbers of a step, or let it go. */
+  const pickOutcome = (s: Stage, key: string) => {
+    const c = counted.get(s.name)!;
+    const o = c.outcomes.find((x) => x.key === key)!;
+    const id = `${s.name} ${key}`;
+    // Records that are only looked up say nothing about the others,
+    // and those of the only source are all there are. Both open their step
+    // with all records.
+    const read = [...counted.values()].filter((x) => x.kind === "source" && !x.supply).flatMap((x) => x.outcomes);
+    const all = s.kind === "source" && !c.supply && o.total === read.reduce((n, x) => n + x.total, 0);
+    if (active.length === 1 && active[0].id === id) setFilters([]);
+    else if (all || (c.supply && c.outcomes.length === 1)) {
+      setFilters([]);
+      setSelected(s.name);
+      setPart("records");
+    } else {
+      choose({ id, label: `${s.name}: ${outcome(o, s.kind)}`, clause: { stage: s.name, outcome: key } });
+    }
   };
   const journey = (at?: number) => {
     setSaid("");
@@ -818,13 +838,17 @@ export function Workbench({
                 counted={failure ? new Map([...counted].filter(([, c]) => c.outcomes.some((o) => o.total))) : counted}
                 filtered={filtered}
                 stale={stale && !!shown}
+                failure={failure}
+                copies={copies}
                 certain={certain}
                 selected={stage.name}
+                picked={pickedOutcome}
                 marks={marks}
                 fieldsOf={fieldsOf}
                 pin={pin}
                 path={path}
                 onSelect={(s) => setSelected(s.name)}
+                onOutcome={pickOutcome}
                 onPin={follow}
               />
             </main>
@@ -869,25 +893,8 @@ export function Workbench({
               onSelect={(s) => {
                 setSelected(s.name);
               }}
-              picked={active.length === 1 && "outcome" in active[0].clause ? active[0].clause : undefined}
-              onOutcome={(s, key) => {
-                const c = counted.get(s.name)!;
-                const o = c.outcomes.find((x) => x.key === key)!;
-                const id = `${s.name} ${key}`;
-                // Records that are only looked up say nothing about the others,
-                // and those of the only source are all there are. Both open their
-                // step with all records.
-                const read = [...counted.values()].filter((x) => x.kind === "source" && !x.supply).flatMap((x) => x.outcomes);
-                const all = s.kind === "source" && !c.supply && o.total === read.reduce((n, x) => n + x.total, 0);
-                if (active.length === 1 && active[0].id === id) setFilters([]);
-                else if (all || (c.supply && c.outcomes.length === 1)) {
-                  setFilters([]);
-                  setSelected(s.name);
-                  setPart("records");
-                } else {
-                  choose({ id, label: `${s.name}: ${outcome(o, s.kind)}`, clause: { stage: s.name, outcome: key } });
-                }
-              }}
+              picked={pickedOutcome}
+              onOutcome={pickOutcome}
             >
               {details}
             </Steps>

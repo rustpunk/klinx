@@ -32,7 +32,7 @@ npm test        # editing rules, then every screen against the real server
 | `Choice.tsx` | Which records the numbers are about, and the way back to all of them |
 | `Steps.tsx`, `lanes.ts` | The list of stages, with the open one's details in place. `lanes.ts` is the rail for branches and joins where records were not counted |
 | `strands.ts`, `Strands.tsx` | The lines beside the steps. Each stands for up to so many records that went the same way. `strands.ts` is the whole layout and draws nothing |
-| `Graph.tsx`, `layout.ts` | The same stages as cards from left to right, with the lines between them. `layout.ts` is the whole layout; it uses no library |
+| `Graph.tsx`, `layout.ts` | The same stages as cards from left to right, with what happened to the records on each card and the lines between them. `layout.ts` is the whole layout; it uses no library |
 | `lineage.ts` | The way of one field through the whole pipeline |
 | `StageForm.tsx`, `AddStep.tsx` | Forms for one stage and for a new one |
 | `formats.ts`, `start.ts`, `PickFile.tsx`, `NewPipeline.tsx` | Which format a file has, and a pipeline or an input step from it |

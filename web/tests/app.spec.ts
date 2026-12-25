@@ -1738,7 +1738,7 @@ const field = (page: Page, stage: string, name: string) => card(page, stage).loc
 test("a field picked on the graph is followed through every view until it is let go", async ({ page, demo }) => {
   const problems = await open(page, demo);
   await button(page, "Graph").click();
-  await expect(card(page, "orders")).toContainText("5 out");
+  await expect(card(page, "orders")).toContainText("5 read");
   await card(page, "normalize_fields").locator(".card-head").click();
   await expect(card(page, "normalize_fields").locator("li .field")).toHaveCount(6);
   await card(page, "normalize_fields").getByRole("button", { name: /^Show \d+ more$/ }).click();
@@ -1806,10 +1806,9 @@ test("the graph does not show a count where records cannot be followed", async (
   await button(page, "Find").click();
   await expect(row(page, "product_lookup")).toContainText("Records cannot be followed here");
   await button(page, "Graph").click();
-  const number = card(page, "product_lookup").locator(".number");
-  await expect(number).toContainText("–");
-  await expect(number).toContainText("Records cannot be followed here from these conditions.");
-  await expect(card(page, "products").locator(".number")).toHaveText(/^1 out/);
+  await expect(card(page, "product_lookup")).toContainText("Records cannot be followed here from these conditions.");
+  await expect(card(page, "product_lookup").locator(".tally")).toHaveCount(0);
+  await expect(card(page, "products").locator(".tally")).toHaveText("1 read, 1 other");
 });
 
 test("the graph works from the keyboard", async ({ page, demo }) => {
@@ -1820,6 +1819,9 @@ test("the graph works from the keyboard", async ({ page, demo }) => {
   await page.keyboard.press("ArrowDown");
   await expect(card(page, "normalize_fields").locator(".card-head")).toBeFocused();
   await expect(card(page, "normalize_fields").locator(".card-head")).toHaveAttribute("aria-pressed", "true");
+  // Its number comes first, then its fields.
+  await page.keyboard.press("Tab");
+  await expect(card(page, "normalize_fields").locator(".tally")).toBeFocused();
   await page.keyboard.press("Tab");
   await page.keyboard.press("Enter");
   await expect(page.locator(".following")).toContainText("Following order_id");
