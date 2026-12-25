@@ -255,7 +255,9 @@ export function chosen(stages: Counted[], at: string[] = [], copies = new Set<st
   // Several conditions can each fit another copy of one record, and a step
   // without any records was not finished if the run failed.
   const none = stages.some((s) => at.includes(s.name) && (at.length === 1 || !doubled(s, copies)) && s.followed !== false && (sum([s], "total") || (!failed && s.seen)));
-  return known || none ? { shown: 0, total: sum(read, "total") } : undefined;
+  // What cannot be followed to the step of a condition says nothing about it.
+  const met = stages.every((s) => !at.includes(s.name) || s.followed !== false);
+  return met && (known || none) ? { shown: 0, total: sum(read, "total") } : undefined;
 }
 
 export const LOST = "Records cannot be followed here from these conditions.";

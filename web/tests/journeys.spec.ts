@@ -257,6 +257,9 @@ test("nothing fits where nothing does at the step of the condition", () => {
   expect(chosen([read, found], ["c", "c"], copies)).toEqual({ shown: 1, total: 3 });
   expect(chosen([lost, found], ["c", "c"], copies)).toBeUndefined();
   expect(chosen([lost, found], ["c"], copies)).toEqual({ shown: 0, total: 4 });
+  // It is not known what fits where the step of a condition cannot be followed to.
+  const unread = step("b", "source", [], [{ ...outcome("ok", 4), shown: 0 }]);
+  expect(chosen([unread, { ...found, followed: false } as Counted], ["b", "c"])).toBeUndefined();
   // Nothing came to the step at all, which says less if the run failed.
   const empty = step("out", "sink", ["sums"], [outcome("written", 0, "written")]);
   expect(chosen([lost, empty], ["out"])).toEqual({ shown: 0, total: 4 });
@@ -504,6 +507,32 @@ test("a draft shows what its steps passed on before", async ({ page, demo }) => 
   await expect(row(page, "product_lookup").locator(".out")).toContainText("was 5");
   await expect(row(page, "fulfilled_orders").locator(".out")).not.toContainText("was");
   await expect(bar(page)).toContainText("left out at product_lookup");
+});
+
+test("nothing is said to be missing when a looked-up record is chosen with a condition at the look-up", async ({ page, demo }) => {
+  await page.goto(`${demo}/?pipeline=order_fulfillment.yaml`);
+  await expect(page.locator(".headline")).toBeVisible();
+  await row(page, "products").locator(".stage-name").click();
+  await page.getByRole("button", { name: /^Follow record 1/ }).click();
+  await row(page, "product_lookup").locator(".stage-name").click();
+  await page.getByLabel("Field to search").selectOption("product_name");
+  await page.getByLabel("Value to find").fill("Widget");
+  await page.getByRole("button", { name: "Find", exact: true }).click();
+  const unknown = async () => {
+    await expect(choice(page)).toContainText("Showing only some records");
+    await expect(page.locator(".headline")).toHaveText("Only the records you chose");
+  };
+  await unknown();
+  // The same goes for a condition at each of the two inputs.
+  await page.getByRole("button", { name: "Show all", exact: true }).click();
+  for (const [stage, filters] of [["products", 1], ["orders", 2]] as const) {
+    await row(page, stage).locator(".stage-name").click();
+    await page.getByLabel("Field to search").selectOption("product_code");
+    await page.getByLabel("Value to find").fill("PROD-A");
+    await page.getByRole("button", { name: "Find", exact: true }).click();
+    await expect(choice(page).locator(".chip")).toHaveCount(filters === 1 ? 0 : 2);
+  }
+  await unknown();
 });
 
 for (const fails of [false, true])
