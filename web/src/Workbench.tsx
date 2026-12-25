@@ -322,7 +322,7 @@ export function Workbench({
     // The numbers of another version are no result of this one.
     if (stale || !result?.ends || !stages) return;
     if (!filtered) return whole(result.ends, stages);
-    const some = chosen(stages)?.shown;
+    const some = chosen(stages, active.map((f) => f.clause.stage))?.shown;
     const those = some ? `The ${some === 1 ? "record" : `${count(some)} records`} you chose` : some === 0 ? "No records fit" : "Only the records you chose";
     if (!journeys) return those;
     // Records of a journey that is not listed can fit too, unless one was chosen.
@@ -684,7 +684,7 @@ export function Workbench({
         )}
         {stages && !journeys && !failure && !broken && !withheld && (view === "steps" || view === "graph") && <p className="hint more">The journeys of these records take too much room to list.</p>}
         {listing && shown && (
-          <Choice filters={active} stages={fitting?.stages} failed={!!failure} hint={!broken && !failure && !withheld && view !== "yaml"} onRemove={toggle} onClear={() => setFilters([])} />
+          <Choice filters={active} stages={fitting?.stages} failed={!!failure} hint={!broken && (!failure || [...counted.values()].some((c) => c.outcomes.some((o) => o.total))) && !withheld && view !== "yaml"} onRemove={toggle} onClear={() => setFilters([])} />
         )}
         <div className="controls">
           {listing && here && shown && (
@@ -869,12 +869,13 @@ export function Workbench({
                 const o = c.outcomes.find((x) => x.key === key)!;
                 const id = `${s.name} ${key}`;
                 // Records that are only looked up say nothing about the others,
-                // and those of the only source are all there are.
+                // and those of the only source are all there are. Both open their
+                // step with all records.
                 const read = [...counted.values()].filter((x) => x.kind === "source" && !x.supply).flatMap((x) => x.outcomes);
                 const all = s.kind === "source" && !c.supply && o.total === read.reduce((n, x) => n + x.total, 0);
                 if (active.length === 1 && active[0].id === id) setFilters([]);
                 else if (all || (c.supply && c.outcomes.length === 1)) {
-                  if (all) setFilters([]);
+                  setFilters([]);
                   setSelected(s.name);
                   setPart("records");
                 } else {

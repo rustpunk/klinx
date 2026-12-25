@@ -8,7 +8,7 @@ import type { Path } from "./lineage";
 import type { Pipeline, Stage } from "./pipeline";
 import { Strands } from "./Strands";
 import { draw } from "./strands";
-import { LOST, became, count, does, doubt, isProblem, isQuiet, show, repeated, tally } from "./words";
+import { LOST, became, count, does, doubled, doubt, isProblem, isQuiet, show, repeated, tally } from "./words";
 
 const LANE = 18;
 const x = (lane: number) => 17 + lane * LANE;
@@ -213,7 +213,7 @@ export function Steps({
                       {c && lost ? (
                         <div className="outcomes quiet">{LOST}</div>
                       ) : c && !empty ? (
-                        <Outcomes stage={c} filtered={filtered} copies={copies.has(s.name)} picked={picked?.stage === s.name ? picked.outcome : undefined} onPick={(k) => onOutcome(s, k)} />
+                        <Outcomes stage={c} filtered={filtered} copies={doubled(c, copies)} picked={picked?.stage === s.name ? picked.outcome : undefined} onPick={(k) => onOutcome(s, k)} />
                       ) : (
                         <div className="outcomes quiet">{mark?.idle ?? (empty ? "The run failed before this was finished." : "")}</div>
                       )}

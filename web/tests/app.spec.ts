@@ -887,6 +887,10 @@ test("conditions on looked-up records do not claim that nothing matched", async 
   await button(page, "Follow record 1").click();
   await expect(row(page, "products")).toContainText("1 read, 1 other");
   await expect(row(page, "product_lookup")).toContainText("Records cannot be followed here from these conditions.");
+  // Its only number opens the step with all records shown.
+  await row(page, "products").locator(".counts").getByRole("button", { name: /read/ }).click();
+  await expect(page.getByRole("group", { name: "Chosen records" })).toHaveCount(0);
+  await expect(row(page, "products").getByRole("region", { name: "Details" })).toBeVisible();
 });
 
 test("a save whose reply is lost is checked against the file", async ({ page }) => {

@@ -1,7 +1,7 @@
 import type { Page } from "@playwright/test";
 import type { Counted, Ends, Journey } from "../src/api";
 import { draw, unitFor } from "../src/strands";
-import { repeated, tally, tell, whole } from "../src/words";
+import { chosen, doubled, repeated, tally, tell, whole } from "../src/words";
 import { expect, test } from "./server";
 
 const outcome = (key: string, total: number, kind = "passed", ends = false) => ({ key, kind, total, shown: total, ends });
@@ -227,6 +227,24 @@ test("copies are known wherever they go", () => {
   expect([...repeated(lists)]).toEqual(["each", "out"]);
 });
 
+test("a group stops copies, but its groups are others", () => {
+  const at = (name: string, kind: string, reads: string[], outcomes: object[], received: number) => step(name, kind, reads, outcomes, { received });
+  const some = (key: string, total: number, kind: string, shown: number) => ({ ...outcome(key, total, kind), shown }) as Counted["outcomes"][number];
+  const sums = at("sums", "aggregate", ["both"], [some("groups", 3, "groups", 1), { ...some("bad", 2, "stopped", 1), category: "aggregate_finalize" }], 8);
+  const all = [at("a", "source", [], [outcome("ok", 4)], 4), at("both", "transform", ["a"], [outcome("ok", 8)], 4), sums];
+  const said = sums.outcomes.map((o) => tally(o, sums, true, doubled(sums, repeated(all))));
+  expect(said.map((t) => t.rest)).toEqual(["2 others", "1 not chosen"]);
+  expect(repeated(all).has("sums")).toBe(false);
+});
+
+test("nothing fits where nothing does at the step of the condition", () => {
+  const lost = { ...step("a", "source", [], [{ ...outcome("ok", 4), shown: 0 }]), followed: false } as Counted;
+  const sums = step("sums", "aggregate", ["a"], [{ ...outcome("groups", 3, "groups"), shown: 0 }]);
+  expect(chosen([lost, sums], ["sums"])).toEqual({ shown: 0, total: 4 });
+  expect(chosen([lost, sums], ["a"])).toBeUndefined();
+  expect(chosen([lost, { ...sums, outcomes: [outcome("groups", 3, "groups") as Counted["outcomes"][number]] }], ["sums"])).toBeUndefined();
+});
+
 test("a number of groups is not taken for one of records", () => {
   const facts = { records: 5, through: 3, unmatched: 3, lost: 0, stopped: false, clean: false };
   const priced = step("priced", "combine", ["sums"], [outcome("miss", 3, "unmatched")]);
@@ -371,6 +389,7 @@ test("the only source opens its step in a run that fails too", async ({ page, de
   await expect(page.locator(".run")).toContainText("This run would fail.");
   await number(page, "orders", /5 read/).click();
   await expect(choice(page)).toHaveCount(0);
+  await expect(page.locator(".picked-out")).toContainText("All records are shown.");
   await expect(page.getByRole("region", { name: "Details" })).toContainText("orders");
   // That step was finished, so the failure is not why nothing fits.
   await page.getByLabel("Field to search").selectOption("order_id");

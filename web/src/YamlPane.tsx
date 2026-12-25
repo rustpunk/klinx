@@ -9,7 +9,7 @@ import type { DecorationSet } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
 import type { Counted } from "./api";
 import type { Pipeline } from "./pipeline";
-import { LOST, doubt, isProblem, repeated, tally } from "./words";
+import { LOST, doubled, doubt, isProblem, repeated, tally } from "./words";
 
 export type Problem = { from: number; to: number; message: string };
 type Notes = { selected: string; pipeline?: Pipeline; counted: Map<string, Counted>; stale: boolean; problems: Problem[] };
@@ -74,7 +74,7 @@ function decorate(state: EditorState, { selected, pipeline, counted, stale, prob
     if (s.lastLine > doc.lines) continue;
     const c = counted.get(s.name);
     const first = doc.line(s.firstLine);
-    if (c) found.push({ from: first.from, to: first.from, deco: Decoration.widget({ widget: new CountsWidget(c, stale, copies.has(s.name)), block: true, side: -1 }) });
+    if (c) found.push({ from: first.from, to: first.from, deco: Decoration.widget({ widget: new CountsWidget(c, stale, doubled(c, copies)), block: true, side: -1 }) });
     if (s.name === selected)
       for (let n = first.number; n <= s.lastLine; n++)
         found.push({ from: doc.line(n).from, to: doc.line(n).from, deco: Decoration.line({ class: "cm-selected-stage" }) });

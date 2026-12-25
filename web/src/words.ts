@@ -218,11 +218,17 @@ export function repeated(stages: Counted[]): Set<string> {
   return found;
 }
 
-/** What happened at a stage, for those chosen and for the others. `copies` says
+/** Whether one record can be counted several times at a stage. The copies that
+ * a group stops are still records, and only its groups are new ones. */
+export const doubled = ({ name, kind, inputs }: Counted, copies: Set<string>) =>
+  copies.has(name) || (kind === "aggregate" && inputs.some((i) => !i.lookup && copies.has(i.stage)));
+
+/** What happened at a stage, for those chosen and for the others. `twice` says
  * that one record can be counted there several times. */
-export function tally(o: Outcome, { kind }: Counted, filtered: boolean, copies = false): { n: string; says: string; rest: string } {
+export function tally(o: Outcome, { kind }: Counted, filtered: boolean, twice = false): { n: string; says: string; rest: string } {
   const others = o.total - o.shown;
   if (!filtered || !others) return { n: count(o.total), says: outcome(o, kind), rest: "" };
+  const copies = twice && o.kind !== "groups";
   // The copies of a chosen record are no other records.
   const other = copies ? "not chosen" : others === 1 ? "other" : "others";
   if (o.shown) return { n: count(o.shown), says: outcome({ ...o, total: o.shown }, kind), rest: `${count(others)} ${other}` };
@@ -231,10 +237,13 @@ export function tally(o: Outcome, { kind }: Counted, filtered: boolean, copies =
   return { n: count(others), says: o.kind === "groups" ? `other ${outcome(o, kind)}` : `${other} ${outcome(o, kind)}`, rest: "" };
 }
 
-/** How many of the records that were read are chosen, where that is known. */
-export function chosen(stages: Counted[]): { shown: number; total: number } | undefined {
+/** How many of the records that were read are chosen, where that is known.
+ * `at` names the steps that the conditions are about. */
+export function chosen(stages: Counted[], at: string[] = []): { shown: number; total: number } | undefined {
   const sum = (of: Counted[], key: "shown" | "total") => of.flatMap((s) => s.outcomes).reduce((n, o) => n + o[key], 0);
   const read = stages.filter((s) => s.kind === "source" && !s.supply);
+  // Nothing fits if nothing does there, also where the way back is not known.
+  if (stages.some((s) => at.includes(s.name) && s.followed !== false && sum([s], "total") && !sum([s], "shown"))) return { shown: 0, total: sum(read, "total") };
   if (read.some((s) => s.followed === false)) return;
   const shown = sum(read, "shown");
   // Records that are only looked up can be chosen too.
