@@ -595,10 +595,8 @@ impl Capture {
         if capture.failure.is_none() && !capture.together {
             capture.ends = Some(Ends::new(&capture));
         }
-        capture.journeys = Journeys::new(&capture);
-        if capture.journeys.as_ref().is_some_and(|j| j.weight() > left) {
-            return Err(Problem::TooLarge);
-        }
+        // The run is worth showing without them.
+        capture.journeys = Journeys::new(&capture).filter(|j| j.weight() <= left);
         Ok(capture)
     }
 
@@ -1386,16 +1384,17 @@ impl Capture {
         }
         // Rows that were looked up say nothing of what they were used for, so
         // that none of them fits is not known either.
+        let mut used = vec![false; self.levels.len()];
         for i in order.iter().rev() {
-            let level = &self.levels[*i];
-            for input in &level.stage.inputs {
-                if let Some(from) = self.find(&input.stage)
-                    && self.supply.get(from) == Some(&true)
-                    && reach[*i] != Reach::Apart
-                    && reach[from] == Reach::Apart
-                {
-                    raise(&mut reach[from], Reach::Lost);
+            for input in &self.levels[*i].stage.inputs {
+                if let Some(from) = self.find(&input.stage) {
+                    used[from] |= used[*i] || input.lookup && reach[*i] != Reach::Apart;
                 }
+            }
+        }
+        for (reach, _) in reach.iter_mut().zip(used).filter(|(_, used)| *used) {
+            if *reach == Reach::Apart {
+                *reach = Reach::Lost;
             }
         }
         reach.into_iter().map(|r| r == Reach::Lost).collect()

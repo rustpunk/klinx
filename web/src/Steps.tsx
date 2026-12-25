@@ -57,7 +57,7 @@ const MOST_FIELDS = 6;
 
 /** What a step made of the one record that is followed. */
 function Made({ stage, record }: { stage: Counted; record: Followed }) {
-  if (record.members !== undefined) return <p className="hint">It joined a group of {count(record.members)}.</p>;
+  if (record.members !== undefined) return <p className="hint">The group has {count(record.members)} {record.members === 1 ? "record" : "records"}.</p>;
   const before = new Map(record.before_fields?.map((f, i) => [f, record.before!.cells[i]]) ?? []);
   const ended = stage.outcomes.some((o) => o.key === record.after.outcome && o.ends);
   if (record.before && ended) return null;

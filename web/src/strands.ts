@@ -57,9 +57,14 @@ export function draw(stages: Counted[], journeys: Journey[], narrow = false): Dr
   };
   const rank = new Map(journeys.map((_, i) => i).sort(right).map((j, place) => [j, place]));
   const byRank = (a: Line, b: Line) => rank.get(a.journey)! - rank.get(b.journey)! || a.at - b.at;
-  const first = stages.filter((s) => s.kind === "source").map((s) => s.name);
-  const own = journeys.filter((j) => first.includes(j.start));
-  const unit = unitFor((own.length ? own : journeys).map((j) => j.count));
+  // A step can make many more records than were read, so its own count too.
+  const sources = new Set(stages.filter((s) => s.kind === "source").map((s) => s.name));
+  const begun = new Map<string, number[]>();
+  for (const j of journeys) {
+    const at = sources.has(j.start) ? "" : j.start;
+    begun.set(at, [...(begun.get(at) ?? []), j.count]);
+  }
+  const unit = Math.max(1, ...[...begun.values()].map(unitFor));
 
   const out: Drawing = { unit, width: 0, segments: [], stations: [], stubs: [], supplies: [] };
   const live = new Map<number, Line[]>();

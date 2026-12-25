@@ -3808,6 +3808,23 @@ fn a_problem_beside_the_records_that_went_through_is_not_hidden() {
         .map(|i| one["stages"][i]["followed"] == true)
         .collect();
     assert_eq!(followed, [true, false, true, true]);
+
+    // Nor when the same rows are also written on their own.
+    let both = look_up("first", "r.w").replacen(
+        "  - type: combine",
+        &(sink("rows", "b") + "  - type: combine"),
+        1,
+    );
+    let capture = run(&both, &[a, ("b", "k,w\nx,1\n")]);
+    let read = clause(json!({"stage": "a", "record": 0}));
+    let one = capture.summary(&[read]).unwrap();
+    let followed: HashMap<_, _> = (one["stages"].as_array().unwrap().iter())
+        .map(|s| (s["name"].as_str().unwrap(), s["followed"] == true))
+        .collect();
+    assert_eq!(
+        (followed["a"], followed["b"], followed["out"]),
+        (true, false, true)
+    );
 }
 
 #[test]

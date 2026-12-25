@@ -38,7 +38,7 @@ export function JourneyBar({
     <section aria-label="Journeys" className="journeys">
       <ul>
         <li>
-          <button aria-pressed={!filtered} onClick={() => onPick()}>
+          <button aria-pressed={!filtered && !picked} onClick={() => onPick()}>
             <strong>{count(records)}</strong>
             <span>all records</span>
             <span>

@@ -305,8 +305,9 @@ export function tell(journeys: Journey[], stages: Counted[]): Told[] {
   const starts = new Set(journeys.map((j) => j.start)).size;
   const all = journeys.map((j): Told => {
     const way = steps(j);
-    const find = (kind: Outcome["kind"]) => way.find((s) => s.outcome?.kind === kind);
-    const [stopped, unmatched, left] = [find("stopped"), find("unmatched"), find("left_out")];
+    const all = (kind: Outcome["kind"]) => way.filter((s) => s.outcome?.kind === kind);
+    const [stops, misses, lefts] = [all("stopped"), all("unmatched"), all("left_out")];
+    const names = (at: typeof way) => list([...new Set(at.map((s) => s.stage.name))]);
     const kind = known.get(j.start)?.kind ?? "source";
     const unclear = way.filter((s) => !s.outcome);
     const outputs = way.filter((s) => s.stage.kind === "sink" && s.outcome && !s.outcome.ends);
@@ -322,21 +323,34 @@ export function tell(journeys: Journey[], stages: Counted[]): Told[] {
     const goes = (n: number) => `${noun(n)} ${moves(n)}`;
     const past = lost ? `, and cannot be followed past ${lost.stage.name}` : "";
     const also = (n: number) => (on ? `, but also ${moves(n)}${past}` : "");
-    if (stopped) {
-      const at = stopped.stage.name;
-      const why = rejection(stopped.outcome!.category, stopped.outcome!.field, stopped.stage.kind === "source");
-      return { what: `stopped at ${at}`, where: why + (on ? `, but also ${on}` : "") + from, bad: true, at, says: (n) => `${noun(n)} stopped at ${at}: ${why}${also(n)}` };
+    // Every problem is named, also beside another one or before a rule.
+    const missed = misses.length ? `no match at ${names(misses)}` : "";
+    const found = missed ? ` found ${missed} and` : "";
+    if (stops.length) {
+      const [{ outcome: o, stage: s }] = stops;
+      const why = stops.length > 1 ? "" : rejection(o!.category, o!.field, s.kind === "source");
+      const at = names(stops);
+      return {
+        what: [missed, `stopped at ${at}`].filter(Boolean).join(", "),
+        where: ([why, on ? `but also ${on}` : ""].filter(Boolean).join(", ") || "for different reasons") + from,
+        bad: true,
+        at: s.name,
+        says: (n) => `${noun(n)}${found} stopped at ${at}${why && `: ${why}`}${also(n)}`,
+      };
     }
-    if (left) {
-      const at = left.stage.name;
-      const why = outcome(left.outcome!, left.stage.kind).replace(/^left out,? ?/, "");
-      return { what: `left out at ${at}`, where: on ? `but also ${where}` : (why || "to no output") + from, bad: !!unmatched, at, says: (n) => `${noun(n)} ${n === 1 ? "is" : "are"} left out at ${at}${also(n)}` };
+    if (lefts.length) {
+      const at = names(lefts);
+      const why = lefts.length > 1 ? "" : outcome(lefts[0].outcome!, lefts[0].stage.kind).replace(/^left out,? ?/, "");
+      return {
+        what: [missed, `left out at ${at}`].filter(Boolean).join(", "),
+        where: on ? `but also ${where}` : (why || "to no output") + from,
+        bad: !!missed,
+        at: (misses[0] ?? lefts[0]).stage.name,
+        says: (n) => `${noun(n)}${found} ${n === 1 ? "is" : "are"} left out at ${at}${also(n)}`,
+      };
     }
-    if (unmatched) {
-      const at = unmatched.stage.name;
-      return { what: lookups > 1 ? `no match at ${at}` : "no match", where, bad: true, at, says: (n) => `${goes(n)} without a match at ${at}${past}` };
-    }
-    const what = kind === "aggregate" ? "groups" : lookups && find("matched") ? "matched" : j.sure ? "no problem" : "no known problem";
+    if (missed) return { what: lookups > 1 ? missed : "no match", where, bad: true, at: misses[0].stage.name, says: (n) => `${goes(n)} without a match at ${names(misses)}${past}` };
+    const what = kind === "aggregate" ? "groups" : lookups && all("matched").length ? "matched" : j.sure ? "no problem" : "no known problem";
     return { what, where, bad: false, at: way.at(-1)?.stage.name ?? j.start, says: (n) => `${goes(n)}${j.sure && outputs.length ? " without a problem" : past}` };
   });
   // Two that end alike went through different parts of a split.

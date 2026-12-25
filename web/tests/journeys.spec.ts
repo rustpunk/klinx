@@ -58,6 +58,17 @@ test("the lines fit beside the steps on a phone", () => {
   expect(Math.max(...drawing.stations.map((s) => s.to))).toBeLessThan(drawing.width);
 });
 
+test("a step that makes many records from few does not get a line for each", () => {
+  const many = [
+    step("a", "source", [], [outcome("ok", 20)]),
+    step("pairs", "combine", ["a"], [outcome("ok", 60_000)]),
+    step("t", "transform", ["pairs"], [outcome("ok", 60_000)]),
+  ];
+  const drawing = draw(many, [way(20, [["a", "ok"], ["pairs", null]]), way(60_000, [["pairs", "ok"], ["t", "ok"]])])!;
+  expect(drawing.unit).toBe(5000);
+  expect(drawing.segments.length).toBeLessThan(50);
+});
+
 test("nothing is drawn when a step is listed before one that it reads", () => {
   expect(draw([stages[2], stages[0], stages[1], stages[3]], journeys)).toBeUndefined();
 });
@@ -113,6 +124,25 @@ test("the headline claims no more than is known", () => {
   expect(stopped.says(2)).toContain("but also go to m, and cannot be followed past m");
 });
 
+test("every problem of a journey is named", () => {
+  const steps = [...stages.slice(0, 3), step("few", "transform", ["priced"], [outcome("no", 2, "left_out", true), outcome("bad", 2, "stopped", true)])];
+  const [plain, missed, stopped, twice] = tell(
+    [
+      way(2, [["orders", "ok"], ["priced", "ok"], ["few", "no"]]),
+      way(2, [["orders", "ok"], ["priced", "miss"], ["few", "no"]], true),
+      way(1, [["orders", "ok"], ["priced", "miss"], ["few", "bad"]], true),
+      way(1, [["orders", "ok"], ["priced", "bad"], ["few", "bad"]], true),
+    ],
+    steps,
+  );
+  expect(plain).toMatchObject({ what: "left out at few", bad: false });
+  expect(missed).toMatchObject({ what: "no match at priced, left out at few", bad: true, at: "priced" });
+  expect(missed.says(2)).toBe("2 records found no match at priced and are left out at few");
+  expect(stopped.what).toBe("no match at priced, stopped at few");
+  expect(twice.what).toBe("stopped at priced and few");
+  expect(twice.says(1)).toBe("1 record stopped at priced and few");
+});
+
 const bar = (page: Page) => page.getByRole("region", { name: "Journeys" });
 const row = (page: Page, stage: string) => page.locator(".steps > li", { has: page.locator(".stage-name strong", { hasText: new RegExp(`^${stage}$`) }) });
 
@@ -164,6 +194,33 @@ test("numbers of an earlier version are never the headline of a draft", async ({
   await expect(page.locator(".run")).toContainText("The test did not run.");
   await expect(page.locator(".run")).toContainText("The counts below are from an earlier version.");
   await expect(page.locator(".headline")).toHaveCount(0);
+});
+
+test("a draft that cannot be tested says that the counts are older", async ({ page, demo }) => {
+  await page.goto(`${demo}/?pipeline=order_fulfillment.yaml`);
+  await expect(page.locator(".headline")).toBeVisible();
+  await page.route("**/demo/trial/start", (r) => r.fulfill({ status: 422, json: { error: "unsupported", stage: "orders", feature: "x" } }));
+  await page.getByRole("button", { name: "Form", exact: true }).click();
+  await page.getByRole("radio", { name: /Leave the record out/ }).check();
+  await expect(page.locator(".strands.old")).toBeVisible();
+  await expect(page.locator(".run")).toContainText("The counts below are from an earlier version.");
+});
+
+test("an answer about other records is not shown while the next is awaited", async ({ page, demo }) => {
+  await page.goto(`${demo}/?pipeline=order_fulfillment.yaml`);
+  await bar(page).getByRole("button", { name: /no match/ }).click();
+  await expect(page.locator(".headline")).toHaveText("1 record goes to priority_report without a match at product_lookup");
+  let answer = () => {};
+  const held = new Promise<void>((done) => (answer = done));
+  await page.route("**/demo/trial/ask", async (r) => {
+    await held;
+    await r.continue();
+  });
+  await bar(page).getByRole("button", { name: /to fulfilled_orders/ }).click();
+  await expect(page.locator(".headline")).toHaveText("5 records go through, 1 of them without a match");
+  await expect(row(page, "orders")).not.toContainText("of 5");
+  answer();
+  await expect(page.locator(".headline")).toHaveText("3 records go to fulfilled_orders without a problem");
 });
 
 test("a draft shows what its steps passed on before", async ({ page, demo }) => {

@@ -235,9 +235,11 @@ export function Workbench({
       });
     return () => stop.abort();
   }, [narrowKey]);
-  const filtered = !!narrowKey && !!narrowed;
+  // An answer to other conditions, or about another run, says nothing here.
+  const fitting = narrowKey && narrowed?.key === narrowKey ? narrowed.result : undefined;
+  const filtered = !!fitting;
   const failure = shown?.result.failure;
-  const result = (narrowKey && narrowed?.result) || shown?.result;
+  const result = fitting ?? shown?.result;
   const stages = result?.stages;
   const counted = useMemo(() => new Map(stages?.map((s) => [s.name, s]) ?? []), [stages]);
   // A failed run stops part way, so its numbers say little beside the text.
@@ -317,7 +319,7 @@ export function Workbench({
   const headline = (() => {
     // The numbers of another version are no result of this one.
     if (stale || !result?.ends || !stages) return;
-    if (!active.length) return whole(result.ends, stages);
+    if (!filtered) return whole(result.ends, stages);
     if (!journeys) return "Only the records that fit your conditions";
     // Records of a journey that is not listed can fit too, unless one was chosen.
     if (picked === undefined && journeys.all > journeys.list.length) return "Only the records that fit your conditions";
@@ -433,6 +435,7 @@ export function Workbench({
   const lineCount = dirty ? new Set(diffLines(saved, text)).size : 0;
   // Half typed, or valid in a form that is not read here. Only the engine can tell.
   const broken = !parsed;
+  const older = shown && stale && pipeline && !broken;
   const asks = pipeline?.stages.some((s) => s.name === missing);
   const elsewhere = "The steps are from an earlier version of the YAML. Make this change in the YAML instead.";
   const troubled = pipeline?.stages.filter((s) => hasProblem(counted.get(s.name))) ?? [];
@@ -581,12 +584,13 @@ export function Workbench({
               )}
               {missing && !asks ? (
                 <span>
-                  <strong>This version cannot be tested here.</strong> It needs a file for {missing}, which is chosen on that step, and Klinx cannot show that step.
+                  <strong>This version cannot be tested here.</strong> It needs a file for {missing}, which is chosen on that step, and Klinx cannot show that step.{older && " The counts below are from an earlier version."}
                 </span>
               ) : refused ? (
                 <span>
                   <strong>{refused[0]}</strong>{" "}
                   {refused[1] && (!problems.length || channel.chosen) && <span className="wrap">{refused[1].split("\n")[0]}</span>}
+                  {older && " The counts below are from an earlier version."}
                 </span>
               ) : run.state === "off" ? (
                 <span>
@@ -595,7 +599,7 @@ export function Workbench({
                 </span>
               ) : run.state === "failed" ? (
                 <span>
-                  <strong>The test did not run.</strong> {run.why} {shown && stale && pipeline && "The counts below are from an earlier version."}
+                  <strong>The test did not run.</strong> {run.why}{older && " The counts below are from an earlier version."}
                 </span>
               ) : runs.waiting ? (
                 <span>
@@ -663,9 +667,9 @@ export function Workbench({
           </p>
         )}
         {journeys && told.length > 0 && !broken && (view === "steps" || view === "graph") && (
-          <JourneyBar journeys={journeys} records={result?.ends?.records ?? 0} told={told} filtered={active.length > 0} picked={picked} onPick={journey} />
+          <JourneyBar journeys={journeys} records={result?.ends?.records ?? 0} told={told} filtered={filtered} picked={picked} onPick={journey} />
         )}
-        {stages && !journeys && !failure && !broken && !withheld && (view === "steps" || view === "graph") && <p className="hint more">These records went too many different ways to list them.</p>}
+        {stages && !journeys && !failure && !broken && !withheld && (view === "steps" || view === "graph") && <p className="hint more">The journeys of these records take too much room to list.</p>}
         <div className="controls">
           {listing && here && shown && (
             <form
