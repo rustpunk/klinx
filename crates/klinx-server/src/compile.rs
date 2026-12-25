@@ -495,7 +495,7 @@ fn schema_message(problem: &klinx_core::snapshot::SchemaProblem) -> String {
     } = problem;
     match detail {
         Some(detail) => format!("The schema file {path} of {stage} has a problem. {detail}"),
-        None => format!("The schema file {path} of {stage} could not be opened."),
+        None => format!("Klinx could not open the schema file {path} of {stage}."),
     }
 }
 
@@ -574,6 +574,10 @@ fn prepare(
         channels::open_draft(text, schemas, root, channel).map_err(|problem| match problem {
             channels::Unread::Draft(message) => {
                 Stop::Wrong(klinx_core::parse_diagnostics::refine(text, vec![message]))
+            }
+            // The client could not get the file. A run may still find it.
+            channels::Unread::Schema(problem) if problem.detail.is_none() => {
+                Stop::Unable(schema_message(&problem))
             }
             channels::Unread::Schema(problem) => Stop::Wrong(vec![schema_message(&problem)]),
             channels::Unread::Channel(flaw) if flaw.sure => Stop::Wrong(vec![flaw.message]),

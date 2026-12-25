@@ -1770,6 +1770,14 @@ mod tests {
 
     /// What the engine says of each channel, and what selecting `t00001` says.
     fn told(few: &Workspace) -> (Vec<(String, String, String)>, Option<Flaw>) {
+        told_of(few, &pipeline("daily"), &Default::default())
+    }
+
+    fn told_of(
+        few: &Workspace,
+        draft: &str,
+        schemas: &crate::compile::Schemas,
+    ) -> (Vec<(String, String, String)>, Option<Flaw>) {
         let engine = |checks: Checks| {
             let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
             fs::create_dir(&root)?;
@@ -1778,14 +1786,12 @@ mod tests {
             Ok(verdicts)
         };
         let read = &sheets;
-        let draft = pipeline("daily");
         let text = |value: &serde_json::Value| value.as_str().unwrap().to_owned();
         let mut told = Vec::new();
         let mut after = serde_json::Value::Null;
         loop {
             let query = serde_json::from_value(json!({ "after": after })).unwrap();
-            let schemas = Default::default();
-            let found = check(&few.checkout, &query, &draft, &schemas, read, &engine).unwrap();
+            let found = check(&few.checkout, &query, draft, schemas, read, &engine).unwrap();
             for finding in found["findings"].as_array().unwrap() {
                 for id in finding["channels"].as_array().unwrap() {
                     told.push((text(id), text(&finding["kind"]), text(&finding["message"])));
@@ -2131,6 +2137,43 @@ mod tests {
             let kinds: Vec<_> = found.iter().map(|(_, kind, _)| kind.as_str()).collect();
             assert_eq!(kinds, ["fails", "fails"], "{found:?}");
         }
+    }
+
+    /// The client sends no text for a schema file that it could not get.
+    #[test]
+    fn a_schema_file_that_is_not_sent_says_nothing_about_a_run() {
+        let few = Workspace::new(2);
+        let inline = "[{ name: site, type: string }, { name: value, type: int }]";
+        let with = |name: &str| pipeline(name).replace(inline, "fields.yaml");
+        // One that another pipeline of the channel names is not needed.
+        few.write("other.yaml", &with("other"));
+        few.write(
+            "channel/t00001/channel.cfg.yaml",
+            "channel: { name: t00001, targets: [daily, other] }\n",
+        );
+        few.write(
+            "channel/t00001/other.channel.yaml",
+            "channel: { target: other }\n",
+        );
+        assert_eq!(told(&few), (vec![], None));
+        let draft = with("daily");
+        let kinds = |schemas: &[(&str, &str)]| -> Vec<_> {
+            let schemas = (schemas.iter())
+                .map(|(path, text)| ((*path).to_owned(), (*text).to_owned()))
+                .collect();
+            let (found, _) = told_of(&few, &draft, &schemas);
+            found.into_iter().map(|(_, kind, _)| kind).collect()
+        };
+        assert_eq!(kinds(&[]), ["unsure", "unsure"]);
+        assert_eq!(kinds(&[("fields.yaml", inline)]), [""; 0]);
+        assert_eq!(kinds(&[("fields.yaml", "site")]), ["fails", "fails"]);
+        // What stops every run is still known.
+        let settings = fs::read_to_string(few.root.join("etl/clinker.toml")).unwrap();
+        few.write(
+            "clinker.toml",
+            &settings.replace("\"other.yaml\"", "\"gone.yaml\""),
+        );
+        assert_eq!(kinds(&[]), ["fails", "fails"]);
     }
 
     #[test]

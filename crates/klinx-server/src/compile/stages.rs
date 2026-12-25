@@ -504,6 +504,10 @@ impl SchemaCheck {
                     None => (text, config.clone()),
                 };
                 if let Err(problem) = include_schemas(&mut config, &given(draft)) {
+                    // Another schema file, which was not given.
+                    if problem.detail.is_none() {
+                        return Err(());
+                    }
                     return Ok(Err(super::schema_message(&problem)));
                 }
                 super::elsewhere::move_in(&mut config);
@@ -642,6 +646,10 @@ mod tests {
         assert!(found.uses.iter().all(|u| u.unchecked || u.now.is_some()));
         check.sources.push("nodes: [".into());
         assert!(check.run(&root).partial);
+        // The other file of the first one could not be read.
+        check.saved.remove("s/a.schema.yaml");
+        check.draft = ids.into();
+        assert_eq!(told(&check.run(&root))[0], (0, false, false, true));
     }
 
     #[test]

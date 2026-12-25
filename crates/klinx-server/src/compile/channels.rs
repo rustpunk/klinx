@@ -238,16 +238,21 @@ impl Checks {
 }
 
 fn verdict(text: &str, schemas: &super::Schemas, root: &Path, channel: &Selection) -> Verdict {
+    // What is known to stop every run does so whatever else is not known.
+    let unsure = |message: String| match channel.flaw.clone().filter(|flaw| flaw.sure) {
+        Some(flaw) => flaw.into(),
+        None => Verdict::Unsure(message),
+    };
     if text.contains('\0') || text.contains("${") {
-        return Verdict::Unsure("It takes values from the machine it runs on.".into());
+        return unsure("It takes values from the machine it runs on.".into());
     }
     if klinx_core::sync::is_composition_yaml(text) {
-        return Verdict::Unsure("A shared step does not run for a channel by itself.".into());
+        return unsure("A shared step does not run for a channel by itself.".into());
     }
     let (mut config, resolution) = match super::prepare(text, schemas, root, Some(channel)) {
         Ok(ready) => ready,
         Err(Stop::Wrong(messages)) => return Verdict::Fails(messages),
-        Err(Stop::Unable(message)) => return Verdict::Unsure(message),
+        Err(Stop::Unable(message)) => return unsure(message),
     };
     if let Err(problem) = super::outputs(&mut config, Some(&channel.id)) {
         return Verdict::Fails(vec![clip_problem(problem)]);
