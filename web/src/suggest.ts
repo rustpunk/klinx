@@ -108,6 +108,26 @@ function totalled(lead: string) {
   return open.includes(true);
 }
 
+/** Whether the name of a value in braces is typed, which is a new one. */
+function keyed(lead: string) {
+  const open: { mark: string; from: number }[] = [];
+  let from = 0;
+  for (let i = 0; i < lead.length; i++) {
+    const c = lead[i];
+    if ("([{".includes(c)) {
+      open.push({ mark: c, from });
+      from = i + 1;
+    } else if (")]}".includes(c)) from = open.pop()?.from ?? 0;
+    else if (c === ",") from = i + 1;
+  }
+  const last = open.at(-1);
+  if (last?.mark !== "{") return false;
+  // Braces also hold the choices of a match, and what is done for each value of a list.
+  const before = lead.slice(0, Math.max(from, 0)).slice(last.from);
+  if (/\bmatch\b[^{]*\{[^{}]*$/.test(before) || /^\s*emit\s+each\b[^{]*\{[^{}]*$/.test(lead.slice(0, from))) return false;
+  return !lead.slice(from).includes(":");
+}
+
 /** What could stand where the cursor is. `asked` is false while someone only
  * types, and then nothing is offered before the first letter. */
 export function offers(before: string, pipeline: Pipeline, fieldsOf: (step: string) => Field[], asked: boolean): Offers | undefined {
@@ -151,8 +171,8 @@ export function offers(before: string, pipeline: Pipeline, fieldsOf: (step: stri
     const own = [lead];
     while (!begins(own[0]) && above.length) own.unshift(above.pop()!);
     const now = own.join("\n");
-    // Only a certain word can stand here.
-    if (/^\s*distinct\s*$/.test(now)) return;
+    // Only a certain word, or a new name, can stand here.
+    if (/^\s*distinct\s*$/.test(now) || keyed(now)) return;
     // Outside its totals a group has only the values that make it.
     const by = at(step.config, kind === "cull" ? "partition_by" : "group_by");
     const grouped = ((kind === "aggregate" && key === "cxl" && !/^\s*(let|filter)\b/.test(now)) || key === "drop_group_when") && !totalled(now);

@@ -35,7 +35,7 @@ export type FormProps = {
   /** Tries a draft that is not applied yet, where tests are quick enough. */
   run?: Try;
   /** The pipeline can be started as it is. */
-  fine: boolean;
+  fine?: boolean;
   /** Later steps that use a field of this step, or of another one. */
   uses: (field: string, stage?: string, next?: string[]) => string[];
   /** Apply a change, or say that it could not be made. `done` tells what went. */

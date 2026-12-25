@@ -42,6 +42,9 @@ const ALL = "\0";
 /** So many totals are offered at first. */
 const FEW = 8;
 
+/** A formula of several lines stays inside its setting. */
+const indented = (formula: string) => formula.trim().replace(/\r?\n/g, "\n    ");
+
 export function AddStep(props: FormProps) {
   const { pipeline, stage, text, fieldsOf, onEdit } = props;
   const { open, setOpen, button } = usePanel();
@@ -98,7 +101,7 @@ export function AddStep(props: FormProps) {
       if (reserved(out)) missing = `Clinker uses the word ${out} itself. Give the field another name.`;
       else if (!nameable(out)) missing = "Name the new field.";
       else if (!value.trim()) missing = "Enter how it is worked out.";
-      else body = `cxl: |\n  emit ${out} = ${value.trim()}`;
+      else body = `cxl: |\n  emit ${out} = ${indented(value)}`;
     } else if (kind === "total") {
       const sums = numbers.filter((f) => totals.includes(f.name));
       const made = [...(totals.includes(ALL) ? ["emit record_count = count(*)"] : []), ...sums.map((f) => `emit total_${f.name} = sum(${f.name})`)];
@@ -189,7 +192,7 @@ export function AddStep(props: FormProps) {
             fields={known}
             name={nameable(out) ? out : "result"}
             step={name}
-            text={(next) => build(`cxl: |\n  emit ${nameable(out) ? out : "result"} = ${next.trim()}`)}
+            text={(next) => build(`cxl: |\n  emit ${nameable(out) ? out : "result"} = ${indented(next)}`)}
             run={props.run}
             fine={props.fine}
             settings={pipeline.settings.map((s) => s.name)}

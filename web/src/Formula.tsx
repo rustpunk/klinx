@@ -147,8 +147,8 @@ export function Formula({
   /** The pipeline with this value in place. */
   text: (value: string) => string | undefined;
   run?: Try;
-  /** The pipeline has no problem without this value. */
-  fine: boolean;
+  /** The pipeline has no problem without this value. Not set while that is not known. */
+  fine?: boolean;
   /** The names of the settings of the pipeline. */
   settings: string[];
   placeholder?: string;
@@ -206,7 +206,7 @@ export function Formula({
     else setOwn(text);
   };
   // A name that is not known here waits for the answer of the engine.
-  const unsure = !!run && fine && draft !== undefined && !tried && strange(now, fields, settings, reading);
+  const unsure = (fine === undefined && here) || (!!run && fine !== false && draft !== undefined && !tried && strange(now, fields, settings, reading));
   const apply = () => {
     if (live || now === value || bad) return;
     if (unsure) return setHeld(true);
@@ -214,11 +214,11 @@ export function Formula({
     onApply(now);
   };
   useEffect(() => {
-    if (!held || (run && draft !== undefined && !tried)) return;
+    if (!held || unsure) return;
     setHeld(false);
     apply();
-  }, [held, run, draft, tried]);
-  const hold = live && ((here && fine) || unsure);
+  }, [held, unsure]);
+  const hold = live && ((here && fine === true) || unsure);
   useEffect(() => onHold?.(hold), [hold]);
   const insert = (piece: string) => {
     const at = box.current!;

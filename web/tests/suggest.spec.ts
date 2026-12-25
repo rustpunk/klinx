@@ -139,7 +139,8 @@ test("only names that the engine reads there are offered", () => {
   const own = (step: string) => (step === "sales" ? [...FIELDS.sales, { name: "match" }, { name: "by" }] : fieldsOf(step));
   expect(offers(FILE.slice(0, FILE.indexOf("emit code = ") + 12) + "s", read(FILE)!, own, false)?.names.map((n) => n.name)).toEqual(["shop", "price", "half", "$vars.limit"]);
   // Where a module or a new name belongs, and settings with fixed words.
-  for (const typed of ["use s", "emit each s", "emit a = [1 for s", "emit a = [sh for sh in shop.split(1) if sh", "distinct s"]) expect(after("emit code = shop", `\n        ${typed}`), typed).toBeUndefined();
+  for (const typed of ["use s", "emit each s", "emit a = [1 for s", "emit a = [sh for sh in shop.split(1) if sh", "distinct s", "emit a = { s", "emit a = { x: price, s", "emit a = { x: { y: 1 }, s"]) expect(after("emit code = shop", `\n        ${typed}`), typed).toBeUndefined();
+  for (const typed of ["emit a = { x: s", "emit a = { x: [1, s", "emit a = { x: 1 }.y + s", "emit a = match { s", "emit a = match shop { price => s"]) expect(after("emit code = shop", `\n        ${typed}`), typed).toContain("shop");
   const each = "\n        emit each one in shop.split(1) {\n          ";
   expect(after("emit code = shop", `${each}emit a = o`)).toContain("one");
   expect(after("emit code = shop", `${each}emit a = one\n        }\n        emit b = o`)).not.toContain("one");

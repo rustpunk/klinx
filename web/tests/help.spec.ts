@@ -35,7 +35,7 @@ test("messages of the engine are said in plain words", () => {
   expect(says(`E203 CXL name resolution failed in "clean": unknown vars key '$vars.limt'`)).toBe("clean uses the shared setting limt, which this pipeline does not have.");
   expect(says(`E001 duplicate node name: "clean"`)).toBe("Two steps are called clean. Give one of them another name.");
   expect(says(`E001 composition node "tidy": body file ./a.comp.yaml declares duplicate node name: "clean"`)).toBe("Two of the shared steps in tidy are called clean. Give one of them another name.");
-  expect(says(`E202 CXL parse error in "clean": expected ')', got Newline`)).toBe("An expression in clean cannot be read. A closing bracket is missing.");
+  expect(says(`E202 CXL parse error in "clean": expected ')', got Newline`)).toBe("An expression in clean cannot be read. A closing bracket is missing on the same line.");
   expect(says("E304 combine \"find\" where-clause references unknown field `orders.nope`")).toBe("find matches records by orders.nope, which does not arrive there.");
   expect(says("E308 combine \"find\" cxl body references unknown field `orders.sum`")).toBe("find uses orders.sum, which does not arrive there.");
   expect(says(`E004 node "a" input "b" references an undeclared node`)).toBe("a reads from b, which is not in this pipeline.");
@@ -150,6 +150,40 @@ test("a formula tells nothing of a record that is left out", async ({ page, demo
   const box = page.getByLabel("Value of quantity");
   await box.fill("quantity * 100");
   await expect(page.locator(".formula", { has: box }).locator(".says")).toHaveText(/^Record 2: quantity (\d+) gives \1(00)$/);
+});
+
+test("a formula waits until it is known whether the pipeline had a problem", async ({ page, demo }) => {
+  await page.route("**/demo/examples", async (r) => {
+    const reply = await r.fetch();
+    const all = (await reply.json()) as { document: { text: string } }[];
+    for (const { document } of all) document.text = document.text.replace("line_total = quantity * unit_price", "line_total = quantty * unitprice");
+    await r.fulfill({ json: all });
+  });
+  await page.route("**/demo/compile", async (r) => {
+    await new Promise((go) => setTimeout(go, 3000));
+    await r.continue().catch(() => {});
+  });
+  await page.goto(`${demo}/?pipeline=order_fulfillment.yaml`);
+  await row(page, "normalize_fields").locator(".stage-name").click();
+  await button(page, "Form").click();
+  const box = page.getByLabel("Value of line_total");
+  await box.fill("quantity * unitprice");
+  await box.press("Enter");
+  await expect(page.locator(".formula", { has: box }).locator(".says")).toHaveText(/unitprice|Checking/);
+  await expect(page.locator("header")).toContainText("Unsaved draft");
+  await expect(box).toHaveValue("quantity * unitprice");
+});
+
+test("a new step can have a formula of several lines", async ({ page, demo }) => {
+  await form(page, demo, "normalize_fields");
+  await button(page, "Add a step after this one").click();
+  await button(page, "Calculate a field").click();
+  await page.getByLabel("New field").fill("twice");
+  await page.getByLabel("How it is worked out").fill("match {\nquantity > 4 => 10,\n_ => 2\n}");
+  await expect(page.locator(".panel .says")).toHaveText("First record: quantity 5 gives 10");
+  await button(page, "Add step").click();
+  await expect(page.locator("header")).toContainText("Unsaved draft");
+  await expect(page.locator(".run")).toContainText("Nothing was written");
 });
 
 test("a formula for a field that is set again later claims no result", async ({ page, demo }) => {

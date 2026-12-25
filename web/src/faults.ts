@@ -99,7 +99,7 @@ export function fault(message: string, arriving: (step: string) => string[] = ()
     if (how && kindOf(a) && kindOf(b)) return { step, first, says: `${step} ${how === "compare" ? "compares" : "calculates with"} ${kindOf(a)} and ${kindOf(b)}, which do not go together.` };
     return raw;
   }
-  if (code === "E202" && step) return { step, first, says: `An expression in ${step} cannot be read. ${/expected '\)', got (Newline|Eof|end)/i.test(rest) ? "A closing bracket is missing." : "Something is missing or in the wrong place."}` };
+  if (code === "E202" && step) return { step, first, says: `An expression in ${step} cannot be read. ${/expected '\)', got (Newline|Eof|end)/i.test(rest) ? "A closing bracket is missing on the same line." : "Something is missing or in the wrong place."}` };
   if ((code === "E304" || code === "E308") && step) {
     const field = /unknown field `([^`]+)`/.exec(rest)?.[1];
     return field ? { step, names: [field], says: `${step} ${code === "E304" ? "matches records by" : "uses"} ${field}, which does not arrive there.` } : raw;

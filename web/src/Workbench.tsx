@@ -601,7 +601,8 @@ export function Workbench({
             mine={mine}
             used={stale ? undefined : shown?.result.inputs.find((u) => u.stage === stage.name)}
             run={broken ? undefined : attempt}
-            fine={!problems.length}
+            // An answer about other text says nothing yet.
+            fine={compiled?.text === text && compiled.channel === channel.run.channel ? !problems.length : undefined}
             uses={uses}
             onEdit={(next, then, done) => (broken ? setSaid(elsewhere) : edit(next, then, done))}
             onData={onData}
