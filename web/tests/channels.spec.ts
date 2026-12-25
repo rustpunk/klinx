@@ -499,6 +499,9 @@ test("a value of a channel changes only its own characters", () => {
   expect(give(two, from, "2025-02-03")).toContain('from: { type: date, default: "2025-02-03" }');
   expect(own(two, "unit")).toBe("7");
   expect(give(two, least, "6")).toBe(two.replace("default: 5", "default: 6"));
+  // The engine takes no number in quotes, whoever put them there.
+  expect(give(two.replace("default: 5", "default: '5'"), least, "6")).toBe(two.replace("default: 5", "default: 6"));
+  expect(give(two.replace("default: 5", 'default: "5"'), least, "many")).toBe(two.replace("default: 5", 'default: "many"'));
   expect(release(two, "unit")).toBe(one);
   expect(release(one, "least")).toBe(start);
   expect(release(start, "least")).toBeUndefined();

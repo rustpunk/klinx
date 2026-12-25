@@ -1133,3 +1133,22 @@ test("text edited in a text box keeps the line endings around the edit", () => {
   expect(retyped("a: 1\r\nb: 2\r\n", "a: 1\nx: 3\nb: 2\n")).toBe("a: 1\r\nx: 3\r\nb: 2\r\n");
   expect(retyped("a: 1\r\nb: 2\n", "a: 10\nb: 2\n")).toBe("a: 10\r\nb: 2\n");
 });
+
+test("a number loses the quotes that Clinker refuses, and a file name gets those it needs", () => {
+  const text = `pipeline:
+  name: p
+  vars:
+    least: { type: int, default: "5" } # why
+    code: { type: string, default: "5" }
+nodes:
+  - type: source
+    name: rows
+    config: { name: rows, type: csv, path: a.csv, schema: [{ name: x, type: int }] }
+`;
+  const pipeline = read(text)!;
+  const [least, code] = ["least", "code"].map((name) => pipeline.settings.find((s) => s.name === name)!);
+  expect(setting(text, least, "6")).toBe(text.replace('int, default: "5"', "int, default: 6"));
+  expect(setting(text, code, "6")).toBe(text.replace('string, default: "5"', 'string, default: "6"'));
+  expect(option(text, pipeline.stages[0], "path", "true")).toBe(text.replace("path: a.csv", 'path: "true"'));
+  expect(onError(text, pipeline.root, "path", "2024")).toContain('dlq:\n    path: "2024"');
+});

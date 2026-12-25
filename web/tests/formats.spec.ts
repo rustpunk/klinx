@@ -61,6 +61,7 @@ const direct: [name: string, content: Sent, records: number, lines: string[]][] 
   ["order.edi", "UNB+UNOA:1+SENDER+RECEIVER+240101:1200+REF1'UNH+M1+ORDERS:D:96A:UN'BGM+220+12?+345'NAD+BY+ACME'UNT+4+M1'UNZ+1+REF1'", 3, ["type: edifact", "{ name: e02, type: { nullable: string } }"]],
   ["admit.hl7", "MSH|^~\\&|ADMIT|HOSP|REG|HOSP|20240101120000||ADT^A01|ADT0001|P|2.5\rEVN|A01|20240101120000\r\nPID|1||PATID123", 3, ["type: hl7", "{ name: f11, type: { nullable: string } }"]],
   ["pay.fin", "{1:F01BANKBEBBAXXX0000000000}{2:I103BANKDEFFXXXXN}{4:\r\n:20:REFERENCE12345\r\n:23B:CRED\r\n:32A:240101USD1000,00\r\n-}{5:{CHK:1234567890AB}}", 3, ["type: swift", "{ name: value, type: string }"]],
+  ["bare.fin", "{4:\r\n:20:R\r\n:21:S\r\n-}\r\n", 2, ["type: swift", "{ name: value, type: string }"]],
 ];
 for (const [name, content, records, lines] of direct)
   test(`a pipeline starts from ${name}`, async ({ page, demo }) => {
@@ -165,6 +166,7 @@ for (const content of ['[{"id":1,"":[{"":5,"a":2}]}]', '[{"id":1,"a":[{"b.c":1,"
 const refused: [string, string, string][] = [
   ["mark.x12", `\uFEFF${ISA}GS*PO~`, "needs an X12 file to begin with ISA"],
   ["blank.x12", `\n${ISA}GS*PO~`, "needs an X12 file to begin with ISA"],
+  ["bare.fin", "{4:\r\n:20:R\r\n-}{4:\r\n:20:S\r\n-}", "reads one SWIFT message from a file"],
   ["two.fin", "{1:A}{2:B}{4:\r\n:20:R\r\n-}{1:A}{2:B}{4:\r\n:20:S\r\n-}", "reads one SWIFT message from a file"],
 ];
 for (const [name, content, why] of refused)

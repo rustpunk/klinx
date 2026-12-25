@@ -36,6 +36,8 @@ const MAX_TEXT: usize = 1024 * 1024;
 const TURN: usize = 200;
 const TOO_MUCH: &str = "Checking it takes more time or memory than there is here.";
 const BESIDE: &str = "Klinx could not read all the other pipelines that it runs.";
+const CROWDED: &str = "Klinx cannot tell in this workspace. Its clinker.toml lists more than 2,000 pipelines and shared steps, or is longer than 1 MiB.";
+const ALL: (usize, usize) = (MAX_BESIDE, MAX_TEXT);
 const NOT_FOLLOWED: &str = "The path is empty, has a backslash or a part that begins with a dot, or begins at the top of the drive.";
 const GROUPS: &str = "Klinx could not read the files of the groups. One is not in UTF-8, or together they are longer than 1 MiB.";
 const OWN: &str = "Klinx could not read its files. One is not in UTF-8, or they are longer than 1 MiB with those of the groups.";
@@ -759,11 +761,46 @@ pub(super) fn about(
     found.ok_or(Error::NotFound)
 }
 
+/// Take what is needed out of the room for files and text. Without enough,
+/// none is left.
+fn take(room: &mut (usize, usize), files: usize, text: usize) -> std::result::Result<(), Error> {
+    let left = (room.0.checked_sub(files)).zip(room.1.checked_sub(text));
+    *room = left.unwrap_or_default();
+    left.map(|_| ()).ok_or(Error::Unavailable)
+}
+
 /// The part of what a run reads that is the same for every channel. The engine
 /// reads all pipelines that a channel runs, not only the open one: `beside` are
 /// the others of the channels in question. `room` is what else may go to a
 /// worker, as files and text.
+///
+/// A workspace that needs more than that has a flaw. It is not a failure,
+/// which would have the client try again.
 fn common(
+    checkout: &Checkout,
+    root: &str,
+    pipeline: String,
+    beside: &BTreeSet<String>,
+    room: &mut (usize, usize),
+) -> std::result::Result<Common, Error> {
+    match gather(checkout, root, pipeline.clone(), beside, room) {
+        Err(Error::Unavailable) if beside.is_empty() && *room == (0, 0) => {
+            *room = ALL;
+            let path = checkout.document.path.as_str().strip_prefix(root);
+            Ok(Common {
+                pipeline,
+                path: path.ok_or(Error::NotFound)?.to_owned(),
+                settings: String::new(),
+                files: BTreeMap::new(),
+                flaw: Some(Flaw::unsure(CROWDED)),
+            })
+        }
+        found => found,
+    }
+}
+
+/// [`common`], or a failure if there is no room for it.
+fn gather(
     checkout: &Checkout,
     root: &str,
     pipeline: String,
@@ -795,7 +832,7 @@ fn common(
         }
     }
     let settings = toml::to_string(&settings).map_err(|_| Error::Unavailable)?;
-    room.1 = (room.1.checked_sub(settings.len())).ok_or(Error::Unavailable)?;
+    take(room, 0, settings.len())?;
     let path = (checkout.document.path.as_str().strip_prefix(root))
         .ok_or(Error::NotFound)?
         .to_owned();
@@ -855,8 +892,7 @@ fn common(
     others.retain(|one| !one.is_empty() && *one != path && !files.contains_key(one));
     others.sort();
     others.dedup();
-    let left = room.0.checked_sub(others.len());
-    room.0 = left.ok_or(Error::Unavailable)?;
+    take(room, others.len(), 0)?;
     for other in others {
         let place = format!("{root}{other}");
         if checkout.store.is_folder(&place) {
@@ -885,8 +921,7 @@ fn texts(
 ) -> std::result::Result<BTreeMap<String, String>, Error> {
     wanted.sort();
     wanted.dedup();
-    let left = room.0.checked_sub(wanted.len());
-    room.0 = left.ok_or(Error::Unavailable)?;
+    take(room, wanted.len(), 0)?;
     let mut files = BTreeMap::new();
     for file in wanted {
         match checkout.store.text(&format!("{root}{file}"), room.1) {
@@ -972,7 +1007,7 @@ pub(super) fn select(
     })?;
     let (root, pipeline, mut channel, flaw) = found.ok_or(Error::NotFound)?;
     let part = |beside: &BTreeSet<String>| {
-        let mut room = (MAX_BESIDE, MAX_TEXT);
+        let mut room = ALL;
         let common = common(checkout, &root, pipeline.clone(), beside, &mut room)?;
         Ok((common, room))
     };
@@ -1059,7 +1094,7 @@ pub(super) fn check(
     let (mut common, mut room) = loop {
         let sound = next.iter().filter(|(_, problem)| problem.is_none());
         let beside: BTreeSet<_> = sound.flat_map(|(one, _)| &one.beside).cloned().collect();
-        let mut room = (MAX_BESIDE, MAX_TEXT);
+        let mut room = ALL;
         match common(checkout, &root, pipeline.clone(), &beside, &mut room) {
             Ok(common) => break (common, room),
             Err(error) if beside.is_empty() => return Err(error),
@@ -1091,7 +1126,7 @@ pub(super) fn check(
             Err(_) => {
                 // What the others run beside it can be what leaves no room.
                 let beside = channel.beside.iter().cloned().collect();
-                let mut free = (MAX_BESIDE, MAX_TEXT);
+                let mut free = ALL;
                 let alone = self::common(checkout, &root, pipeline.clone(), &beside, &mut free)
                     .and_then(|common| {
                         Ok((common, own_part(checkout, &root, channel, &mut free)?))
@@ -1805,6 +1840,29 @@ mod tests {
         let unsure = ("t00001".into(), "unsure".into(), BESIDE.into());
         assert_eq!(found, [unsure]);
         assert_eq!(flaw, Some(Flaw::unsure(BESIDE)));
+    }
+
+    #[test]
+    fn a_workspace_with_more_than_can_be_looked_through_is_told() {
+        let few = Workspace::new(2);
+        let settings = fs::read_to_string(few.root.join("etl/clinker.toml")).unwrap();
+        fs::create_dir(few.root.join("etl/steps")).unwrap();
+        let with = |entries: usize, note: usize| {
+            let step = |at| {
+                few.write(&format!("steps/{at}.comp.yaml"), "");
+                format!("s{at} = \"steps/{at}.comp.yaml\"\n")
+            };
+            let steps: String = (0..entries).map(step).collect();
+            let note = "x".repeat(note);
+            format!("note = \"{note}\"\n{settings}[catalog.compositions]\n{steps}")
+        };
+        for text in [with(MAX_BESIDE + 1, 0), with(1, MAX_TEXT)] {
+            few.write("clinker.toml", &text);
+            let (found, flaw) = told(&few);
+            let told = |id: &str| (id.to_owned(), "unsure".to_owned(), CROWDED.to_owned());
+            assert_eq!(found, [told("t00000"), told("t00001")]);
+            assert_eq!(flaw, Some(Flaw::unsure(CROWDED)));
+        }
     }
 
     #[test]

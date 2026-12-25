@@ -477,8 +477,9 @@ export function recognise(file: string, text: string, latin1 = false): Found {
     return /^(UNA.{6}\s*)?UNB.UNOY/s.test(start) ? utf8(found, "EDIFACT files that say UNOY") : found;
   }
   if (/^(MSH|FHS|BHS)[^A-Za-z0-9\s]/.test(start)) return utf8(readSegments("hl7", hl7Segments(file, start), /^(FHS|FTS|BHS|BTS)$/), "HL7 messages");
-  if (/^\{1:/.test(start)) {
-    if (start.split("{1:").length > 2) throw new Error(`${file} holds several messages. Clinker reads one SWIFT message from a file. Save each in a file of its own.`);
+  // The header blocks can be missing, as in a file that Clinker wrote.
+  if (/^\{[1-5]:/.test(start)) {
+    if (start.split("{1:").length > 2 || start.split(/\{4:\s*[\r\n]/).length > 2) throw new Error(`${file} holds several messages. Clinker reads one SWIFT message from a file. Save each in a file of its own.`);
     const columns = ["block", "tag", "value"].map((name) => ({ name, type: "string", empty: false }));
     const fields = [...start.matchAll(/\{4:([^]*?)[\r\n]-\}/g)].flatMap((m) => m[1].match(/^:\w+:/gm) ?? []);
     return utf8(reading({ format: "swift", options: [], columns }, "field", fields.length), "SWIFT messages");

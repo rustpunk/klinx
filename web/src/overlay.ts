@@ -2,7 +2,7 @@
 // replaces only the characters concerned, or returns undefined.
 import type { Edit } from "./edits";
 import type { Setting } from "./pipeline";
-import { at, insertPair, onOneLine, pair, parse, removePair, scalar, setKey, string } from "./yaml";
+import { at, insertPair, onOneLine, pair, parse, removePair, scalar, setTyped, string } from "./yaml";
 
 const KEYS = ["vars", "static"];
 const TABS = /^ *\t/m;
@@ -35,7 +35,7 @@ export function give(text: string, { name, type }: Setting, value: string): Edit
   const old = at(node ?? null, "default");
   // A block would add a line break to the value that nobody typed.
   if (old?.kind === "scalar" && old.block && !given.includes("\n")) return onOneLine(text, old, scalar(given, isText));
-  return node?.kind === "map" ? setKey(text, node, "default", given, isText) : undefined;
+  return node?.kind === "map" ? setTyped(text, node, "default", given, type) : undefined;
 }
 
 /** Leave a variable to the pipeline and the groups again. */

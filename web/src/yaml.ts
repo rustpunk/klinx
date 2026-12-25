@@ -211,6 +211,9 @@ export function strings(node: Yaml | null | undefined, ...path: Path) {
 /** In double quotes. YAML breaks a line at two characters that JSON leaves be. */
 export const double = (value: string) => JSON.stringify(value).replace(/[\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16)}`);
 
+/** What YAML reads as a number or a yes or no unless it is in quotes. */
+const TYPED = /^(-?(\d+(\.\d+)?|\.\d+)|true|false)$/;
+
 /** Write a value so that YAML reads back the same text or number. */
 export function scalar(value: string, text = false): string {
   const plain =
@@ -222,8 +225,7 @@ export function scalar(value: string, text = false): string {
     !/^\.?(inf|infinity|nan)$/i.test(value) &&
     !/^(true|false|null|yes|no|on|off|y|n|~)$/i.test(value);
   if (plain) return value;
-  const typed = /^-?(\d+(\.\d+)?|\.\d+)$/.test(value) || /^(true|false)$/.test(value);
-  if (typed && !text) return value;
+  if (TYPED.test(value) && !text) return value;
   // Expressions are full of double quotes, and Windows paths of backslashes.
   // Single quotes keep them readable.
   if (/["\\]/.test(value) && !/'|[^\x20-\x7e]/.test(value))
@@ -328,6 +330,15 @@ export function setKey(
   if (found?.value?.kind === "scalar") return setScalar(text, found.value, value, asText);
   if (found) return;
   return insertPair(text, map, `${key}: ${scalar(value, asText)}`);
+}
+
+/** Change the value of a variable of this type. The engine refuses a number in
+ * quotes for one that is not text, so quotes around the old value go. */
+export function setTyped(text: string, map: Mapping, key: string, value: string, type: string) {
+  const old = at(map, key);
+  const bare = !/^(string|date|datetime)$/.test(type) && TYPED.test(value);
+  if (bare && old?.kind === "scalar" && old.style === "quoted") return replace(text, old, value);
+  return setKey(text, map, key, value, type === "string");
 }
 
 /** Add a "key: value" entry, which may span lines, at the end of a mapping. */
