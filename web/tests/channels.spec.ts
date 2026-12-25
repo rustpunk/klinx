@@ -5,7 +5,7 @@ import type { Page } from "@playwright/test";
 import { blank, give, own, release } from "../src/overlay";
 import { read } from "../src/pipeline";
 import { setting } from "../src/words";
-import { accessible, expect, serve, test } from "./server";
+import { accessible, expect as plain, serve, test } from "./server";
 
 const pipeline = `pipeline:
   name: daily
@@ -39,11 +39,14 @@ nodes:
     config: { name: out, type: csv, path: ./out.csv }
 `;
 const MANY = 5_000;
+// A debug build on a busy machine takes many seconds to read all of them.
+test.describe.configure({ timeout: 90_000 });
+const expect = plain.configure({ timeout: 20_000 });
 const name = (i: number) => `site-${String(i).padStart(4, "0")}`;
 
 /** A workspace with thousands of channels, open in the browser. */
 async function workspace(page: Page, body: (at: { file: (path: string) => string; url: string }) => Promise<void>) {
-  page.setDefaultTimeout(10_000);
+  page.setDefaultTimeout(20_000);
   const root = mkdtempSync(join(tmpdir(), "klinx-channels-"));
   const file = (path: string) => join(root, "work", path);
   mkdirSync(file("group"), { recursive: true });
@@ -76,7 +79,6 @@ async function workspace(page: Page, body: (at: { file: (path: string) => string
 }
 
 test("one of thousands of channels is found, and the pipeline tested for it", async ({ page }) => {
-  test.setTimeout(90_000);
   await workspace(page, async ({ file }) => {
     const press = (name: string) => page.getByRole("button", { name, exact: true }).click();
     const run = page.locator(".run");
@@ -90,7 +92,7 @@ test("one of thousands of channels is found, and the pipeline tested for it", as
     const dialog = page.getByRole("dialog");
     const rows = dialog.getByRole("list", { name: "Channels" }).getByRole("listitem").filter({ has: page.locator(".link") });
     // The first list reads every channel, which takes a busy machine a while.
-    await expect(dialog.getByRole("status")).toHaveText("5,000 channels", { timeout: 20_000 });
+    await expect(dialog.getByRole("status")).toHaveText("5,000 channels");
     await expect(rows).toHaveCount(50);
     await accessible(page, "the list of channels");
     await dialog.getByRole("button", { name: "Show more" }).click();
@@ -163,12 +165,11 @@ test("one of thousands of channels is found, and the pipeline tested for it", as
 });
 
 test("an entry of the workspace file that leads nowhere is named", async ({ page }) => {
-  test.setTimeout(90_000);
   await workspace(page, async ({ file }) => {
     writeFileSync(file("clinker.toml"), readFileSync(file("clinker.toml"), "utf8").replace("[catalog.channels]", 'weekly = "weekly.yaml"\n[catalog.channels]'));
     await page.getByRole("button", { name: "Choose a channel", exact: true }).click();
     const dialog = page.getByRole("dialog");
-    await expect(dialog).toContainText("clinker.toml lists the pipeline weekly, but there is nothing at weekly.yaml. Clinker starts no run in this workspace until", { timeout: 20_000 });
+    await expect(dialog).toContainText("clinker.toml lists the pipeline weekly, but there is nothing at weekly.yaml. Clinker starts no run in this workspace until");
     await expect(dialog.getByRole("status")).toHaveText("5,000 channels");
     await accessible(page, "channels of a workspace that cannot run");
     // The engine counts every entry, and refuses a file with more than this.
@@ -253,7 +254,6 @@ test("what a channel changes is said in words", () => {
 });
 
 test("a channel gets a value of its own, tried before it is saved", async ({ page }) => {
-  test.setTimeout(90_000);
   await workspace(page, async ({ file }) => {
     const press = (name: string) => page.getByRole("button", { name, exact: true }).click();
     const run = page.locator(".run");
@@ -318,13 +318,19 @@ test("a channel gets a value of its own, tried before it is saved", async ({ pag
     writeFileSync(overlay, `${before}# theirs\n`);
     await press(`Save for ${name(4335)}`);
     await expect(page.locator(".said")).toContainText("Someone else changed them since you started.");
+    // Going on makes the page read the changed file, which leaves the message.
+    const again = page.waitForResponse((r) => r.url().endsWith("/api/v1/channel"));
+    await least.fill("10");
+    await least.press("Enter");
+    await again;
+    await expect(out).toHaveText("3 out");
+    await expect(page.locator(".said")).toContainText("Someone else changed them since you started.");
     expect(readFileSync(overlay, "utf8")).toBe(`${before}# theirs\n`);
     expect(readFileSync(file("daily.yaml"), "utf8")).toBe(pipeline);
   });
 });
 
 test("a change for one channel is never shown or saved for another", async ({ page }) => {
-  test.setTimeout(90_000);
   await workspace(page, async ({ file }) => {
     const press = (name: string) => page.getByRole("button", { name, exact: true }).click();
     const dialog = page.getByRole("dialog");
@@ -377,6 +383,8 @@ test("a change for one channel is never shown or saved for another", async ({ pa
 
 test("a change made while a channel is being saved is kept", async ({ page }) => {
   await workspace(page, async ({ file }) => {
+    // A request can get lost while the last route is taken away, so one stays.
+    await page.route("**/none", (route) => route.continue());
     const press = (name: string) => page.getByRole("button", { name, exact: true }).click();
     const about = page.getByRole("region", { name: "Channel", exact: true });
     const one = name(4001);
@@ -428,10 +436,11 @@ test("a change made while a channel is being saved is kept", async ({ page }) =>
 
     // It was written, but cannot be read again until later.
     await set("10");
-    await page.route("**/channel", (route) => route.abort(), { times: 1 });
+    await page.route("**/channel", (route) => route.abort());
     await save.click();
     await expect(page.locator(".said")).toContainText(`The settings of ${one} were saved, but could not be read again.`);
     expect(saved()).toContain("default: 10 }");
+    await page.unroute("**/channel");
     await save.click();
     await expect(about.getByRole("button", { name: "Another channel" })).toBeVisible();
     await expect(page.locator(".said")).toBeHidden();
@@ -439,7 +448,6 @@ test("a change made while a channel is being saved is kept", async ({ page }) =>
 });
 
 test("a new channel is added and set up without YAML", async ({ page }) => {
-  test.setTimeout(90_000);
   await workspace(page, async ({ file }) => {
     const press = (name: string) => page.getByRole("button", { name, exact: true }).click();
     const dialog = page.getByRole("dialog");
@@ -512,21 +520,19 @@ test("a value of a channel changes only its own characters", () => {
 });
 
 test("a list of channels waits for a busy server", async ({ page }) => {
-  test.setTimeout(90_000);
   await workspace(page, async () => {
     let refused = 0;
     await page.route("**/api/v1/channels", (route) => (refused < 3 ? (refused++, route.fulfill({ status: 503, json: {} })) : route.continue()));
     await page.getByRole("button", { name: "Choose a channel", exact: true }).click();
     const dialog = page.getByRole("dialog");
     await page.keyboard.type("4001");
-    await expect(dialog.getByRole("status")).toHaveText("1 of 5,000 channels", { timeout: 60_000 });
+    await expect(dialog.getByRole("status")).toHaveText("1 of 5,000 channels");
     await expect(dialog.getByRole("alert")).toHaveCount(0);
     expect(refused).toBe(3);
   });
 });
 
 test("the keyboard keeps its place when a channel is chosen and left", async ({ page }) => {
-  test.setTimeout(90_000);
   await workspace(page, async () => {
     const about = page.getByRole("region", { name: "Channel", exact: true });
     const choose = page.getByRole("button", { name: "Choose a channel", exact: true });
@@ -534,7 +540,7 @@ test("the keyboard keeps its place when a channel is chosen and left", async ({ 
     await page.keyboard.press("Enter");
     await expect(page.getByLabel("Find a channel by its name or a label")).toBeFocused();
     await page.keyboard.type("4001");
-    await expect(page.getByRole("dialog").getByRole("status")).toHaveText("1 of 5,000 channels", { timeout: 20_000 });
+    await expect(page.getByRole("dialog").getByRole("status")).toHaveText("1 of 5,000 channels");
     await page.getByRole("dialog").getByRole("button", { name: name(4001), exact: true }).press("Enter");
     await expect(about).toBeFocused();
     await about.getByRole("button", { name: "Show the pipeline alone" }).press("Enter");

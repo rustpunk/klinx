@@ -18,13 +18,14 @@ type Draft = { id: string; text: string; hash: string | null; from: string };
 export function useChannel(host: Host, opened: Opened) {
   const [chosen, setChosen] = useState<Channel>();
   const [problem, setProblem] = useState("");
+  const [unopened, setUnopened] = useState("");
   const [draft, setDraft] = useState<Draft>();
   const [saving, setSaving] = useState(false);
   const asked = useRef(0);
   const changed = useRef<string>(undefined);
   changed.current = draft?.id;
   const choose = useCallback(
-    (id?: string) => {
+    (id?: string, refresh = false) => {
       // Changes belong to the channel they were made for. They can also have
       // been made while the other one was on its way.
       const kept = () => {
@@ -34,7 +35,10 @@ export function useChannel(host: Host, opened: Opened) {
       };
       if (kept()) return;
       const turn = ++asked.current;
-      setProblem("");
+      // What the user was told stays until they do something. A change that
+      // stopped a save also is what brings the refresh.
+      if (!refresh) setProblem("");
+      setUnopened("");
       if (id === undefined) return setChosen(undefined);
       host
         .channel(opened, id)
@@ -42,13 +46,13 @@ export function useChannel(host: Host, opened: Opened) {
           if (turn === asked.current && !kept()) setChosen((was) => (was?.id === id && was.inputs_revision === next.inputs_revision ? was : next));
         })
         .catch((e) => {
-          if (turn === asked.current) setProblem(`${id} could not be opened. ${explain(e)}`);
+          if (turn === asked.current) setUnopened(`${id} could not be opened. ${explain(e)}`);
         });
     },
     [host, opened],
   );
   const id = chosen?.id;
-  const again = useCallback(() => choose(id), [choose, id]);
+  const again = useCallback(() => choose(id, true), [choose, id]);
   const revision = chosen?.inputs_revision;
   const edited = draft?.text;
   const run = useMemo(() => (id && revision ? { ...opened, channel: id, inputs_revision: revision, channel_text: edited } : opened), [opened, id, revision, edited]);
@@ -64,6 +68,7 @@ export function useChannel(host: Host, opened: Opened) {
     if (!id || !draft) return;
     setSaving(true);
     setProblem("");
+    setUnopened("");
     let written = false;
     try {
       // A reply can be lost, or report a problem, after the file was written.
@@ -82,6 +87,7 @@ export function useChannel(host: Host, opened: Opened) {
       asked.current++;
       // Both at once, so nothing is tested with the old file in between.
       setChosen(next);
+      setUnopened("");
       setDraft((now) => {
         if (!now || now.text === draft.text) return undefined;
         // It was changed further meanwhile, and goes on from what was saved
@@ -101,7 +107,7 @@ export function useChannel(host: Host, opened: Opened) {
     }
     setSaving(false);
   };
-  return { chosen, choose, again, problem, run, draft, change, save, saving, discard: () => (setDraft(undefined), setProblem("")) };
+  return { chosen, choose, again, problem: problem || unopened, run, draft, change, save, saving, discard: () => (setDraft(undefined), setProblem(""), setUnopened("")) };
 }
 
 const labelled = (labels: [string, string][]) => labels.map(([k, v]) => `${k}: ${v}`).join(", ");
