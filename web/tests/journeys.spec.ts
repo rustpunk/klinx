@@ -1,7 +1,7 @@
 import type { Page } from "@playwright/test";
 import type { Counted, Ends, Journey } from "../src/api";
 import { draw, unitFor } from "../src/strands";
-import { absent, chosen, doubled, repeated, tally, tell, whole } from "../src/words";
+import { chosen, doubled, repeated, sure, tally, tell, whole } from "../src/words";
 import { expect, test } from "./server";
 
 const outcome = (key: string, total: number, kind = "passed", ends = false) => ({ key, kind, total, shown: total, ends });
@@ -255,14 +255,22 @@ test("nothing fits where nothing does at the step of the condition", () => {
   expect(chosen([read, found], ["c", "c"], copies)).toEqual({ shown: 1, total: 3 });
   expect(chosen([lost, found], ["c", "c"], copies)).toBeUndefined();
   expect(chosen([lost, found], ["c"], copies)).toEqual({ shown: 0, total: 4 });
+  // A group is chosen when each of them fits another of its records.
+  const none = { ...read, outcomes: [{ ...read.outcomes[0], shown: 0 }] };
+  const group = step("sums", "aggregate", ["a"], [{ ...outcome("groups", 2, "groups"), shown: 1 }]);
+  expect(chosen([none, group], ["a", "a"])).toBeUndefined();
 });
 
 test("a chosen record may have come where none is counted", () => {
   const a = step("a", "source", [], [outcome("ok", 3)]);
-  expect(absent([a], false, new Set())).toBe("None of the chosen records came here.");
-  expect(absent([a], true, new Set())).toBe("None of the chosen records is counted here.");
-  expect(absent([a, { ...a, seen: false }], false, new Set())).toBe("None of the chosen records is counted here.");
-  expect(absent([a], false, new Set(["c"]))).toBe("None of the chosen records is counted here.");
+  const none = new Set<string>();
+  expect(sure([a], false, none, true)).toBe(true);
+  expect(sure([a], true, none, false)).toBe(false);
+  expect(sure([a, { ...a, seen: false }], false, none, false)).toBe(false);
+  expect(sure([a], false, new Set(["c"]), false)).toBe(false);
+  // Each of two conditions can fit another record of a group.
+  const sums = step("sums", "aggregate", ["a"], [outcome("groups", 2, "groups")]);
+  expect([false, true].map((several) => sure([a, sums], false, none, several))).toEqual([true, false]);
 });
 
 test("a number of groups is not taken for one of records", () => {
@@ -485,3 +493,21 @@ test("a draft shows what its steps passed on before", async ({ page, demo }) => 
   await expect(row(page, "fulfilled_orders").locator(".out")).not.toContainText("was");
   await expect(bar(page)).toContainText("left out at product_lookup");
 });
+
+for (const fails of [false, true])
+  test(`the details of a step agree with the bar${fails ? " in a run that fails" : ""}`, async ({ page, demo }) => {
+    await page.goto(`${demo}/?pipeline=order_fulfillment.yaml`);
+    await expect(page.locator(".headline")).toBeVisible();
+    if (fails) {
+      await page.getByRole("button", { name: "Form", exact: true }).click();
+      await page.getByRole("radio", { name: /Fail the whole run/ }).check();
+      await expect(page.locator(".run")).toContainText("This run would fail.");
+    }
+    await row(page, "orders").locator(".stage-name").click();
+    await page.getByRole("button", { name: "Records", exact: true }).click();
+    await page.getByLabel("Field to search").selectOption("order_id");
+    await page.getByLabel("Value to find").fill("nope");
+    await page.getByRole("button", { name: "Find", exact: true }).click();
+    await expect(choice(page)).toContainText("No records fit: order_id is nope");
+    await expect(page.getByRole("region", { name: "Details" }).getByRole("heading").first()).toHaveText(`None of these ${fails ? "is counted at" : "reached"} orders`);
+  });

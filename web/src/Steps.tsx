@@ -122,6 +122,7 @@ export function Steps({
   filtered,
   stale,
   failed,
+  certain,
   selected,
   marks,
   before,
@@ -138,6 +139,8 @@ export function Steps({
   filtered: boolean;
   stale: boolean;
   failed: boolean;
+  /** No chosen record came to a step that counts none. */
+  certain: boolean;
   selected: string;
   marks: Map<string, Mark>;
   /** How many records each step of the saved version passes on. */
@@ -163,7 +166,6 @@ export function Steps({
     return journeys?.list.length && counted.size === pipeline.stages.length && pipeline.stages.every(alike) ? draw(stages, journeys.list, narrow) : undefined;
   }, [pipeline, counted, journeys, narrow]);
   const copies = useMemo(() => repeated([...counted.values()], failed), [counted, failed]);
-  const nobody = absent([...counted.values()], failed, copies);
   const list = useRef<HTMLOListElement>(null);
   useEffect(() => {
     const row = list.current?.querySelector<HTMLElement>("li[data-on] .stage-head");
@@ -226,7 +228,7 @@ export function Steps({
                       {path && passes(path, s) && <Passing path={path} stage={s} />}
                     </div>
                     <span className="out">
-                      {!c || empty || lost ? "" : none ? <span><span aria-hidden="true">–</span><span className="visually-hidden">{nobody}</span></span> : <span>{count(c.out)}<span className="visually-hidden"> went on</span></span>}
+                      {!c || empty || lost ? "" : none ? <span><span aria-hidden="true">–</span><span className="visually-hidden">{absent(certain)}</span></span> : <span>{count(c.out)}<span className="visually-hidden"> went on</span></span>}
                       {c && was !== undefined && was !== c.out && <small>was {count(was)}</small>}
                     </span>
                   </div>

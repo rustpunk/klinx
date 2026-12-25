@@ -31,7 +31,7 @@ import type { Mark } from "./Steps";
 import { useDraft } from "./useDraft";
 import { useAnswer, useCompiled, useRuns } from "./useRuns";
 import type { Inputs } from "./useRuns";
-import { chosen, again, count, does, fails, hasProblem, list, outcome, place, reason, rejection, repeated, tell, whole } from "./words";
+import { chosen, again, count, does, fails, hasProblem, list, outcome, place, reason, rejection, repeated, sure, tell, whole } from "./words";
 import { YamlPane, units } from "./YamlPane";
 import type { Problem } from "./YamlPane";
 import { at } from "./yaml";
@@ -310,6 +310,7 @@ export function Workbench({
 
   const journeys = result?.journeys ?? undefined;
   const copies = useMemo(() => repeated(stages ?? [], !!failure), [stages, failure]);
+  const certain = useMemo(() => sure(stages ?? [], !!failure, copies, active.length > 1), [stages, failure, copies, active.length]);
   const told = useMemo(() => (journeys && stages ? tell(journeys.list, stages) : []), [journeys, stages]);
   const picked = active.length === 1 && "journey" in active[0].clause ? active[0].clause.journey : undefined;
   const follows = active.some((f) => "record" in f.clause);
@@ -505,6 +506,7 @@ export function Workbench({
           trial={shown.result}
           stage={stage}
           counted={here}
+          certain={certain}
           filters={active}
           onFilter={toggle}
           gone={runs.start}
@@ -815,8 +817,7 @@ export function Workbench({
                 counted={failure ? new Map([...counted].filter(([, c]) => c.outcomes.some((o) => o.total))) : counted}
                 filtered={filtered}
                 stale={stale && !!shown}
-                failed={!!failure}
-                copies={copies}
+                certain={certain}
                 selected={stage.name}
                 marks={marks}
                 fieldsOf={fieldsOf}
@@ -858,6 +859,7 @@ export function Workbench({
               filtered={filtered}
               stale={stale && !!shown}
               failed={!!failure}
+              certain={certain}
               selected={stage.name}
               marks={marks}
               path={path}

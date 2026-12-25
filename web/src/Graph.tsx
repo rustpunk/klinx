@@ -36,8 +36,7 @@ export function Graph({
   counted,
   filtered,
   stale,
-  failed,
-  copies,
+  certain,
   selected,
   marks,
   fieldsOf,
@@ -51,9 +50,8 @@ export function Graph({
   /** Only some records are asked for. */
   filtered: boolean;
   stale: boolean;
-  failed: boolean;
-  /** The steps where one record can be counted several times. */
-  copies: Set<string>;
+  /** No chosen record came to a step that counts none. */
+  certain: boolean;
   selected: string;
   marks: Map<string, Mark>;
   fieldsOf: (stage: string) => { name: string }[];
@@ -66,7 +64,6 @@ export function Graph({
   const [full, setFull] = useState<string[]>([]);
   const [whole, setWhole] = useState(false);
 
-  const nobody = absent([...counted.values()], failed, copies);
   const { cards, drawing } = useMemo(() => {
     const cards = pipeline.stages.map((stage): Card => {
       const values = path?.fields.get(stage.name) ?? [];
@@ -226,7 +223,7 @@ export function Graph({
               const c = counted.get(stage.name);
               const lost = filtered && c?.followed === false;
               const none = filtered && !lost && !!c && !c.outcomes.some((o) => o.shown);
-              const blank = lost ? LOST : none ? nobody : "";
+              const blank = lost ? LOST : none ? absent(certain) : "";
               const mark = marks.get(stage.name);
               const on = stage.name === selected;
               const onPath = path?.fields.has(stage.name) || !!notes.length || path?.deciders.has(stage.name);

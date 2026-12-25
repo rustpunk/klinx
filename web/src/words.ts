@@ -248,21 +248,24 @@ export function chosen(stages: Counted[], at: string[] = [], copies = new Set<st
   const known = read.every((s) => s.followed !== false);
   const shown = sum(read, "shown");
   if (known && shown) return { shown, total: sum(read, "total") };
+  // Records that are only looked up can be chosen too, and a group whose
+  // records each fit another condition.
+  if (stages.some((s) => s.followed !== false && sum([s], "shown"))) return;
   // Nothing fits if nothing does there, also where the way back is not known.
   // Several conditions can each fit another copy of one record.
-  if (stages.some((s) => at.includes(s.name) && (at.length === 1 || !copies.has(s.name)) && s.followed !== false && sum([s], "total") && !sum([s], "shown"))) return { shown: 0, total: sum(read, "total") };
-  if (!known) return;
-  // Records that are only looked up can be chosen too.
-  if (sum(stages, "shown")) return;
-  return { shown, total: sum(read, "total") };
+  const none = stages.some((s) => at.includes(s.name) && (at.length === 1 || !doubled(s, copies)) && s.followed !== false && sum([s], "total"));
+  return known || none ? { shown: 0, total: sum(read, "total") } : undefined;
 }
 
 export const LOST = "Records cannot be followed here from these conditions.";
 
-/** What a step without any chosen record says. One can have come there without
- * being counted if the run ended early, a step could not count all of its records
- * or each condition fits another copy of it. */
-export const absent = (stages: Counted[], failed: boolean, copies: Set<string>) => (failed || copies.size || stages.some((s) => !s.seen) ? "None of the chosen records is counted here." : "None of the chosen records came here.");
+/** Whether no chosen record came to a step that counts none of them. One can
+ * have come there if the run ended early, a step could not count all of its
+ * records, or `several` conditions fit other copies of it or others of its group. */
+export const sure = (stages: Counted[], failed: boolean, copies: Set<string>, several: boolean) => !failed && !copies.size && stages.every((s) => s.seen && !(several && s.kind === "aggregate"));
+
+/** What a step without any chosen record says. */
+export const absent = (certain: boolean) => `None of the chosen records ${certain ? "came" : "is counted"} here.`;
 
 /** Why the counts of a stage are not the whole story, if they are not. */
 export const doubt = (c: Pick<Counted, "seen" | "varies" | "by_time">) =>

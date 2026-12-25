@@ -26,16 +26,17 @@ type Shared = {
 
 const MOST_COLUMNS = 60;
 
-function headline(counted: Counted, rows: Rows | undefined, filtered: boolean, failed: boolean): [string, string] {
+function headline(counted: Counted, rows: Rows | undefined, filtered: boolean, failed: boolean, certain: boolean): [string, string] {
   const { name, kind } = counted;
   const total = rows?.total ?? 0;
   if (!rows) return [name, ""];
   if (!total && filtered && counted.followed === false)
     return [`Records cannot be followed to ${name} from these conditions`, ""];
-  if (!total && failed) return [`The run failed before ${name} was finished`, ""];
+  // A step that counts others was finished.
+  if (!total && failed && !counted.outcomes.some((o) => o.total)) return [`The run failed before ${name} was finished`, ""];
   if (!total)
     return filtered
-      ? [`None of these reached ${name}`, "They ended or went elsewhere at an earlier stage."]
+      ? [`None of these ${certain ? "reached" : "is counted at"} ${name}`, ""]
       : [`No records reach ${name}`, ""];
   const trouble = counted.outcomes.filter((o) => isProblem(o) && o.shown > 0);
   const bad = trouble.reduce((n, o) => n + o.shown, 0);
@@ -69,8 +70,8 @@ function consequence(o: Outcome, stage: Stage, { failure, varies }: Totals, row?
   if (o.reason === "filter") return `${they} did not fit the rule in ${stage.name}, which does not pass ${them} on.`;
 }
 
-export function Records(props: Shared & { onFix: () => void; onErrors: () => void }) {
-  const { host, opened, trial, stage, counted, filters, onFilter, gone, onFix, onErrors } = props;
+export function Records(props: Shared & { certain: boolean; onFix: () => void; onErrors: () => void }) {
+  const { host, opened, trial, stage, counted, certain, filters, onFilter, gone, onFix, onErrors } = props;
   const only = useMemo(() => filters.map((f) => f.clause), [filters]);
   const key = JSON.stringify([trial.trial, stage.name, only]);
   const [long, setLong] = useState(false);
@@ -86,7 +87,7 @@ export function Records(props: Shared & { onFix: () => void; onErrors: () => voi
   const single = rows.current && rows.value?.total === 1 && filters.length > 0 ? rows.value.rows[0] : undefined;
   const groups = useAnswer<Groups>(host, opened, single ? undefined : trial.trial, { groups: { stage: stage.name, field } }, only, gone);
   const data = rows.current || rows.value?.fields.join() === counted.fields.map((f) => f.name).join() ? rows.value : undefined;
-  const [head] = headline(counted, data, filters.length > 0, !!trial.failure);
+  const [head] = headline(counted, data, filters.length > 0, !!trial.failure, certain);
   const shownOutcomes = counted.outcomes.filter((o) => o.shown > 0);
   const focus = shownOutcomes.find(isProblem) ?? (filters.length && shownOutcomes.length === 1 ? shownOutcomes[0] : undefined);
   const effect = focus && consequence(focus, stage, trial);
