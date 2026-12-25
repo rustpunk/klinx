@@ -64,7 +64,8 @@ type Effect = {
   along?: string;
   /** It works now, and would not after the list is saved. */
   stops: boolean;
-  /** It runs before and after, but its fields or results may differ. */
+  /** The engine accepts it before and after, but a run may stop or give other
+   * results. */
   differs: boolean;
   /** Why it could not be changed along with the list. */
   left?: string;
@@ -78,7 +79,7 @@ function Verdict({ effect: { use, along, stops, differs, left, reasons }, dirty 
   if (use.unchecked) return <span className="hint">Not checked, because it needs more than this file. Open it to test it.</span>;
   if (differs) return (
     <span className="problem-text wrap">
-      Still runs, but its results may change{reasons.length ? `: ${list(reasons)}.` : ", because its fields are not the same."}
+      May stop or give other results{reasons.length ? `: ${list(reasons)}.` : ", because the list says something else about its columns."}
       {left && ` ${left}`}
     </span>
   );
@@ -292,7 +293,7 @@ export function SchemaBench({
         ) : broken.length ? (
           <span>
             <strong>
-              {total}. {count(broken.length)} would stop working{differing.length > 0 && `, and ${count(differing.length)} may give other results`}.
+              {total}. {count(broken.length)} would stop working{differing.length > 0 && `, and ${count(differing.length)} may stop or give other results`}.
             </strong>{" "}
             {editable && changed.length > 0 && !following ? "Klinx can rename the field there too." : "See the details before you save."}
           </span>
@@ -300,9 +301,10 @@ export function SchemaBench({
           <span>
             <strong>
               {uses.length ? `${total}.` : "No pipeline uses this list yet."}
-              {differing.length > 0 && ` ${count(differing.length)} may give other results.`}
+              {differing.length > 0 && ` ${count(differing.length)} may stop or give other results.`}
             </strong>{" "}
-            {dirty && uses.length > 0 && (along.length ? `${along.length === 1 ? `${files} changes` : `${files} change`} with your draft, and none stops working.` : "None of them stops working with your draft.")}
+            {along.length > 0 && `${files} ${along.length === 1 ? "changes" : "change"} with your draft${differing.length ? "." : ", and none stops working."}`}{" "}
+            {differing.length ? "See the details before you save." : dirty && uses.length > 0 && !along.length && "None of them stops working with your draft."}
           </span>
         )}
       </div>

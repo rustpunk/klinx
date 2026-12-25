@@ -36,8 +36,7 @@ const MAX_TEXT: usize = 1024 * 1024;
 const TURN: usize = 200;
 const TOO_MUCH: &str = "Checking it takes more time or memory than there is here.";
 const BESIDE: &str = "Klinx could not read all the other pipelines that it runs.";
-const NOT_FOLLOWED: &str =
-    "The path has a backslash or a part that begins with a dot, or begins at the top of the drive.";
+const NOT_FOLLOWED: &str = "The path is empty, has a backslash or a part that begins with a dot, or begins at the top of the drive.";
 const GROUPS: &str = "Klinx could not read the files of the groups. One is not in UTF-8, or together they are longer than 1 MiB.";
 const OWN: &str = "Klinx could not read its files. One is not in UTF-8, or they are longer than 1 MiB with those of the groups.";
 
@@ -1057,7 +1056,7 @@ pub(super) fn check(
     let mut more = next.len() > TURN;
     next.truncate(TURN);
 
-    let (common, mut room) = loop {
+    let (mut common, mut room) = loop {
         let sound = next.iter().filter(|(_, problem)| problem.is_none());
         let beside: BTreeSet<_> = sound.flat_map(|(one, _)| &one.beside).cloned().collect();
         let mut room = (MAX_BESIDE, MAX_TEXT);
@@ -1074,13 +1073,15 @@ pub(super) fn check(
     };
     let mut verdicts = Vec::new();
     let mut channels = Vec::new();
-    for (channel, problem) in next {
+    let listed = next.len();
+    for (at, (channel, problem)) in next.into_iter().enumerate() {
         let id = channel.id.clone();
         if let Some(problem) = problem.or_else(|| common.flaw.clone()) {
             verdicts.push((id, Some(problem.into())));
             continue;
         }
-        match own_part(checkout, &root, channel, &mut room) {
+        let before = room;
+        match own_part(checkout, &root, channel.clone(), &mut room) {
             Ok(own) => channels.push(own),
             // There is no room for more in this turn.
             Err(Error::Unavailable | Error::InvalidRequest) if !channels.is_empty() => {
@@ -1088,8 +1089,22 @@ pub(super) fn check(
                 break;
             }
             Err(_) => {
-                let problem = Verdict::Unsure(OWN.into());
-                verdicts.push((id, Some(problem)));
+                // What the others run beside it can be what leaves no room.
+                let beside = channel.beside.iter().cloned().collect();
+                let mut free = (MAX_BESIDE, MAX_TEXT);
+                let alone = self::common(checkout, &root, pipeline.clone(), &beside, &mut free)
+                    .and_then(|common| {
+                        Ok((common, own_part(checkout, &root, channel, &mut free)?))
+                    });
+                if let Ok((its, own)) = alone {
+                    common = its;
+                    channels.push(own);
+                    verdicts.push((id, None));
+                    more |= at + 1 < listed;
+                    break;
+                }
+                room = before;
+                verdicts.push((id, Some(Verdict::Unsure(OWN.into()))));
                 continue;
             }
         }
@@ -1827,6 +1842,14 @@ mod tests {
         let (found, flaw) = told(&few);
         assert_eq!(found, [("t00001".into(), "unsure".into(), OWN.into())]);
         assert_eq!(flaw, Some(Flaw::unsure(OWN)));
+        // One without room takes none from the next.
+        fs::remove_file(&file).unwrap();
+        let two = |size: usize| format!("channel: {{ target: daily }}\n{}", "#".repeat(size));
+        few.write("channel/t00000/daily.channel.yaml", &two(MAX_TEXT * 7 / 10));
+        few.write("channel/t00000/other.channel.yaml", &two(MAX_TEXT * 7 / 10));
+        few.write("channel/t00001/daily.channel.yaml", &two(MAX_TEXT * 4 / 10));
+        let (found, _) = told(&few);
+        assert_eq!(found, [("t00000".into(), "unsure".into(), OWN.into())]);
     }
 
     #[test]

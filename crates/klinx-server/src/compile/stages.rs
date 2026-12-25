@@ -226,6 +226,8 @@ struct Listed {
     apart: BTreeMap<String, Vec<(String, bool)>>,
     /// Of each merge, two of its inputs that do not give it the same columns.
     unlike: BTreeMap<String, Option<[String; 2]>>,
+    /// The whole list of each input and output that has one, in their order.
+    lists: Vec<SourceSchema>,
 }
 
 impl Listed {
@@ -237,10 +239,12 @@ impl Listed {
             strict: BTreeSet::new(),
             apart: BTreeMap::new(),
             unlike: BTreeMap::new(),
+            lists: Vec::new(),
         };
         for node in &config.nodes {
             match &node.value {
                 PipelineNode::Source { header, config } => {
+                    listed.lists.push(config.schema.clone());
                     let source = &config.source;
                     let columns = config.schema.as_columns().unwrap_or_default();
                     let several = columns.iter().filter(|c| c.is_multiple());
@@ -259,6 +263,7 @@ impl Listed {
                 }
                 PipelineNode::Sink { header, config } => {
                     let sink = &config.sink;
+                    listed.lists.extend(sink.schema.clone());
                     let Some(columns) = sink.schema.as_ref().and_then(|s| s.as_columns()) else {
                         continue;
                     };
@@ -297,6 +302,30 @@ impl Listed {
             }
         }
         listed
+    }
+
+    /// Whether every list says the same of each column, such as its width or
+    /// the format of its dates, apart from the new names. A column that the
+    /// files call by its name is taken to have the new name there too.
+    fn only_renamed(&self, was: &Self, renames: &[(String, String)]) -> bool {
+        let same = |(old, new): (&SourceSchema, &SourceSchema)| {
+            let (Some(old), Some(new)) = (old.as_columns(), new.as_columns()) else {
+                let text = |list| serde_json::to_string(list).ok();
+                return text(old).is_some_and(|old| Some(old) == text(new));
+            };
+            old.len() == new.len()
+                && old.iter().zip(new).all(|(old, new)| {
+                    let to = renames.iter().find(|(from, _)| *from == old.name);
+                    let named = old.name == new.name || to.is_some_and(|(_, to)| *to == new.name);
+                    let (from, to) = (old.physical_name(), new.physical_name());
+                    let read = from == to || (from == old.name && to == new.name);
+                    let mut old = old.clone();
+                    old.name.clone_from(&new.name);
+                    old.source_name.clone_from(&new.source_name);
+                    named && read && old == *new
+                })
+        };
+        self.lists.len() == was.lists.len() && was.lists.iter().zip(&self.lists).all(same)
     }
 
     /// Why a run would now end, though it did not before.
@@ -500,7 +529,9 @@ impl SchemaCheck {
                 now = Ok(Err(why));
             }
             let kept = match (&was, &now) {
-                (Ok(Ok((was, _))), Ok(Ok((now, _)))) => Some(only_renamed(was, now, &self.renames)),
+                (Ok(Ok((was, had))), Ok(Ok((now, has)))) => Some(
+                    has.only_renamed(had, &self.renames) && only_renamed(was, now, &self.renames),
+                ),
                 _ => None,
             };
             result.uses.push(SchemaUse {
@@ -699,6 +730,16 @@ mod tests {
         assert_eq!(said(own, &mapped, one, both), lost.replace("tags", "label"));
         // A run already ended before.
         assert_eq!(said(own, fixed, one, one), "Some(true)");
+        // Whatever else the list says of a column counts too.
+        for (from, to) in [
+            ("width: 5", "width: 4"),
+            ("width: 5", "start: 0, width: 5"),
+            (", width: 5", ""),
+            ("string", "string, justify: right"),
+        ] {
+            let now = both.replacen(from, to, 1);
+            assert_eq!(said(own, fixed, both, &now), "Some(false)", "{to}");
+        }
         // CSV writes a column that is in no list, unless it holds several values.
         let csv = "type: csv, path: out.csv, schema: a.schema.yaml";
         assert_eq!(said(own, csv, both, one), "Some(true)");
@@ -707,7 +748,7 @@ mod tests {
         let known = own
             .replace("string", "string, multiple: true")
             .replace("type: csv, path: a.csv", "type: json, path: a.json");
-        assert_eq!(said(&known, csv, &several, one), "Some(true)");
+        assert_eq!(said(&known, csv, &several, one), "Some(false)");
     }
 
     #[test]
@@ -721,6 +762,22 @@ mod tests {
         let said = |to: &str, input: &str| relisted(read, output, from, to, Some(input));
         assert_eq!(said(to, &renamed), "Some(true)");
         assert_eq!(said(kept, read), "Some(true)");
+        // A list that names another column, or another format, does more.
+        let other = kept.replace("name: tags", "name: labels");
+        assert_eq!(
+            said(&other, read),
+            "The input a splits tags, which no field in its list is called in the files."
+        );
+        let day = |more: &str| format!("- {{name: tags, type: date{more}}}\n");
+        let output = "type: json, path: out.json";
+        let input = "type: csv, path: a.csv, schema: a.schema.yaml";
+        let said_of = |to: &str| relisted(input, output, &day(""), to, None);
+        assert_eq!(said_of(&day("")), "Some(true)");
+        assert_eq!(said_of(&day(", format: '%d%m%Y'")), "Some(false)");
+        assert_eq!(said_of(&day(", source_name: label")), "Some(false)");
+        assert_eq!(said_of(&day("").replace("tags", "label")), "Some(true)");
+        let both = day(", format: '%d%m%Y'").replace("tags", "label");
+        assert_eq!(said_of(&both), "Some(false)");
         assert!(said(to, read).starts_with("The input a splits tags,"));
         assert!(said(kept, &renamed).starts_with("The input a splits label,"));
     }

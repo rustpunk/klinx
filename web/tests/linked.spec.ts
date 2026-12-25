@@ -394,23 +394,23 @@ test("a new name in a shared list says what it does where no step uses the name"
     const name = page.getByLabel("Name of qty", { exact: true });
     await name.fill("amount");
     await name.press("Enter");
-    await expect(run).toContainText("4 pipelines use this list. 1 would stop working, and 3 may give other results.");
+    await expect(run).toContainText("4 pipelines use this list. 1 would stop working, and 3 may stop or give other results.");
     const effect = (path: string) => page.locator(".effects li").filter({ hasText: path });
     const differ = "Would stop working: The merge both needs the same fields in the same order from each input, and a and b now differ.";
     await expect(effect("merged.yaml")).toContainText(differ);
-    await expect(effect("plain.yaml")).toContainText("Still runs, but its results may change, because its fields are not the same.");
-    await expect(effect("behind.yaml")).toContainText("Still runs, but its results may change: work may use qty, which has another name now.");
-    await expect(effect("once.yaml")).toContainText("Still runs, but its results may change: work uses qty, which has another name now.");
+    await expect(effect("plain.yaml")).toContainText("May stop or give other results, because the list says something else about its columns.");
+    await expect(effect("behind.yaml")).toContainText("May stop or give other results: work may use qty, which has another name now.");
+    await expect(effect("once.yaml")).toContainText("May stop or give other results: work uses qty, which has another name now.");
     await expect(effect("once.yaml").getByRole("button", { name: "Open work" })).toBeVisible();
     // No step names the field, so there is nothing to rename along.
     await press("Rename it in the 4 pipelines too");
     await expect(effect("merged.yaml")).toContainText(`${differ} With the new name it would not do the same, so change this one yourself.`);
     await expect(effect("plain.yaml")).toContainText("Still works");
     await expect(effect("once.yaml")).toContainText("Changes with the list, and works the same.");
-    await expect(effect("behind.yaml")).toContainText("Still runs, but its results may change: work may use qty, which has another name now. Klinx cannot tell every place where work uses the name, so change this one yourself.");
-    await expect(run).toContainText("4 pipelines use this list. 1 would stop working, and 1 may give other results.");
+    await expect(effect("behind.yaml")).toContainText("May stop or give other results: work may use qty, which has another name now. Klinx cannot tell every place where work uses the name, so change this one yourself.");
+    await expect(run).toContainText("4 pipelines use this list. 1 would stop working, and 1 may stop or give other results.");
     await page.getByLabel("Type of id").selectOption("string");
-    await expect(effect("plain.yaml")).toContainText("Still runs, but its results may change, because its fields are not the same.");
+    await expect(effect("plain.yaml")).toContainText("May stop or give other results, because the list says something else about its columns.");
     expect(host.failures).toEqual([]);
   } finally {
     server.stop();
@@ -478,7 +478,7 @@ test("pipelines share a list of fields, and a change to it is checked on each of
 
     // The pipelines can keep the old name for a column with a new one.
     await press("Only the column in the files was renamed");
-    await expect(run).toContainText("None of them stops working with your draft.");
+    await expect(run).toContainText("2 pipelines use this list. 2 may stop or give other results. See the details before you save.");
     await expect(name).toHaveValue("level");
     await press("Undo");
 
@@ -520,12 +520,12 @@ test("pipelines share a list of fields, and a change to it is checked on each of
     for (const [i, f] of ["readings.schema.yaml", "daily.yaml", "weekly.yaml"].entries()) writeFileSync(join(local, f), before[i]);
     await file.selectOption("readings.schema.yaml");
     await page.getByLabel("Type of level").selectOption("float");
-    await expect(run).toContainText("None of them stops working with your draft.");
+    await expect(run).toContainText("2 pipelines use this list. 2 may stop or give other results. See the details before you save.");
     // Neither filter says what to do with an empty level.
     await page.getByLabel("level can be empty").check();
     await expect(run).toContainText("2 would stop working.");
     await press("Undo");
-    await expect(run).toContainText("None of them stops working with your draft.");
+    await expect(run).toContainText("2 pipelines use this list. 2 may stop or give other results. See the details before you save.");
     await press("Review and save");
     await press("Save to the file");
     await expect(page.locator("header")).toContainText("Saved");
