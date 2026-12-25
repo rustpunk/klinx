@@ -45,13 +45,15 @@ export type Fault = {
   first?: boolean;
   /** Names that it is about, as they are written in the step. */
   names?: string[];
+  /** The engine does not say which use of the name it means. */
+  any?: boolean;
   /** They are steps that it reads from, not fields. */
   steps?: boolean;
 };
 
 /** Where a step uses the name that a fault is about, rather than where it
  * gives that name to a field, or mentions it in a note. */
-export function namedAt(text: string, stage: Stage, { names, steps }: Fault): number | undefined {
+export function namedAt(text: string, stage: Stage, { names, steps, any }: Fault): number | undefined {
   if (!names?.length) return;
   if (steps) return stage.inputs.find((i) => i.stage === names[0])?.at.from;
   const [from, to] = [stage.config?.from ?? stage.from, stage.to];
@@ -64,8 +66,9 @@ export function namedAt(text: string, stage: Stage, { names, steps }: Fault): nu
     return lead + line.slice(lead.length).replace(texts, blank).replace(/#\d[^#]*#|(?:^|\s)#.*$/g, blank);
   }).join("\n");
   const word = new RegExp(`(?<![\\w.$])${names[0].replace(/[^\w]/g, "\\$&")}(?!\\w)`, "g");
-  const found = [...code.matchAll(word)].find((m) => !(/(^|[\s;{])(emit|let)\s+$/.test(code.slice(0, m.index)) && /^\s*=(?!=)/.test(code.slice(m.index + m[0].length))));
-  return found && from + found.index;
+  const all = [...code.matchAll(word)].filter((m) => !(/(^|[\s;{])(emit|let)\s+$/.test(code.slice(0, m.index)) && /^\s*=(?!=)/.test(code.slice(m.index + m[0].length))));
+  // A use that may be right is not marked.
+  return all.length && !(any && all.length > 1) ? from + all[0].index : undefined;
 }
 
 /** What a message of the engine means for the pipeline, or its first line where
@@ -86,15 +89,15 @@ export function fault(message: string, arriving: (step: string) => string[] = ()
     // Both are numbers in plain words, so the way out has to say more.
     if (/cannot mix decimal and float/.test(rest)) {
       const name = /field '([^']+)' is declared as/.exec(rest)?.[1];
-      return { step, first, names: name ? [name] : undefined, says: `${step} mixes an exact decimal number${name ? `, ${name},` : ""} with one that is not exact. Turn one of them into the other, with .to_decimal() or .to_float().` };
+      return { step, first, names: name ? [name] : undefined, any: true, says: `${step} mixes an exact decimal number${name ? `, ${name},` : ""} with one that is not exact. Turn one of them into the other, with .to_decimal() or .to_float().` };
     }
     const used = /field '([^']+)' is declared as ([\w()]+) in schema but used as ([\w()]+) here/.exec(rest);
-    if (used && kindOf(used[2]) && kindOf(used[3]) && kindOf(used[2]) !== kindOf(used[3])) return { step, first, names: [used[1]], says: `${step} uses ${used[1]} as ${kindOf(used[3])}, but it is ${kindOf(used[2])}.` };
+    if (used && kindOf(used[2]) && kindOf(used[3]) && kindOf(used[2]) !== kindOf(used[3])) return { step, first, names: [used[1]], any: true, says: `${step} uses ${used[1]} as ${kindOf(used[3])}, but it is ${kindOf(used[2])}.` };
     const [, how, a, b] = /(compare|combine operands of type) ([\w()]+) and ([\w()]+)/.exec(rest) ?? [];
     if (how && kindOf(a) && kindOf(b)) return { step, first, says: `${step} ${how === "compare" ? "compares" : "calculates with"} ${kindOf(a)} and ${kindOf(b)}, which do not go together.` };
     return raw;
   }
-  if (code === "E202" && step) return { step, first, says: `An expression in ${step} cannot be read. ${/expected '\)'/.test(rest) ? "A closing bracket is missing." : "Something is missing or in the wrong place."}` };
+  if (code === "E202" && step) return { step, first, says: `An expression in ${step} cannot be read. ${/expected '\)', got (Newline|Eof|end)/i.test(rest) ? "A closing bracket is missing." : "Something is missing or in the wrong place."}` };
   if ((code === "E304" || code === "E308") && step) {
     const field = /unknown field `([^`]+)`/.exec(rest)?.[1];
     return field ? { step, names: [field], says: `${step} ${code === "E304" ? "matches records by" : "uses"} ${field}, which does not arrive there.` } : raw;

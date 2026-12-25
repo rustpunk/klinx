@@ -567,7 +567,16 @@ export function Workbench({
       />
       {done?.text === text && (
         <p role="status" className="row said-done">
-          {done.says} <button onClick={undo}>Undo</button>
+          {done.says}{" "}
+          <button
+            onClick={(e) => {
+              // The button goes with what it undoes.
+              e.currentTarget.closest("section")?.querySelector("button")?.focus();
+              undo();
+            }}
+          >
+            Undo
+          </button>
         </p>
       )}
       {part === "records" && here && shown && stale && run.state !== "running" && <p className="hint">These records are from before your latest change.</p>}

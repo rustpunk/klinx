@@ -51,6 +51,8 @@ export function AddStep(props: FormProps) {
   const [test, setTest] = useState<Test>({ field: "", op: "==", value: "", text: true });
   const [out, setOut] = useState("");
   const [value, setValue] = useState("");
+  /** The formula names something that may not arrive. */
+  const [hold, setHold] = useState(false);
   const [by, setBy] = useState("");
   const [totals, setTotals] = useState<string[]>([ALL]);
   const [every, setEvery] = useState(false);
@@ -192,6 +194,7 @@ export function AddStep(props: FormProps) {
             fine={props.fine}
             settings={pipeline.settings.map((s) => s.name)}
             placeholder={`${fields.find((f) => isNumber(f.type))?.name ?? "amount"} * 2`}
+            onHold={setHold}
             onApply={setValue}
           />
         </div>
@@ -279,7 +282,7 @@ export function AddStep(props: FormProps) {
       {needed.length > 0 && !tried?.refused && <p className="problem-text">{needed.slice(0, 4).join(" ")}{needed.length > 4 && ` ${count(needed.length - 4)} more fields are used later too.`}</p>}
       <div role="status">{missing ? <p className="hint">{missing}</p> : <Trying tried={tried} step={name} />}</div>
       <div className="row">
-        <button className="primary" disabled={!!missing} onClick={apply}>
+        <button className="primary" disabled={!!missing || (kind === "calculate" && hold)} onClick={apply}>
           Add step
         </button>
         <button onClick={() => setOpen(false)}>Cancel</button>

@@ -112,6 +112,7 @@ function Fields_({ props, group = false }: { props: FormProps; group?: boolean }
   const heading = useRef<HTMLHeadingElement>(null);
   const [name, setName] = useState("");
   const [body, setBody] = useState("");
+  const [hold, setHold] = useState(false);
   const [how, setHow] = useState("count");
   const [of, setOf] = useState("");
   const made = all.filter((s) => s.word === "emit" && s.name && !copies(s));
@@ -222,6 +223,7 @@ function Fields_({ props, group = false }: { props: FormProps; group?: boolean }
                 {...reading}
                 taken={lets()}
                 placeholder={usable.find((f) => /int|float|dec/.test(f.type ?? ""))?.name.concat(" * 2") ?? '"text"'}
+                onHold={setHold}
                 onApply={setBody}
               />
             )}
@@ -230,7 +232,7 @@ function Fields_({ props, group = false }: { props: FormProps; group?: boolean }
           <div className="row">
             <button
               className="primary"
-              disabled={!name || !!problem || !source}
+              disabled={!name || !!problem || !source || (!group && hold)}
               onClick={() => {
                 add(`emit ${name} = ${source}`);
                 setAdding(false);

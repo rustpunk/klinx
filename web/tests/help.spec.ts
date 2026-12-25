@@ -38,6 +38,7 @@ test("messages of the engine are said in plain words", () => {
   expect(says("YAML parse error: error: line 56 column 14: unknown variant `frist`, expected one of `first`, `all`, `collect`")).toBe("Line 56: frist cannot be used here. Use first, all or collect.");
   // A rule inside a step has a name of its own there.
   expect(fault(`E203 CXL name resolution failed in "tidy:big:drop_group_when": unresolved identifier 'nope'`).step).toBe("tidy");
+  expect(says(`E202 CXL parse error in "clean": expected ')', got Ident("b")`)).toBe("An expression in clean cannot be read. Something is missing or in the wrong place.");
   // What is not known is left as it is.
   expect(says("E999 something new\nmore")).toBe("E999 something new");
   expect(says(`E200 CXL type error in "clean": window mismatch`)).toContain("window mismatch");
@@ -70,6 +71,11 @@ test("a problem is placed where the step uses the name", () => {
   expect(line(0, "tax", true)).toBe("    input: ");
   expect(line(1, "tax")).toBe(`        big: "note == 'tax' and `);
   expect(namedAt(text, stages[0], { says: "", names: ["nope"] })).toBeUndefined();
+  // It is not known which of several uses is wrong.
+  const twice = text.replace("gross - tax", "gross - tax + gross");
+  const [one] = read(twice)!.stages;
+  expect(namedAt(twice, one, { says: "", names: ["gross"] })).toBe(twice.indexOf("gross - tax"));
+  expect(namedAt(twice, one, { says: "", names: ["gross"], any: true })).toBeUndefined();
 });
 
 test("a formula tells which fields it reads", () => {
@@ -127,6 +133,40 @@ test("a formula with an unknown name waits for the answer before it is applied",
   await box.fill("quantity * unit_prices");
   await box.press("Enter");
   await expect(page.locator("header")).toContainText("Unsaved draft");
+});
+
+test("a formula tells nothing of a record that is left out", async ({ page, demo }) => {
+  await page.route("**/demo/examples", async (r) => {
+    const reply = await r.fetch();
+    const all = (await reply.json()) as { document: { text: string } }[];
+    for (const { document } of all) document.text = document.text.replace(/^( +)emit line_total = quantity \* unit_price$/m, "$1filter quantity != 5\n$&\n$1emit quantity = quantity * 1000");
+    await r.fulfill({ json: all });
+  });
+  await form(page, demo, "normalize_fields");
+  const box = page.getByLabel("Value of quantity");
+  await box.fill("quantity * 100");
+  await expect(page.locator(".formula", { has: box }).locator(".says")).toHaveText(/^Record 2: quantity (\d+) gives \1(00)$/);
+});
+
+test("a new field or step waits until its names are known", async ({ page, demo }) => {
+  await form(page, demo, "normalize_fields");
+  await button(page, "Add a field").click();
+  await page.getByLabel("New field").fill("twice");
+  await page.getByLabel("Value", { exact: true }).fill("quantty * 2");
+  await expect(button(page, "Add field")).toBeDisabled();
+  await expect(page.locator(".panel .says")).toContainText("Did you mean quantity?");
+  await expect(button(page, "Add field")).toBeDisabled();
+  await page.getByLabel("Value", { exact: true }).fill("quantity * 2");
+  await expect(button(page, "Add field")).toBeEnabled();
+  await button(page, "Cancel").click();
+  await button(page, "Add a step after this one").click();
+  await button(page, "Calculate a field").click();
+  await page.getByLabel("New field").fill("twice");
+  await page.getByLabel("How it is worked out").fill("quantty * 2");
+  await expect(page.locator(".panel .says")).toContainText("Did you mean quantity?");
+  await expect(button(page, "Add step")).toBeDisabled();
+  await page.getByLabel("How it is worked out").fill("quantity * 2");
+  await expect(button(page, "Add step")).toBeEnabled();
 });
 
 test("a word before a bracket is a name too unless it works out a total", async ({ page, demo }) => {

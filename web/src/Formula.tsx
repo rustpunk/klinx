@@ -65,8 +65,11 @@ function strange(source: string, fields: Field[], settings: string[], { inputs =
 
 /** One of the first records, with the values that a formula reads, as far as
  * they are known, and the one it gives. */
-function First({ records, source, name, inputs, taken = [], group }: Reading & { records: Record_[]; source: string; name: string }) {
+function First({ sample, source, name, inputs, taken = [], group }: Reading & { sample: Sample; source: string; name: string }) {
+  const { records, stage } = sample;
   const given = (r: Record_) => {
+    // A record that is left out keeps the value it came with.
+    if (stage.outcomes.some((o) => o.key === r.after.outcome && o.ends)) return;
     const value = r.after.cells[r.fields.indexOf(name)];
     return value === undefined || (typeof value === "object" && value && "missing" in value) ? undefined : value;
   };
@@ -116,6 +119,7 @@ export function Formula({
   value,
   onApply,
   live = false,
+  onHold,
   fields,
   name,
   step,
@@ -132,6 +136,8 @@ export function Formula({
   onApply: (value: string) => void;
   /** Hand on each keystroke. Something else applies it. */
   live?: boolean;
+  /** Told when it must not be applied yet, or no longer. */
+  onHold?: (hold: boolean) => void;
   fields: Field[];
   /** The field that it sets. */
   name: string;
@@ -196,10 +202,11 @@ export function Formula({
     if (live) onApply(text);
     else setOwn(text);
   };
+  // A name that is not known here waits for the answer of the engine.
+  const unsure = !!run && fine && draft !== undefined && !tried && strange(now, fields, settings, reading);
   const apply = () => {
     if (live || now === value || bad) return;
-    // A name that is not known here waits for the answer of the engine.
-    if (run && fine && draft !== undefined && !tried && strange(now, fields, settings, reading)) return setHeld(true);
+    if (unsure) return setHeld(true);
     setHeld(false);
     onApply(now);
   };
@@ -208,6 +215,8 @@ export function Formula({
     setHeld(false);
     apply();
   }, [held, run, draft, tried]);
+  const hold = live && ((here && fine) || unsure);
+  useEffect(() => onHold?.(hold), [hold]);
   const insert = (piece: string) => {
     const at = box.current!;
     const [from, to] = [at.selectionStart, at.selectionEnd];
@@ -256,7 +265,7 @@ export function Formula({
         }}
       />
       <span id={`${id}-says`} role="status" className="says">
-        {bad && (now.trim() || !live) ? <span className="problem-text">{bad}</span> : told ? <span className="problem-text">{told}</span> : held ? <span className="hint">Checking this before it is applied…</span> : open && tried?.sample ? <First records={tried.sample.records} source={now} name={name} {...reading} /> : null}
+        {bad && (now.trim() || !live) ? <span className="problem-text">{bad}</span> : told ? <span className="problem-text">{told}</span> : held || (live && unsure) ? <span className="hint">Checking this before it is applied…</span> : open && tried?.sample ? <First sample={tried.sample} source={now} name={name} {...reading} /> : null}
       </span>
       {children?.(now)}
       {open && (

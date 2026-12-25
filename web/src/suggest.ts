@@ -134,8 +134,10 @@ export function offers(before: string, pipeline: Pipeline, fieldsOf: (step: stri
   const parent = keys.length > 2 ? keys.at(-2)! : "";
   if (CXL.has(key) || GROUPS.has(parent) || BY_FIELD.has(parent)) {
     const quote = !block && /^["']/.exec(place.value)?.[0];
-    const typed = quote === '"' ? place.value.slice(1).replace(/\\(.)/g, "$1") : quote ? place.value.slice(1).replaceAll("''", "'") : place.value;
-    const code = typed.replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|#\d[^#]*#/g, " ");
+    const typed = quote === '"' ? place.value.slice(1).replace(/\\(.)/g, (_, c) => (c === "n" ? "\n" : c === "t" ? " " : c)) : quote ? place.value.slice(1).replaceAll("''", "'") : place.value;
+    // One line of YAML can hold several of the expression.
+    const lines = typed.replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|#\d[^#]*#/g, " ").split("\n");
+    const code = lines.pop()!;
     const word = /[\w$.]*$/.exec(code)![0];
     const lead = code.slice(0, code.length - word.length);
     // In a text, in a comment, in a number, or where a new name is given.
@@ -143,14 +145,17 @@ export function offers(before: string, pipeline: Pipeline, fieldsOf: (step: stri
     if (!asked && key === "cxl" && !lead.trim()) return;
     const names: Offer[] = [];
     // The statement that is being written, and what stands above it.
-    const above = place.above.filter((l) => l.trim());
-    const begins = (line: string) => /^\s*(emit|let|filter)\b/.test(line);
+    const above = [...place.above, ...lines].filter((l) => l.trim());
+    const begins = (line: string) => /^\s*(emit|let|filter|distinct)\b/.test(line);
     const own = [lead];
-    if (block) while (!begins(own[0]) && above.length) own.unshift(above.pop()!);
+    while (!begins(own[0]) && above.length) own.unshift(above.pop()!);
     const now = own.join("\n");
     // Outside its totals a group has only the values that make it.
-    const by = at(step.config, "group_by");
-    const grouped = kind === "aggregate" && key === "cxl" && !/^\s*(let|filter)\b/.test(now) && !totalled(now);
+    const by = at(step.config, kind === "cull" ? "partition_by" : "group_by");
+    const grouped = ((kind === "aggregate" && key === "cxl" && !/^\s*(let|filter)\b/.test(now)) || key === "drop_group_when") && !totalled(now);
+    const repeats = /^\s*distinct\b/.test(now);
+    // The engine reads no names given above beside a window.
+    const windowed = !!at(step.config, "analytic_window");
     const fits = (f: Field) => nameable(f.name) && (!grouped || (by?.kind === "seq" && by.items.some((i) => i.value?.kind === "scalar" && i.value.value === f.name)));
     if (kind === "combine") for (const i of step.inputs) names.push(...fieldsOf(i.stage).filter(fits).map((f) => ({ ...told(f), name: `${i.role ?? i.stage}.${f.name}` })));
     else names.push(...arriving.filter(fits).map(told));
@@ -163,9 +168,9 @@ export function offers(before: string, pipeline: Pipeline, fieldsOf: (step: stri
       // The engine knows a field that is set here only in the next steps, and
       // the values of a list only between the braces after it.
       const inside = how !== "let" && how !== "emit" && [...above.slice(i), lead].join("").replace(/[^{}]/g, "").replace(/\{\}/g, "").includes("{");
-      if (!grouped && (how === "let" || inside)) names.push({ name: each, about: "set above" });
+      if (!grouped && !windowed && (how === "let" || inside)) names.push({ name: each, about: "set above" });
     });
-    if (!grouped) names.push(...pipeline.settings.map((s) => ({ name: `$vars.${s.name}`, about: "setting" })));
+    if (!grouped && !repeats) names.push(...pipeline.settings.map((s) => ({ name: `$vars.${s.name}`, about: "setting" })));
     // After the dot of a value comes a function.
     const dot = word.lastIndexOf(".");
     return dot < 0 ? answer(word, names, known) : answer(word, names.filter((n) => n.name.startsWith(word.slice(0, dot + 1))));

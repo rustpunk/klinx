@@ -119,6 +119,19 @@ test("only names that the engine reads there are offered", () => {
   // A complete name is not replaced, also one that cannot be used there.
   expect(after(cxl, "let ne = net\n        emit z = ne")).toBeUndefined();
   expect(after(cxl, "emit z = net")).toBeUndefined();
+  // The same goes for the rule that removes a group, and other places have rules of their own.
+  const cull = (rule: string) => `  - type: cull\n    name: some\n    input: clean\n    config:\n      partition_by: [shop]\n      rules:\n        - drop_group_when: "${rule}`;
+  const culled = read(FILE.replace("  - type: route", `${cull('count(*) > 1"')}\n  - type: route`))!;
+  const rule = (typed: string) => offers(FILE.slice(0, FILE.indexOf("  - type: route")) + cull(typed), culled, fieldsOf, false)?.names.map((n) => n.name);
+  expect(rule("count(*) > s")).toEqual(["shop"]);
+  expect(rule("sum(n")).toEqual(["shop", "net", "$vars.limit"]);
+  expect(after("emit code = shop", "\n        distinct by s")).toEqual(["shop", "price", "half"]);
+  const windowed = read(FILE.replace("      cxl: |", "      analytic_window: { group_by: [shop] }\n      cxl: |"))!;
+  expect(offers(FILE.slice(0, FILE.indexOf("emit code = ") + 12) + "s", windowed, fieldsOf, false)?.names.map((n) => n.name)).toEqual(["shop", "price", "$vars.limit"]);
+  // Several lines of an expression in one of YAML.
+  const line = (typed: string) => after("input: sales\n    config:", `\n      cxl: "let q = shop\\n${typed}`);
+  expect(line("emit s")).toBeUndefined();
+  expect(line("emit a = s")).toEqual(["shop", "price", "q", "$vars.limit"]);
   // Words of the language, although a field has that name.
   const own = (step: string) => (step === "sales" ? [...FIELDS.sales, { name: "match" }, { name: "by" }] : fieldsOf(step));
   expect(offers(FILE.slice(0, FILE.indexOf("emit code = ") + 12) + "s", read(FILE)!, own, false)?.names.map((n) => n.name)).toEqual(["shop", "price", "half", "$vars.limit"]);
