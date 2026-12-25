@@ -222,12 +222,18 @@ test("copies are known wherever they go", () => {
   const read = [at("a", "source", [], 5), at("x", "transform", [["a", null]], 5), at("y", "transform", [["a", null]], 5), at("both", "merge", [["x", null], ["y", null]], 10), at("sums", "aggregate", [["both", null]], 2, 10), at("out", "sink", [["sums", null]], 2)];
   expect([...repeated(read)]).toEqual(["both"]);
   expect([...repeated([...read].reverse())]).toEqual(["both"]);
+  // One record can become several in a calculation.
+  const lists = [at("a", "source", [], 1), at("each", "transform", [["a", null]], 3, 1), at("out", "sink", [["each", null]], 3)];
+  expect([...repeated(lists)]).toEqual(["each", "out"]);
 });
 
 test("a number of groups is not taken for one of records", () => {
   const facts = { records: 5, through: 3, unmatched: 3, lost: 0, stopped: false, clean: false };
   const priced = step("priced", "combine", ["sums"], [outcome("miss", 3, "unmatched")]);
   expect(whole(facts, [step("sums", "aggregate", [], []), priced])).toBe("3 of 5 records go through, but records found no match at priced");
+  // Groups that records are looked up in do not miss themselves.
+  const table = { ...priced, inputs: [{ stage: "orders", port: null, lookup: false }, { stage: "sums", port: null, lookup: true }] } as Counted;
+  expect(whole(facts, [step("sums", "aggregate", [], []), table])).toBe("3 of 5 records go through without a match");
   // Groups made later say nothing about it.
   expect(whole(facts, [step("priced", "combine", [], [outcome("miss", 3, "unmatched")]), step("sums", "aggregate", ["priced"], [])])).toBe("3 of 5 records go through without a match");
 });
@@ -366,6 +372,11 @@ test("the only source opens its step in a run that fails too", async ({ page, de
   await number(page, "orders", /5 read/).click();
   await expect(choice(page)).toHaveCount(0);
   await expect(page.getByRole("region", { name: "Details" })).toContainText("orders");
+  // That step was finished, so the failure is not why nothing fits.
+  await page.getByLabel("Field to search").selectOption("order_id");
+  await page.getByLabel("Value to find").fill("nope");
+  await page.getByRole("button", { name: "Find", exact: true }).click();
+  await expect(choice(page)).toContainText("No records fit: order_id is nope");
 });
 
 test("a line reaches each step as it opens and closes", async ({ page, demo }) => {

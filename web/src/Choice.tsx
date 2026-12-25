@@ -42,13 +42,14 @@ export function Choice({ filters, stages, failed, hint, onRemove, onClear }: { f
     ) : null;
   const found = stages && chosen(stages);
   const several = filters.length > 1;
+  const unfinished = failed && filters.some((f) => !stages?.find((s) => s.name === f.clause.stage)?.outcomes.some((o) => o.total));
   const says = !stages
     ? "Finding the records"
     : !found
       ? "Showing only some records"
       : found.shown
         ? `Showing ${count(found.shown)} of ${count(found.total)} ${found.total === 1 ? "record" : "records"}`
-        : failed
+        : unfinished
           ? "The run failed before this was finished"
           : `No records fit${several ? " all of these" : ""}`;
   return (

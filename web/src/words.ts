@@ -184,7 +184,7 @@ export function outcome(o: Outcome, kind: string): string {
 }
 
 /** Stages where one record can be counted several times: where it goes several
- * ways or finds several matches, and wherever its copies go from there. */
+ * ways, finds several matches or becomes several records, and wherever its copies go from there. */
 export function repeated(stages: Counted[]): Set<string> {
   const reads = new Map(stages.map((s) => [s.name, s.inputs.filter((i) => !i.lookup)]));
   const kinds = new Map(stages.map((s) => [s.name, s.kind]));
@@ -202,7 +202,7 @@ export function repeated(stages: Counted[]): Set<string> {
   };
   const found = new Set<string>();
   for (const { name, kind, received, outcomes } of stages) {
-    if ((kind === "route" || kind === "combine") && outcomes.reduce((n, o) => n + o.total, 0) > received) found.add(name);
+    if (kind !== "source" && kind !== "aggregate" && outcomes.reduce((n, o) => n + o.total, 0) > received) found.add(name);
     const met = new Set<string>();
     for (const i of reads.get(name)!)
       for (const s of through(i.stage)) {
@@ -433,10 +433,11 @@ export function whole({ records, through, unmatched, lost, stopped, clean }: End
   // A number of those that went through is enough only if no others missed.
   const misses = stages.flatMap((s) => s.outcomes).reduce((n, o) => n + (o.kind === "unmatched" ? o.total : 0), 0);
   // A group misses once for all of its records, so the two can agree by chance.
+  // One that is only looked up is not what misses.
   const grouped = new Set<string>();
   for (let size = -1; size !== grouped.size; ) {
     size = grouped.size;
-    for (const s of stages) if (s.kind === "aggregate" || s.inputs.some((i) => grouped.has(i.stage))) grouped.add(s.name);
+    for (const s of stages) if (s.kind === "aggregate" || s.inputs.some((i) => !i.lookup && grouped.has(i.stage))) grouped.add(s.name);
   }
   const missed = stages.some((s) => grouped.has(s.name) && s.outcomes.some((o) => o.kind === "unmatched" && o.total > 0));
   const without = !lost && misses === unmatched && !missed ? unmatched : 0;
