@@ -1495,7 +1495,7 @@ impl Capture {
                     "traced": level.traced, "seen": level.seen, "varies": level.varies,
                     "by_time": level.stage.by_time,
                     "followed": !lost[at],
-                    "supply": self.supply.get(at),
+                    "supply": self.supply.get(at), "unsaid": level.unsaid(),
                 })
             })
             .collect();
@@ -1911,6 +1911,12 @@ fn weight(stop: &Stop) -> usize {
 }
 
 impl Level {
+    /// Records may have gone on without a match, and none of them tells.
+    fn unsaid(&self) -> bool {
+        self.stage.keeps
+            && (self.events.iter()).any(|e| self.outcomes[e.outcome as usize].kind == "passed")
+    }
+
     fn weight(&self) -> usize {
         self.events.len() * size_of::<Event>() + 2 * self.joined.len() * size_of::<(u64, u32)>()
     }

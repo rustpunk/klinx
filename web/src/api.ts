@@ -93,6 +93,8 @@ export type Counted = {
   followed?: boolean;
   /** Its records are only looked up by others. */
   supply: boolean;
+  /** Records may have gone on from here without a match, and it is not known which. */
+  unsaid: boolean;
 };
 
 /** Records that went the same way. */

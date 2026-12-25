@@ -52,6 +52,12 @@ test("records without a problem and those with one are drawn from their input to
   expect(Math.max(...places)).toBeLessThan(drawing.width);
 });
 
+test("a looked-up source that is also read has a line to where it is looked up", () => {
+  const both = [stages[0], { ...stages[1], supply: false }, stages[2], step("rows", "sink", ["prices"], [outcome("written", 2, "written")])];
+  const drawing = draw(both, [journeys[0], way(2, [["prices", "ok"], ["rows", "written"]])])!;
+  expect(drawing.supplies).toMatchObject([{ from: 1, to: 2 }]);
+});
+
 test("the lines fit beside the steps on a phone", () => {
   const drawing = draw(stages, journeys, true)!;
   expect(drawing.width).toBeLessThanOrEqual(80);
@@ -103,6 +109,7 @@ test("the headline claims no more than is known", () => {
     [ends(2, 1, 0, 0, false, true), "1 of 2 records goes through, but records were rejected", plain],
     [ends(2, 1, 0, 0, false, true), "1 of 2 records goes through, but records stopped at priced", only("stopped")],
     [ends(2, 1, 0, 0, false), "1 of 2 records goes through, but records found no match at priced", only("unmatched")],
+    [ends(2, 2, 0, 0, false), "2 records go through, but it is not known whether all found a match at full", [step("full", "combine", [], [outcome("ok", 2)], { unsaid: true })]],
     [ends(2, 2, 0, 0, false), "2 records go through, but it is not certain that nothing went wrong", plain],
     [ends(4, 0, 0, 4, true), "4 records were read, and they cannot be followed to the end"],
     [ends(4, 1, 0, 3, true), "4 records were read, and 3 of them cannot be followed to the end"],

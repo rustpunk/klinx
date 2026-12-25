@@ -1632,7 +1632,15 @@ fn a_lookup_in_several_inputs_does_not_say_which_records_matched() {
     is(&kept, "full", &[("passed", 2), ("left_out", 2)]);
     assert_eq!(kept["stages"][3]["outcomes"][1]["reason"], "no_match");
     is(&kept, "report", &[("written", 2)]);
-    is(&trips("skip"), "full", &[("passed", 1), ("left_out", 3)]);
+    // One of the two that went on found no depot, and nothing says which.
+    assert_eq!(kept["ends"], ends(4, 2, 0, 0, false));
+    assert_eq!(kept["stages"][3]["unsaid"], true);
+    for journey in kept["journeys"]["list"].as_array().unwrap() {
+        assert_eq!(journey["sure"], false);
+    }
+    let strict = trips("skip");
+    is(&strict, "full", &[("passed", 1), ("left_out", 3)]);
+    assert_eq!(strict["ends"], ends(4, 1, 0, 0, true));
 }
 
 /// The engine opens an output's file under one name and looks for it under the
@@ -3713,6 +3721,36 @@ fn a_group_that_stops_takes_its_records_with_it() {
     // Group y stopped and group z was filtered out.
     is(&all, "out", &[("written", 1)]);
     assert_eq!(all["ends"], rejected(ends(4, 2, 0, 0, false)));
+}
+
+#[test]
+fn a_record_that_stops_at_a_grouping_is_not_said_to_join_it() {
+    let total = |by: &str, cxl: &str, rows: &str| {
+        let nodes = [
+            source("a", KEYED),
+            format!(
+                "  - type: aggregate\n    name: g\n    input: a\n    config:\n      group_by: [{by}]\n      cxl: |\n        {cxl}\n"
+            ),
+            sink("out", "g"),
+        ];
+        run(&listed(&pipeline(&nodes.concat())), &[("a", rows)])
+            .summary(&[])
+            .unwrap()
+    };
+    for all in [
+        total(
+            "k",
+            "filter v < 100\n        emit k = k\n        emit n = sum(6 / v)",
+            "k,v\nx,1\nx,0\ny,2\nz,200\n",
+        ),
+        total("", "emit n = sum(6 / v)", "k,v\nx,0\ny,0\n"),
+    ] {
+        let list = all["journeys"]["list"].as_array().unwrap();
+        let stopped: Vec<_> = list.iter().filter(|j| j["trouble"] == true).collect();
+        assert_eq!(stopped.len(), 1, "{all}");
+        let way = stopped[0]["way"].as_array().unwrap();
+        assert!(way.iter().all(|step| !step[1].is_null()), "{way:?}");
+    }
 }
 
 #[test]

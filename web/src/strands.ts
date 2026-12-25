@@ -84,6 +84,7 @@ export function draw(stages: Counted[], journeys: Journey[], narrow = false): Dr
       supplied.set(at, main === undefined ? supplied.size : supplied.get(main)!);
       continue;
     }
+    if (stages.some((s) => s.inputs.some((n) => n.lookup && n.stage === stage.name))) supplied.set(at, supplied.size);
     const later = stages.slice(at + 1);
     const arriving: (Line & { was: number; from: number })[] = [];
     let stays = false;
@@ -134,7 +135,7 @@ export function draw(stages: Counted[], journeys: Journey[], narrow = false): Dr
   const track = new Map([...new Set(supplied.values())].map((lane, i) => [lane, fit(most) + (narrow ? 10 + i * 5 : 26 + i * 14)]));
   for (const [from, lane] of supplied)
     for (const [to, stage] of stages.entries())
-      if (stage.inputs.some((n) => n.stage === stages[from].name)) {
+      if (stage.inputs.some((n) => n.stage === stages[from].name && (n.lookup || stages[from].supply))) {
         const x = track.get(lane)!;
         const station = out.stations.find((s) => s.row === to);
         out.supplies.push({ from, to, x, end: stage.supply || !station ? track.get(supplied.get(to) ?? lane)! : fit(station.to) });

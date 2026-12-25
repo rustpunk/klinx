@@ -214,6 +214,7 @@ export function Steps({
                       {c && record && !on && <Made stage={c} record={record} />}
                       {c && s.kind === "aggregate" && c.kind === "aggregate" && !!c.out && !filtered && !failed && <p className="hint">{became(c)}</p>}
                       {c && doubt(c) && !empty && <p className="hint">{doubt(c)}</p>}
+                      {c?.unsaid && !empty && <p className="hint">Records go on from here with or without a match, and it is not known which found one.</p>}
                       {mark?.problem && <p className="stage-problem">{mark.problem}</p>}
                       {path && passes(path, s) && <Passing path={path} stage={s} />}
                     </div>

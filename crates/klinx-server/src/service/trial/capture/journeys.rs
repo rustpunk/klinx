@@ -137,7 +137,7 @@ impl Journeys {
                     continue;
                 };
                 for event in levels[from].passed(input) {
-                    if level.traced && ended.contains(&(from as u32, event)) {
+                    if (level.traced || grouping) && ended.contains(&(from as u32, event)) {
                         continue;
                     }
                     let before = &mut after[from][event as usize];
@@ -333,7 +333,7 @@ impl Ends {
         let mut ends = Self {
             stopped: !capture.stops.is_empty(),
             clean: capture.stops.is_empty()
-                && levels.iter().all(|l| l.seen)
+                && levels.iter().all(|l| l.seen && !l.unsaid())
                 && (levels.iter()).all(|l| {
                     (l.events.iter()).all(|e| l.outcomes[e.outcome as usize].kind != "unmatched")
                 }),
@@ -395,7 +395,7 @@ impl Capture {
                             "stopped" | "unmatched"
                         )
                 });
-                !level.seen || !started && orphan || unplaced(&level.stage.name)
+                !level.seen || level.unsaid() || !started && orphan || unplaced(&level.stage.name)
             })
             .collect()
     }

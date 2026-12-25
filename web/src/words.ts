@@ -374,6 +374,8 @@ export function whole({ records, through, unmatched, lost, stopped, clean }: End
   const wrong: string[] = [];
   if (stopped) wrong.push(at("stopped") ? `records stopped at ${at("stopped")}` : "records were rejected");
   if (!unmatched && at("unmatched")) wrong.push(`${stopped ? "" : "records "}found no match at ${at("unmatched")}`);
+  const unsaid = stages.filter((s) => s.unsaid).map((s) => s.name);
+  if (unsaid.length) wrong.push(`it is not known whether all found a match at ${unsaid.length > 2 ? `${count(unsaid.length)} steps` : list(unsaid)}`);
   if (!clean && !unmatched && !wrong.length) wrong.push("it is not certain that nothing went wrong");
   const but = wrong.length ? `, but ${wrong.join(" and ")}` : "";
   // Those that cannot be followed may have reached an output or not.
