@@ -8,7 +8,7 @@ import type { Path } from "./lineage";
 import type { Pipeline, Stage } from "./pipeline";
 import { Strands } from "./Strands";
 import { draw } from "./strands";
-import { LOST, became, count, does, doubt, isProblem, isQuiet, show, tally } from "./words";
+import { LOST, became, count, does, doubt, isProblem, isQuiet, show, repeated, tally } from "./words";
 
 const LANE = 18;
 const x = (lane: number) => 17 + lane * LANE;
@@ -31,12 +31,12 @@ function RailView({ rail, on }: { rail: Rail; on: boolean }) {
   );
 }
 
-function Outcomes({ stage, filtered, picked, onPick }: { stage: Counted; filtered: boolean; picked?: string; onPick: (key: string) => void }) {
+function Outcomes({ stage, filtered, copies, picked, onPick }: { stage: Counted; filtered: boolean; copies: boolean; picked?: string; onPick: (key: string) => void }) {
   const alone = stage.outcomes.length === 1;
   return (
     <div className="outcomes counts">
       {stage.outcomes.map((o) => {
-        const { n, says, rest } = tally(o, stage, filtered);
+        const { n, says, rest } = tally(o, stage, filtered, copies);
         const bad = isProblem(o) && (!filtered || o.shown);
         return (
           <button
@@ -162,6 +162,7 @@ export function Steps({
     const alike = (s: Stage, i: number) => stages[i]?.name === s.name && reads(stages[i].inputs) === reads(s.inputs);
     return journeys?.list.length && counted.size === pipeline.stages.length && pipeline.stages.every(alike) ? draw(stages, journeys.list, narrow) : undefined;
   }, [pipeline, counted, journeys, narrow]);
+  const copies = useMemo(() => repeated([...counted.values()]), [counted]);
   const list = useRef<HTMLOListElement>(null);
   useEffect(() => {
     const row = list.current?.querySelector<HTMLElement>("li[data-on] .stage-head");
@@ -212,7 +213,7 @@ export function Steps({
                       {c && lost ? (
                         <div className="outcomes quiet">{LOST}</div>
                       ) : c && !empty ? (
-                        <Outcomes stage={c} filtered={filtered} picked={picked?.stage === s.name ? picked.outcome : undefined} onPick={(k) => onOutcome(s, k)} />
+                        <Outcomes stage={c} filtered={filtered} copies={copies.has(s.name)} picked={picked?.stage === s.name ? picked.outcome : undefined} onPick={(k) => onOutcome(s, k)} />
                       ) : (
                         <div className="outcomes quiet">{mark?.idle ?? (empty ? "The run failed before this was finished." : "")}</div>
                       )}

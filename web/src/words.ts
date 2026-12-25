@@ -183,12 +183,47 @@ export function outcome(o: Outcome, kind: string): string {
   return kind === "cull" ? "kept" : "passed";
 }
 
-/** What happened at a stage, for those chosen and for the others. */
-export function tally(o: Outcome, { kind, received, outcomes }: Counted, filtered: boolean): { n: string; says: string; rest: string } {
+/** Stages where one record can be counted several times: where it goes several
+ * ways or finds several matches, and wherever its copies go from there. */
+export function repeated(stages: Counted[]): Set<string> {
+  const reads = new Map(stages.map((s) => [s.name, s.inputs.filter((i) => !i.lookup)]));
+  const kinds = new Map(stages.map((s) => [s.name, s.kind]));
+  const readers = new Map<string, number>();
+  for (const { stage, port } of [...reads.values()].flat()) readers.set(`${stage}\n${port ?? ""}`, (readers.get(`${stage}\n${port ?? ""}`) ?? 0) + 1);
+  // What several steps read goes to each of them.
+  const shared = new Set([...readers].flatMap(([key, n]) => (n > 1 ? [key.split("\n")[0]] : [])));
+  /** The shared steps that the records of a step came through. */
+  const through = (name: string, met = new Set<string>()): Set<string> => {
+    if (met.has(name)) return met;
+    met.add(name);
+    // A group is a new record.
+    if (kinds.get(name) !== "aggregate") for (const i of reads.get(name) ?? []) through(i.stage, met);
+    return met;
+  };
+  const found = new Set<string>();
+  for (const { name, kind, received, outcomes } of stages) {
+    if ((kind === "route" || kind === "combine") && outcomes.reduce((n, o) => n + o.total, 0) > received) found.add(name);
+    const met = new Set<string>();
+    for (const i of reads.get(name)!)
+      for (const s of through(i.stage)) {
+        if (shared.has(s) && met.has(s)) found.add(name);
+        met.add(s);
+      }
+  }
+  // A step can be listed before those that it reads.
+  for (let size = -1; size !== found.size; ) {
+    size = found.size;
+    for (const s of stages) if (s.kind !== "aggregate" && reads.get(s.name)!.some((i) => found.has(i.stage))) found.add(s.name);
+  }
+  return found;
+}
+
+/** What happened at a stage, for those chosen and for the others. `copies` says
+ * that one record can be counted there several times. */
+export function tally(o: Outcome, { kind }: Counted, filtered: boolean, copies = false): { n: string; says: string; rest: string } {
   const others = o.total - o.shown;
   if (!filtered || !others) return { n: count(o.total), says: outcome(o, kind), rest: "" };
-  // A split can send one record several ways. Its copies are no other records.
-  const copies = kind === "route" && outcomes.reduce((n, x) => n + x.total, 0) > received;
+  // The copies of a chosen record are no other records.
   const other = copies ? "not chosen" : others === 1 ? "other" : "others";
   if (o.shown) return { n: count(o.shown), says: outcome({ ...o, total: o.shown }, kind), rest: `${count(others)} ${other}` };
   if (copies) return { n: count(others), says: outcome(o, kind), rest: other };
@@ -397,11 +432,14 @@ export function whole({ records, through, unmatched, lost, stopped, clean }: End
   };
   // A number of those that went through is enough only if no others missed.
   const misses = stages.flatMap((s) => s.outcomes).reduce((n, o) => n + (o.kind === "unmatched" ? o.total : 0), 0);
-  // A group counts for all of its records there, and rows that are only looked up
-  // are not among them, so the two can agree by chance if several steps had misses.
-  const missed = stages.filter((s) => s.outcomes.some((o) => o.kind === "unmatched" && o.total > 0));
-  const mixed = stages.some((s) => s.kind === "aggregate") || missed.some((s) => s.supply);
-  const without = !lost && misses === unmatched && (!mixed || missed.length === 1) ? unmatched : 0;
+  // A group misses once for all of its records, so the two can agree by chance.
+  const grouped = new Set<string>();
+  for (let size = -1; size !== grouped.size; ) {
+    size = grouped.size;
+    for (const s of stages) if (s.kind === "aggregate" || s.inputs.some((i) => grouped.has(i.stage))) grouped.add(s.name);
+  }
+  const missed = stages.some((s) => grouped.has(s.name) && s.outcomes.some((o) => o.kind === "unmatched" && o.total > 0));
+  const without = !lost && misses === unmatched && !missed ? unmatched : 0;
   // What went wrong anywhere, also beside the records that went through.
   const wrong: string[] = [];
   if (stopped) wrong.push(at("stopped") ? `records stopped at ${at("stopped")}` : "records were rejected");
@@ -418,7 +456,6 @@ export function whole({ records, through, unmatched, lost, stopped, clean }: End
   }
   const start = through === records ? count(records) : `${count(through)} of ${count(records)}`;
   const goes = `${start} ${noun} ${through === 1 || records === 1 ? "goes" : "go"} through`;
-  const step = mixed ? ` at ${at("unmatched")}` : "";
-  if (without) return `${goes}${without === through ? " without a match" : `, ${count(without)} of them without a match`}${step}${but}`;
+  if (without) return `${goes}${without === through ? " without a match" : `, ${count(without)} of them without a match`}${but}`;
   return goes + but;
 }

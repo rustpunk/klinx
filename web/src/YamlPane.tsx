@@ -9,18 +9,18 @@ import type { DecorationSet } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
 import type { Counted } from "./api";
 import type { Pipeline } from "./pipeline";
-import { LOST, doubt, isProblem, tally } from "./words";
+import { LOST, doubt, isProblem, repeated, tally } from "./words";
 
 export type Problem = { from: number; to: number; message: string };
 type Notes = { selected: string; pipeline?: Pipeline; counted: Map<string, Counted>; stale: boolean; problems: Problem[] };
 
 /** The same counts as in Steps, above each stage of the file. */
 class CountsWidget extends WidgetType {
-  constructor(private stage: Counted, private stale: boolean) {
+  constructor(private stage: Counted, private stale: boolean, private copies: boolean) {
     super();
   }
   private get key() {
-    return `${this.stale}${this.stage.followed}${doubt(this.stage)}${this.stage.outcomes.map((o) => `${o.key}${o.shown}/${o.total}`).join()}`;
+    return `${this.stale}${this.copies}${this.stage.followed}${doubt(this.stage)}${this.stage.outcomes.map((o) => `${o.key}${o.shown}/${o.total}`).join()}`;
   }
   eq(other: CountsWidget) {
     return other.key === this.key;
@@ -34,7 +34,7 @@ class CountsWidget extends WidgetType {
     }
     for (const o of this.stage.outcomes) {
       const part = document.createElement("span");
-      const { n: number, says, rest } = tally(o, this.stage, true);
+      const { n: number, says, rest } = tally(o, this.stage, true, this.copies);
       if (isProblem(o) && o.shown) part.className = "bad";
       const n = document.createElement("strong");
       n.textContent = number;
@@ -68,12 +68,13 @@ const marks = StateField.define<DecorationSet>({
 function decorate(state: EditorState, { selected, pipeline, counted, stale, problems }: Notes) {
   const found: { from: number; to: number; deco: Decoration }[] = [];
   const doc = state.doc;
+  const copies = repeated([...counted.values()]);
   for (const s of pipeline?.stages ?? []) {
     // Lines, because the editor counts a Windows line ending as one unit.
     if (s.lastLine > doc.lines) continue;
     const c = counted.get(s.name);
     const first = doc.line(s.firstLine);
-    if (c) found.push({ from: first.from, to: first.from, deco: Decoration.widget({ widget: new CountsWidget(c, stale), block: true, side: -1 }) });
+    if (c) found.push({ from: first.from, to: first.from, deco: Decoration.widget({ widget: new CountsWidget(c, stale, copies.has(s.name)), block: true, side: -1 }) });
     if (s.name === selected)
       for (let n = first.number; n <= s.lastLine; n++)
         found.push({ from: doc.line(n).from, to: doc.line(n).from, deco: Decoration.line({ class: "cm-selected-stage" }) });
@@ -135,6 +136,12 @@ export function YamlPane({
           lineNumbers(),
           drawSelection(),
           highlightActiveLine(),
+          // The bar with the chosen records can lie over the editor.
+          EditorView.scrollMargins.of((editor) => {
+            const bar = document.querySelector(".picked-out.on")?.getBoundingClientRect();
+            const top = editor.scrollDOM.getBoundingClientRect().top;
+            return bar && bar.top <= top && bar.bottom > top ? { top: bar.bottom - top } : null;
+          }),
           bracketMatching(),
           indentOnInput(),
           highlightSelectionMatches(),

@@ -1,7 +1,7 @@
 import type { Page } from "@playwright/test";
 import type { Counted, Ends, Journey } from "../src/api";
 import { draw, unitFor } from "../src/strands";
-import { tally, tell, whole } from "../src/words";
+import { repeated, tally, tell, whole } from "../src/words";
 import { expect, test } from "./server";
 
 const outcome = (key: string, total: number, kind = "passed", ends = false) => ({ key, kind, total, shown: total, ends });
@@ -142,7 +142,7 @@ test("the headline claims no more than is known", () => {
     [ends(1, 0, 0, 0, true), "The record does not go through"],
     [ends(1, 0, 0, 0, false, true), "0 of 1 record goes through, but records stopped at priced", only("stopped")],
     // One group without a match counts for its records, which are as many as the misses.
-    [ends(5, 5, 2, 0, false), "5 records go through, but records found no match at priced and named", [step("sums", "aggregate", [], []), step("priced", "combine", [], [outcome("miss", 1, "unmatched")]), step("named", "combine", [], [outcome("miss", 1, "unmatched")])]],
+    [ends(5, 5, 2, 0, false), "5 records go through, but records found no match at priced and named", [step("sums", "aggregate", [], []), step("priced", "combine", ["sums"], [outcome("miss", 1, "unmatched")]), step("named", "combine", ["priced"], [outcome("miss", 1, "unmatched")])]],
   ];
   // Where a problem is only possible beside the numbers, the steps say so.
   for (const [facts, says, at] of cases) expect(whole(facts, at ?? (facts.clean ? plain : stages))).toBe(says);
@@ -206,16 +206,44 @@ const number = (page: Page, stage: string, name: RegExp) => row(page, stage).loc
 test("copies of a chosen record are not called others", () => {
   const to = (port: string, total: number, shown: number) => ({ ...outcome(`to:${port}`, total, "to"), port, shown }) as Counted["outcomes"][number];
   const split = (...outcomes: Counted["outcomes"]) => step("r", "route", ["a"], outcomes, { received: 3 });
-  const said = (s: Counted) => s.outcomes.map((o) => tally(o, s, true)).map((t) => `${t.n} ${t.says}${t.rest && `, ${t.rest}`}`);
+  const said = (s: Counted) => s.outcomes.map((o) => tally(o, s, true, repeated([s]).has("r"))).map((t) => `${t.n} ${t.says}${t.rest && `, ${t.rest}`}`);
   expect(said(split(to("low", 3, 3), to("high", 3, 0)))).toEqual(["3 to low", "3 to high, not chosen"]);
   expect(said(split(to("low", 2, 1), to("high", 2, 0)))).toEqual(["1 to low, 1 not chosen", "2 to high, not chosen"]);
   expect(said(split(to("low", 2, 2), to("high", 1, 0)))).toEqual(["2 to low", "1 other to high"]);
 });
 
-test("a group without a match names the one step it was at", () => {
-  const facts = { records: 5, through: 5, unmatched: 2, lost: 0, stopped: false, clean: false };
-  const at = [step("sums", "aggregate", [], []), step("priced", "combine", [], [outcome("miss", 2, "unmatched")])];
-  expect(whole(facts, at)).toBe("5 records go through, 2 of them without a match at priced");
+test("copies are known wherever they go", () => {
+  const at = (name: string, kind: string, reads: [string, string | null][], total: number, received = total) =>
+    ({ ...step(name, kind, [], [outcome("ok", total)], { received }), inputs: reads.map(([stage, port]) => ({ stage, port, lookup: false })) }) as Counted;
+  const branches = (sent: number) => [at("a", "source", [], 5), at("r", "route", [["a", null]], sent, 5), at("x", "transform", [["r", "big"]], 3), at("y", "transform", [["r", "low"]], 3), at("both", "merge", [["x", null], ["y", null]], sent)];
+  expect([...repeated(branches(5))]).toEqual([]);
+  expect([...repeated(branches(8))].sort()).toEqual(["both", "r", "x", "y"]);
+  // Without a split, a step that two others read gives a copy to each.
+  const read = [at("a", "source", [], 5), at("x", "transform", [["a", null]], 5), at("y", "transform", [["a", null]], 5), at("both", "merge", [["x", null], ["y", null]], 10), at("sums", "aggregate", [["both", null]], 2, 10), at("out", "sink", [["sums", null]], 2)];
+  expect([...repeated(read)]).toEqual(["both"]);
+  expect([...repeated([...read].reverse())]).toEqual(["both"]);
+});
+
+test("a number of groups is not taken for one of records", () => {
+  const facts = { records: 5, through: 3, unmatched: 3, lost: 0, stopped: false, clean: false };
+  const priced = step("priced", "combine", ["sums"], [outcome("miss", 3, "unmatched")]);
+  expect(whole(facts, [step("sums", "aggregate", [], []), priced])).toBe("3 of 5 records go through, but records found no match at priced");
+  // Groups made later say nothing about it.
+  expect(whole(facts, [step("priced", "combine", [], [outcome("miss", 3, "unmatched")]), step("sums", "aggregate", ["priced"], [])])).toBe("3 of 5 records go through without a match");
+});
+
+test("the line being edited is not under the bar", async ({ page, demo }) => {
+  await page.setViewportSize({ width: 1440, height: 500 });
+  await page.goto(`${demo}/?pipeline=order_fulfillment.yaml`);
+  await number(page, "product_lookup", /4 matched/).click();
+  await page.getByRole("button", { name: "YAML", exact: true }).click();
+  await page.locator(".cm-content").focus();
+  await page.keyboard.press("Control+End");
+  for (let i = 0; i < 50; i++) {
+    await page.keyboard.press("ArrowUp");
+    const [bar, caret] = await page.evaluate(() => [".picked-out", ".cm-cursor-primary"].map((s) => document.querySelector(s)!.getBoundingClientRect().toJSON() as DOMRect));
+    expect(caret.top >= bar.bottom - 1 || caret.bottom <= bar.top, `line ${i}`).toBe(true);
+  }
 });
 
 test("a click on a number replaces what was chosen", async ({ page, demo }) => {

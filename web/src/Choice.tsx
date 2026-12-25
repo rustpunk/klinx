@@ -4,8 +4,8 @@ import type { Filter } from "./Details";
 import { chosen, count } from "./words";
 
 /** Which records the numbers are about, with the way back to all of them. It
- * keeps its place without a choice, so that a click moves nothing. */
-export function Choice({ filters, stages, hint, onRemove, onClear }: { filters: Filter[]; stages?: Counted[]; hint: boolean; onRemove: (filter: Filter) => void; onClear: () => void }) {
+ * keeps its place without a choice, so that it moves nothing when it comes. */
+export function Choice({ filters, stages, failed, hint, onRemove, onClear }: { filters: Filter[]; stages?: Counted[]; failed: boolean; hint: boolean; onRemove: (filter: Filter) => void; onClear: () => void }) {
   const bar = useRef<HTMLDivElement>(null);
   const all = useRef<HTMLParagraphElement>(null);
   const back = useRef<HTMLButtonElement>(null);
@@ -48,7 +48,9 @@ export function Choice({ filters, stages, hint, onRemove, onClear }: { filters: 
       ? "Showing only some records"
       : found.shown
         ? `Showing ${count(found.shown)} of ${count(found.total)} ${found.total === 1 ? "record" : "records"}`
-        : `No records fit${several ? " all of these" : ""}`;
+        : failed
+          ? "The run failed before this was finished"
+          : `No records fit${several ? " all of these" : ""}`;
   return (
     <div ref={bar} role="group" aria-label="Chosen records" className="picked-out on">
       <p role="status" title={several ? undefined : filters[0].label}>

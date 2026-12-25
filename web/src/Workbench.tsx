@@ -31,7 +31,7 @@ import type { Mark } from "./Steps";
 import { useDraft } from "./useDraft";
 import { useAnswer, useCompiled, useRuns } from "./useRuns";
 import type { Inputs } from "./useRuns";
-import { chosen, again, count, does, fails, hasProblem, list, outcome, place, reason, rejection, tell, whole } from "./words";
+import { chosen, again, count, does, fails, hasProblem, list, outcome, place, reason, rejection, repeated, tell, whole } from "./words";
 import { YamlPane, units } from "./YamlPane";
 import type { Problem } from "./YamlPane";
 import { at } from "./yaml";
@@ -309,6 +309,7 @@ export function Workbench({
   );
 
   const journeys = result?.journeys ?? undefined;
+  const copies = useMemo(() => repeated(stages ?? []), [stages]);
   const told = useMemo(() => (journeys && stages ? tell(journeys.list, stages) : []), [journeys, stages]);
   const picked = active.length === 1 && "journey" in active[0].clause ? active[0].clause.journey : undefined;
   const follows = active.some((f) => "record" in f.clause);
@@ -679,11 +680,11 @@ export function Workbench({
           </p>
         )}
         {journeys && told.length > 0 && !broken && (view === "steps" || view === "graph") && (
-          <JourneyBar journeys={journeys} records={result?.ends?.records ?? 0} told={told} filtered={filtered} picked={picked} onPick={journey} />
+          <JourneyBar journeys={journeys} records={result?.ends?.records ?? 0} told={told} filtered={filtered} copies={copies} picked={picked} onPick={journey} />
         )}
         {stages && !journeys && !failure && !broken && !withheld && (view === "steps" || view === "graph") && <p className="hint more">The journeys of these records take too much room to list.</p>}
         {listing && shown && (
-          <Choice filters={active} stages={fitting?.stages} hint={!broken && !failure && !withheld && view !== "yaml"} onRemove={toggle} onClear={() => setFilters([])} />
+          <Choice filters={active} stages={fitting?.stages} failed={!!failure} hint={!broken && !failure && !withheld && view !== "yaml"} onRemove={toggle} onClear={() => setFilters([])} />
         )}
         <div className="controls">
           {listing && here && shown && (
