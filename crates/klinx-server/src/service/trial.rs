@@ -132,6 +132,10 @@ struct Start {
     /// A draft of the file in which that channel changes this pipeline.
     #[serde(default)]
     channel_text: Option<String>,
+    /// Answer with a few records of this stage only, and keep nothing. For a
+    /// draft that is still being written.
+    #[serde(default)]
+    sample: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -464,6 +468,14 @@ async fn execute(
                         Err(Problem::TooLarge) => return Ok(json!({"refused": "limit"})),
                         Err(Problem::Unreadable) => return Err(Error::Unavailable),
                     };
+                    if let Some(stage) = &input.sample {
+                        return Ok(match capture.withheld() {
+                            Some(why) => json!({"refused": {"together": why}}),
+                            None => {
+                                json!({"sample": capture.sample(stage).ok_or(Error::InvalidRequest)?})
+                            }
+                        });
+                    }
                     let mut result = match capture.withheld() {
                         // Stages cannot be described, but the errors can.
                         Some(why) => json!({"refused": {"together": why}}),

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { Failed } from "./api";
-import type { Along, Clause, Followed, Refused, Trial, Unfit } from "./api";
+import type { Along, Clause, Followed, Record_, Refused, Trial, Unfit } from "./api";
 import { ChannelCheck, useChannelCheck } from "./ChannelCheck";
 import { ChooseChannel, ForChannel, useChannel } from "./Channels";
 import { Changes, FieldsLens, Records } from "./Details";
@@ -9,19 +9,21 @@ import { Versions } from "./Versions";
 import type { Earlier } from "./Versions";
 import type { Filter } from "./Details";
 import { freeName, insertSource } from "./edits";
+import { fault, kindOf } from "./faults";
+import type { Try } from "./Formula";
 import type { Edit } from "./edits";
 import { Rejected } from "./Rejected";
 import { StageForm } from "./StageForm";
 import { Graph } from "./Graph";
 import { Choice } from "./Choice";
 import { JourneyBar } from "./Journeys";
-import { trace } from "./lineage";
+import { trace, usedLater } from "./lineage";
 import type { Pin } from "./lineage";
 import { explain } from "./host";
 import type { Data, Host, Opened } from "./host";
 import { Pick, Tabs } from "./parts";
 import { PickFile } from "./PickFile";
-import { read, replaced, sameFile, stepless } from "./pipeline";
+import { following, read, replaced, sameFile, stepless } from "./pipeline";
 import type { Stage } from "./pipeline";
 import { fieldList, fieldsIn, schemaFile, useSchemas } from "./schemas";
 import type { Shared } from "./schemas";
@@ -31,7 +33,7 @@ import type { Mark } from "./Steps";
 import { useDraft } from "./useDraft";
 import { useAnswer, useCompiled, useRuns } from "./useRuns";
 import type { Inputs } from "./useRuns";
-import { chosen, again, count, does, fails, hasProblem, list, outcome, place, reason, rejection, repeated, sure, tell, whole } from "./words";
+import { chosen, again, count, does, fails, hasProblem, list, outcome, place, rejection, repeated, show as shownAs, sure, tell, whole } from "./words";
 import { YamlPane, units } from "./YamlPane";
 import type { Problem } from "./YamlPane";
 import { at } from "./yaml";
@@ -84,7 +86,7 @@ function whyRefused(why: Refused["refused"]): [string, string?] {
     const { first, rejected, failure, varies } = why.together;
     const value = first.value ? ` (${first.value})` : "";
     return [
-      (failure ? `${fails(varies)}. ${reason(failure)} ` : "") + "Stage counts cannot be shown for this data. In this pipeline one failed record also rejects the others in its group or file.",
+      (failure ? `${fails(varies)}. ${fault(failure).says} ` : "") + "Stage counts cannot be shown for this data. In this pipeline one failed record also rejects the others in its group or file.",
       `The first failure is record ${count(first.row)}${first.origin && first.origin !== first.stage ? ` of ${first.origin}` : ""} at ${place(first.stage)}: ${rejection(first.reason, first.field, !!first.value)}${value}. ${count(rejected)} ${rejected === 1 ? "record" : "records"} ${varies ? `${rejected === 1 ? "was" : "were"} rejected in this test. ${again(varies)}` : "would be rejected."}`,
     ];
   }
@@ -116,7 +118,7 @@ function whyRefused(why: Refused["refused"]): [string, string?] {
     return [`${why.names} has another name in its config. Give it the same name in both places. Otherwise a real run can write an empty file or mix up records, so records are not shown.`];
   if ("files" in why) return [unfit(why.files.stage, why.files.why)];
   if ("missing_input" in why) return [`Choose a file to test ${why.missing_input} with.`];
-  return ["The draft has a problem, so it could not be tested.", why.invalid];
+  return ["This version of the pipeline has a problem, so it could not be tested.", why.invalid];
 }
 
 export type SaveState = { label: string; busy?: boolean; act: (text: string, inputs: Inputs, along?: Along[]) => void; note?: ReactNode };
@@ -255,21 +257,48 @@ export function Workbench({
     pipeline?.stages[0];
   const here = stage && counted.get(stage.name);
 
+  const fieldsOf = useCallback(
+    (name: string): { name: string; type?: string }[] => {
+      const typed = compiled?.result.outcome.view?.stages.find((s) => s.id === name)?.fields;
+      if (typed?.length) return typed.filter((f) => !f.name.startsWith("$")).map((f) => ({ name: f.name, type: f.ty }));
+      const source = pipeline?.stages.find((s) => s.name === name);
+      const schema = at(source?.config, "schema");
+      if (schema?.kind === "seq") return fieldList(schema);
+      const file = source && source.kind === "source" ? schemaFile(source) : undefined;
+      if (file && schemas?.[file]) return fieldsIn(schemas[file]);
+      return shown?.result.stages.find((s) => s.name === name)?.fields.map((f) => ({ name: f.name })) ?? [];
+    },
+    [compiled, pipeline, shown, schemas],
+  );
+  const arriving = useCallback(
+    (name: string) => pipeline?.stages.find((s) => s.name === name)?.inputs.flatMap((i) => fieldsOf(i.stage).map((f) => f.name)) ?? [],
+    [pipeline, fieldsOf],
+  );
+
   const problems = useMemo((): (Problem & { stage?: Stage })[] => {
     if (compiled?.text !== text || compiled.channel !== channel.run.channel) return [];
-    return compiled.result.diagnostics
-      .filter((d) => d.severity === "error")
-      .map((d) => {
-        const from = d.range ? character(text, d.range.start) : 0;
-        const to = d.range ? character(text, d.range.end) : 0;
+    const errors = compiled.result.diagnostics.filter((d) => d.severity === "error").map((d) => ({ d, told: fault(d.message, arriving) }));
+    const later = new Map(errors.flatMap(({ told }) => (told.first && told.step && pipeline ? following(pipeline, told.step).map((s) => [s.name, told.step!] as const) : [])));
+    return errors
+      .map(({ d, told }) => {
+        let from = d.range ? character(text, d.range.start) : 0;
+        let to = d.range ? character(text, d.range.end) : 0;
+        const stage = d.range ? pipeline?.stages.find((s) => from >= s.from && from <= s.to) : undefined;
+        // The fields that arrive are not known while a step before it is wrong.
+        const cause = told.names && told.step ? later.get(told.step) : undefined;
+        const says = cause ? `${told.step} cannot be checked until ${cause} is put right.` : told.says;
+        // The engine marks where the step begins. The name it means says more.
+        const name = !cause && stage && told.names ? new RegExp(`(?<![\\w.])${told.names[0].replace(/[^\w]/g, "\\$&")}(?!\\w)`).exec(text.slice(stage.from, stage.to)) : null;
+        if (name) [from, to] = [stage!.from + name.index, stage!.from + name.index + name[0].length];
         return {
           from: units(text, from),
           to: units(text, to),
+          says,
           message: d.message,
-          stage: d.range ? pipeline?.stages.find((s) => from >= s.from && from <= s.to) : undefined,
+          stage,
         };
       });
-  }, [compiled, text, pipeline, channel.run.channel]);
+  }, [compiled, text, pipeline, channel.run.channel, arriving]);
 
   // Its files can add and leave out steps, which only a test of it tells.
   const forIt = channel.chosen && !stale ? shown : undefined;
@@ -287,26 +316,14 @@ export function Workbench({
     for (const s of pipeline.stages) {
       const old = base?.stages.find((b) => b.name === s.name);
       const changed = fresh ? undefined : !old ? "new" : saved.slice(old.from, old.to) !== now.slice(s.from, s.to) ? "changed" : undefined;
-      const problem = problems.find((p) => p.stage?.name === s.name)?.message.split("\n")[0];
+      const found = problems.find((p) => p.stage?.name === s.name);
+      const problem = found?.says;
+      const raw = found && found.message !== problem ? found.message : undefined;
       const idle = left.includes(s.name) ? `Does not run for ${channel.chosen!.id}` : undefined;
-      if (changed || problem || idle) all.set(s.name, { changed, problem, idle });
+      if (changed || problem || idle) all.set(s.name, { changed, problem, raw, idle });
     }
     return all;
   }, [pipeline, base, saved, problems, fresh, left]);
-
-  const fieldsOf = useCallback(
-    (name: string) => {
-      const typed = compiled?.result.outcome.view?.stages.find((s) => s.id === name)?.fields;
-      if (typed?.length) return typed.filter((f) => !f.name.startsWith("$")).map((f) => ({ name: f.name, type: f.ty }));
-      const source = pipeline?.stages.find((s) => s.name === name);
-      const schema = at(source?.config, "schema");
-      if (schema?.kind === "seq") return fieldList(schema);
-      const file = source && source.kind === "source" ? schemaFile(source) : undefined;
-      if (file && schemas?.[file]) return fieldsIn(schemas[file]);
-      return shown?.result.stages.find((s) => s.name === name)?.fields.map((f) => ({ name: f.name })) ?? [];
-    },
-    [compiled, pipeline, shown, schemas],
-  );
 
   const journeys = result?.journeys ?? undefined;
   const copies = useMemo(() => repeated(stages ?? [], !!failure), [stages, failure]);
@@ -350,12 +367,27 @@ export function Workbench({
     setSelected(name);
     setJump((n) => n + 1);
   };
-  const edit = (next: Edit, then?: string) => {
+  const [done, setDone] = useState<{ text: string; says: string }>();
+  // Where the keyboard goes once the page shows what a button led to.
+  const landing = useRef<"step" | "form">(undefined);
+  useEffect(() => {
+    const to = landing.current;
+    landing.current = undefined;
+    if (to === "step") (document.querySelector<HTMLElement>(".steps li[data-on] .stage-name") ?? document.querySelector<HTMLElement>(".details .tabs [aria-pressed=true]"))?.focus();
+    if (to === "form") document.querySelector<HTMLElement>(".details .form :is(input, select, textarea, button)")?.focus();
+  }, [jump]);
+  const edit = (next: Edit, then?: string, done?: string) => {
     // Never put a change in place that the file could not be read back from.
     if (next === undefined || !read(next)) return void setSaid("That could not be changed here. Edit it in the YAML.");
     setSaid("");
     draft.put(next);
-    if (then) select(then);
+    setDone(done ? { text: next, says: done } : undefined);
+    // Without a choice, the step with a problem is shown. Solving that must not
+    // take away the form that is being filled in.
+    if (then) {
+      landing.current = "step";
+      select(then);
+    } else if (stage) setSelected(stage.name);
     return true;
   };
   /** Narrow the records shown further, or no longer by this. */
@@ -448,11 +480,33 @@ export function Workbench({
     for (const [, path, node] of opened.debug_inputs ?? []) names[node] ??= path.split("/").at(-1)!;
     return names;
   }, [shown, opened]);
-  const onData = (name: string, given?: { name: string; data: Data }) =>
+  const onData = (name: string, given?: { name: string; data: Data }) => {
+    if (stage) setSelected((now) => now || stage.name);
     setMine((all) => {
       const { [name]: _, ...rest } = all;
       return given ? { ...rest, [name]: given } : rest;
     });
+  };
+  const against = channel.run;
+  const attempt = useMemo<Try | undefined>(() => {
+    if (!against.tests || !schemas || runs.slow) return;
+    const data = Object.fromEntries(Object.entries(mine).map(([k, v]) => [k, v.data]));
+    return (text, step, signal) => host.sample(against, text, data, schemas, step, signal);
+  }, [host, against, schemas, mine, runs.slow]);
+  const uses = (field: string, of?: string) => usedLater(lines, of ?? stage?.name ?? "", field);
+  /** What a word of the YAML is, if it is a field there. */
+  const about = async (name: string, word: string) => {
+    const known = [...(pipeline?.stages.find((s) => s.name === name)?.inputs ?? []).map((i) => i.stage), name].flatMap((s) => fieldsOf(s)).find((f) => f.name === word);
+    if (!known) return;
+    const told = [known.type && (kindOf(known.type) ?? known.type), known.type?.endsWith("?") && "can be empty"].filter(Boolean).join(", ");
+    const first =
+      trial && !stale && counted.get(name)?.received
+        ? await host.ask<Record_>(opened.document.id, trial, { record: { stage: name, id: 0 } }, []).catch(() => undefined)
+        : undefined;
+    const [before, after] = [first?.before_fields?.indexOf(word) ?? -1, first?.fields.indexOf(word) ?? -1];
+    const value = before >= 0 ? first!.before!.cells[before] : after >= 0 ? first!.after.cells[after] : undefined;
+    return `${word}${told && `: ${told}`}${value === undefined ? "" : `. First record here: ${shownAs(value)}`}`;
+  };
 
   const sources = shown?.result.stages.filter((s) => s.kind === "source") ?? [];
   const tested = sources.length ? `Tested on every record: ${list(sources.map((s) => `${count(s.received)} from ${s.name}`))}.` : "";
@@ -483,13 +537,22 @@ export function Workbench({
       <Tabs
         label="What to show of this step"
         value={part}
-        onChange={setPart}
+        onChange={(next) => {
+          setSelected(stage.name);
+          setPart(next);
+        }}
         options={[
           ["records", "Records"],
           ["fields", "Fields"],
           ["form", "Form"],
         ]}
       />
+      {done?.text === text && (
+        <p role="status" className="row said-done">
+          {done.says} <button onClick={undo}>Undo</button>
+        </p>
+      )}
+      {part === "records" && here && shown && stale && run.state !== "running" && <p className="hint">These records are from before your latest change.</p>}
       {part === "form" && view !== "steps" && <h2>{stage.name}</h2>}
       {part === "form" ? (
         editable ? (
@@ -504,7 +567,10 @@ export function Workbench({
             assigned={assigned}
             mine={mine}
             used={stale ? undefined : shown?.result.inputs.find((u) => u.stage === stage.name)}
-            onEdit={(next, then) => (broken ? setSaid(elsewhere) : edit(next, then))}
+            run={broken ? undefined : attempt}
+            fine={!problems.length}
+            uses={uses}
+            onEdit={(next, then, done) => (broken ? setSaid(elsewhere) : edit(next, then, done))}
             onData={onData}
             schemas={schemas}
             folder={opened.workspace_folder}
@@ -533,6 +599,7 @@ export function Workbench({
           gone={runs.start}
           onErrors={() => setView("rejected")}
           onFix={() => {
+            landing.current = "form";
             setSelected(stage.name);
             setPart("form");
             setJump((n) => n + 1);
@@ -591,7 +658,7 @@ export function Workbench({
           unknown={provenance?.unknown ?? []}
           added={extra}
           gone={left}
-          problem={channel.chosen.problem ?? (run.state === "off" ? problems.find((p) => !p.stage)?.message : undefined)}
+          problem={channel.chosen.problem ?? (run.state === "off" ? problems.find((p) => !p.stage)?.says : undefined)}
           editable={editable}
           settings={pipeline?.settings ?? []}
           edit={channel}
@@ -625,7 +692,7 @@ export function Workbench({
               ) : refused ? (
                 <span>
                   <strong>{refused[0]}</strong>{" "}
-                  {refused[1] && (!problems.length || channel.chosen) && <span className="wrap">{refused[1].split("\n")[0]}</span>}
+                  {refused[1] && (!problems.some((p) => p.stage) || channel.chosen) && <span className="wrap">{fault(refused[1], arriving).says}</span>}
                   {older && " The counts below are from an earlier version."}
                 </span>
               ) : run.state === "off" ? (
@@ -647,7 +714,7 @@ export function Workbench({
                 </span>
               ) : failure ? (
                 <span>
-                  <strong>{fails(varies)}.</strong> No output would be finished. {reason(failure)} {again(varies)} {guess} {unlike}
+                  <strong>{fails(varies)}.</strong> No output would be finished. {fault(failure).says} {again(varies)} {guess} {unlike}
                 </span>
               ) : (
                 <span>
@@ -871,6 +938,7 @@ export function Workbench({
                 stale={stale}
                 failed={!!failure}
                 problems={problems}
+                about={about}
               />
             </main>
             {details}

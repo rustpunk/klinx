@@ -2,7 +2,7 @@
 // here. Any other noun comes from the pipeline itself.
 import type { Cell, Counted, Journey, Ends, Outcome, Varies } from "./api";
 import { apart, condition, driver, matches, statements, unread } from "./pipeline";
-import type { Condition, Pipeline, Stage } from "./pipeline";
+import type { Condition, Pipeline, Setting, Stage } from "./pipeline";
 import { at, string, strings } from "./yaml";
 
 export const count = (n: number) => n.toLocaleString("en-US");
@@ -12,9 +12,9 @@ export function namesFile(path: string) {
   return !/(^|\/)\.{0,2}$/.test(path.trim());
 }
 
-export function list(names: string[]) {
+export function list(names: string[], word = "and") {
   if (names.length < 2) return names.join("");
-  return `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+  return `${names.slice(0, -1).join(", ")} ${word} ${names.at(-1)}`;
 }
 
 /** What a channel changes, and the value if there is one to show. Places are
@@ -66,11 +66,12 @@ export const OPS: [string, string][] = [
 
 export const noValue = (op: string) => op === "is_empty" || op === "is_null";
 
-export function sayCondition(c: Condition) {
+export function sayCondition(c: Condition, settings: Setting[] = []) {
   return c.tests
     .map((t) => {
       const op = OPS.find((o) => o[0] === t.op)?.[1] ?? t.op;
-      const value = t.value.replace(/^\$vars\./, "");
+      const shared = t.text ? undefined : settings.find((s) => t.value === `$vars.${s.name}`);
+      const value = shared?.value !== undefined ? `${shared.value} (${shared.name})` : t.value.replace(/^\$vars\./, "");
       return `${t.field} ${op}${noValue(t.op) ? "" : ` ${value || "blank"}`}`;
     })
     .join(` ${c.join} `);
@@ -116,7 +117,7 @@ export function does(stage: Stage, pipeline: Pipeline): string {
   if (filters.length) {
     // One after the other, filters keep what fits all of them.
     const plain = filters.every((c) => c && (filters.length === 1 || c.join === "and"));
-    return plain ? `Keeps records where ${filters.map((c) => sayCondition(c!)).join(" and ")}` : "Keeps some of the records";
+    return plain ? `Keeps records where ${filters.map((c) => sayCondition(c!, pipeline.settings)).join(" and ")}` : "Keeps some of the records";
   }
   if (cxl.some((s) => s.word === "distinct")) return "Leaves out repeats";
   if (unread(stage)) return "Runs an expression";

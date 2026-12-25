@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { count } from "./words";
 
@@ -24,6 +24,18 @@ export function Tabs<T extends string>({
       ))}
     </div>
   );
+}
+
+/** A panel behind a button, which gets the keyboard back when the panel closes. */
+export function usePanel() {
+  const [open, setOpen] = useState(false);
+  const button = useRef<HTMLButtonElement>(null);
+  const was = useRef(false);
+  useEffect(() => {
+    if (was.current && !open) button.current?.focus();
+    was.current = open;
+  }, [open]);
+  return { open, setOpen, button };
 }
 
 /** A text box that applies its value when the person is done with it. */

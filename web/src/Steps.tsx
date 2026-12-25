@@ -113,7 +113,7 @@ export function Passing({ path, stage }: { path: Path; stage: Stage }) {
   );
 }
 
-export type Mark = { changed?: "changed" | "new"; problem?: string; /** Why it has no records. */ idle?: string };
+export type Mark = { changed?: "changed" | "new"; problem?: string; /** The words of the engine, where those above are others. */ raw?: string; /** Why it has no records. */ idle?: string };
 
 export function Steps({
   pipeline,
@@ -224,7 +224,17 @@ export function Steps({
                       {c && s.kind === "aggregate" && c.kind === "aggregate" && !!c.out && !filtered && !failed && <p className="hint">{became(c)}</p>}
                       {c && doubt(c) && !empty && <p className="hint">{doubt(c)}</p>}
                       {c?.unsaid && !empty && <p className="hint">Records go on from here with or without a match, and it is not known which found one.</p>}
-                      {mark?.problem && <p className="stage-problem">{mark.problem}</p>}
+                      {mark?.problem && (
+                        <div className="stage-problem">
+                          {mark.problem}
+                          {mark.raw && (
+                            <details>
+                              <summary>Message from Clinker</summary>
+                              <p className="code wrap">{mark.raw}</p>
+                            </details>
+                          )}
+                        </div>
+                      )}
                       {path && passes(path, s) && <Passing path={path} stage={s} />}
                     </div>
                     <span className="out">

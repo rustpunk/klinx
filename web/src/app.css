@@ -227,8 +227,17 @@ legend { padding: 0 0 6px; font-weight: 600; }
 .line-body > .entry, .line-body > .entry > :is(input, textarea) { width: 100%; max-width: 420px; }
 .entry { display: inline-flex; flex-direction: column; gap: 2px; min-width: 0; }
 .test { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.assign { display: grid; grid-template-columns: minmax(90px, 150px) auto minmax(0, 1fr) auto; gap: 8px; align-items: start; }
+.assign { display: grid; grid-template-columns: minmax(90px, 210px) auto minmax(0, 1fr) auto; gap: 8px; align-items: start; }
 .assign > [aria-hidden] { line-height: 32px; }
+.formula { gap: 6px; }
+.formula .says:empty { display: none; }
+.formula .helps { display: flex; flex-direction: column; gap: 6px; }
+.formula .helps .row { gap: 4px 8px; }
+.formula .chip { min-height: 26px; padding: 2px 8px; border-color: var(--control-line); }
+button.remove { align-self: start; min-height: 32px; color: var(--text-2); }
+.said-done { padding: 6px 10px; border-radius: 4px; background: var(--fill-2); }
+.stage-problem details { margin-top: 4px; }
+.stage-problem summary { cursor: pointer; color: var(--text-2); }
 .assign :is(input, textarea) { width: 100%; }
 .panel { padding: 14px; border: 1px solid var(--draft-text); border-radius: 6px; background: var(--surface); display: flex; flex-direction: column; gap: 12px; }
 .panel .tabs { flex-wrap: wrap; align-self: flex-start; }
@@ -276,7 +285,12 @@ table.record tr.changed :is(th, td:last-child) { font-weight: 600; }
 .effects li > :nth-child(2) { flex: 1 1 220px; }
 .renamed h2 .code { font-size: inherit; }
 .renamed { padding: 12px; border-radius: 4px; background: var(--fill-1); }
-.effects li > :first-child { flex: 0 0 200px; font: 600 13px/20px var(--mono); overflow-wrap: anywhere; }
+.effects .examples { flex-basis: 100%; list-style: none; padding-left: 212px; }
+.effects .examples li { display: block; padding: 2px 0; border: 0; color: var(--text-2); overflow-wrap: anywhere; }
+.effects .examples li > * { font: inherit; }
+.effects .examples strong { font-weight: 600; color: var(--text); }
+.effects .examples li > span + span::before { content: ", "; }
+.effects > li > :first-child { flex: 0 0 200px; font: 600 13px/20px var(--mono); overflow-wrap: anywhere; }
 .diff { overflow-x: auto; font: 12.5px/19px var(--mono); border: 1px solid var(--line-2); border-radius: 4px; }
 .diff > div { display: flex; gap: 8px; min-width: max-content; padding: 0 10px; white-space: pre; }
 .diff > div > :first-child { width: 34px; text-align: right; user-select: none; color: var(--text-3); }
@@ -309,8 +323,11 @@ dialog::backdrop { background: oklch(0 0 0 / 0.45); }
 .yaml .cm-editor .cm-selectionBackground, .yaml .cm-editor.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground { background: var(--draft-tint); }
 .yaml .cm-selected-stage { box-shadow: inset 3px 0 0 var(--text); background: var(--ground); }
 .yaml .cm-problem { text-decoration: underline wavy var(--problem-text); text-underline-offset: 3px; }
+.yaml { container-type: inline-size; }
+.yaml .cm-says { position: sticky; left: 48px; width: fit-content; max-width: calc(100cqi - 72px); margin: 2px 8px 4px; padding: 4px 10px; border-radius: 4px; background: var(--problem-tint); font: 13px/20px var(--sans); color: var(--text); white-space: normal; }
+.yaml .cm-tooltip { border: 1px solid var(--control-line); border-radius: 4px; background: var(--surface); color: var(--text); }
+.yaml .cm-about { max-width: 420px; padding: 6px 10px; font: 13px/20px var(--sans); overflow-wrap: anywhere; }
 .yaml .cm-counts { display: flex; flex-wrap: wrap; gap: 0 14px; padding: 6px 8px 2px; font: 13px/20px var(--sans); color: var(--text-2); }
-.yaml .cm-counts.stale { opacity: 0.6; }
 .yaml .cm-counts .bad { color: var(--problem-text); }
 .yaml .cm-panels { background: var(--ground); color: var(--text); border-color: var(--line-1); }
 .yaml .cm-panels :is(input, button) { background: var(--surface); background-image: none; color: var(--text); border: 1px solid var(--control-line); font-size: 13px; }
@@ -367,6 +384,7 @@ dialog::backdrop { background: oklch(0 0 0 / 0.45); }
   .assign { grid-template-columns: minmax(0, 1fr) auto; }
   .assign > [aria-hidden] { display: none; }
   .assign > :nth-child(3) { order: 1; grid-column: 1 / -1; }
+  .effects .examples { padding-left: 0; }
   .narrow { position: sticky; top: 0; z-index: 2; }
 }
 @media (forced-colors: active) {

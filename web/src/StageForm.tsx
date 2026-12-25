@@ -1,16 +1,18 @@
-import { Fragment, useState } from "react";
+import { Fragment, useRef, useState } from "react";
 import type { Counted, Used } from "./api";
 import { Conditions, Cut } from "./Conditions";
 import type { Field } from "./Conditions";
 import { AddStep } from "./AddStep";
+import { Formula } from "./Formula";
+import type { Try } from "./Formula";
 import { note, option, removable, remove, setting } from "./edits";
 import type { Edit } from "./edits";
 import { SourceFields } from "./SchemaFields";
 import type { Schemas, Shared } from "./schemas";
 import { KINDS } from "./outputs";
 import { MOST_BYTES, contentOf } from "./start";
-import { Entry, Line, Pick } from "./parts";
-import { apart, crowded, driver, following, matches, rename, sets, setStatement, statements } from "./pipeline";
+import { Entry, Line, Pick, usePanel } from "./parts";
+import { apart, crowded, driver, following, matches, nameable, rename, sets, setStatement, statements } from "./pipeline";
 import type { Pipeline, Setting, Stage, Statement } from "./pipeline";
 import type { Data } from "./host";
 import { addValue, at, dropValue, setKey, setLiteral, setScalar, stated, string, strings } from "./yaml";
@@ -30,8 +32,14 @@ export type FormProps = {
   mine: { [stage: string]: { name: string; data: Data } };
   /** What this source read in the test that is shown. */
   used?: Used;
-  /** Apply a change, or say that it could not be made. */
-  onEdit: (next: Edit, select?: string) => void;
+  /** Tries a draft that is not applied yet, where tests are quick enough. */
+  run?: Try;
+  /** The pipeline can be started as it is. */
+  fine: boolean;
+  /** Later steps that use a field of this step, or of another one. */
+  uses: (field: string, stage?: string) => string[];
+  /** Apply a change, or say that it could not be made. `done` tells what went. */
+  onEdit: (next: Edit, select?: string, done?: string) => void;
   onData: (stage: string, file?: { name: string; data: Data }) => void;
   onYaml: () => void;
   /** The shared lists of fields that the draft names, once they are read. */
@@ -59,18 +67,21 @@ function useCxl({ text, stage, onEdit }: FormProps) {
   const node = at(stage.config, "cxl");
   const block = node?.kind === "scalar" && !crowded(node.value) ? node : undefined;
   const all = statements(block?.value ?? "");
-  const write = (value: string) => {
-    if (!block) return;
-    onEdit(block.style === "literal" ? setLiteral(text, block, value) : setScalar(text, block, value));
-  };
+  const written = (value: string) => block && (block.style === "literal" ? setLiteral(text, block, value) : setScalar(text, block, value));
+  const write = (value: string, done?: string) => block && onEdit(written(value), undefined, done);
+  const added = (line: string) => (block?.value ? `${block.value}\n${line}` : line);
   return {
     block,
     all,
-    put: (s: Statement, next: string | null) => block && write(setStatement(block.value, s, next)),
+    put: (s: Statement, next: string | null, done?: string) => block && write(setStatement(block.value, s, next), done),
+    /** The whole file with another statement in place, or one more. */
+    draft: (next: string, s?: Statement) => block && written(s ? setStatement(block.value, s, next) : added(next)),
     name: (s: Statement, next: string) => block && write(rename(block.value, s, next)),
-    add: (line: string) => block && write(block.value ? `${block.value}\n${line}` : line),
+    add: (line: string) => write(added(line)),
   };
 }
+
+const focused = (box: HTMLElement | null) => box?.focus();
 
 /** Said where a grouping reads several files. */
 export const APART = "These records come from more than one file. Each file gets groups of its own, so one value can appear several times.";
@@ -86,12 +97,19 @@ function Beyond({ what, onYaml }: { what: string; onYaml: () => void }) {
   );
 }
 
+/** What removing a field means for the steps after it. */
+export function removed(field: string, users: string[], arrives = false) {
+  if (arrives) return `${field} is no longer set here and goes on as it arrives.`;
+  return `${field} removed.${users.length ? ` ${list(users)} ${users.length === 1 ? "uses" : "use"} it.` : ""}`;
+}
+
 /** A field given the value it already has, with or without its input's name. */
 const copies = (s: Statement) => !!s.name && new RegExp(`^(\\w+\\.)?${s.name.replace(/\W/g, "\\$&")}$`).test(s.body);
 
 function Fields_({ props, group = false }: { props: FormProps; group?: boolean }) {
-  const { all, put, name: setNameOf, add, block } = useCxl(props);
-  const [adding, setAdding] = useState(false);
+  const { all, put, name: setNameOf, add, draft, block } = useCxl(props);
+  const { open: adding, setOpen: setAdding, button } = usePanel();
+  const heading = useRef<HTMLHeadingElement>(null);
   const [name, setName] = useState("");
   const [body, setBody] = useState("");
   const [how, setHow] = useState("count");
@@ -99,13 +117,19 @@ function Fields_({ props, group = false }: { props: FormProps; group?: boolean }
   const made = all.filter((s) => s.word === "emit" && s.name && !copies(s));
   const kept = all.filter((s) => s.word === "emit" && s.name && copies(s));
   const arriving = props.stage.inputs.flatMap((i) => props.fieldsOf(i.stage));
+  // A look-up names the input that a field comes from.
+  const usable = props.stage.inputs.flatMap((i) =>
+    props.fieldsOf(i.stage).flatMap((f) => (nameable(f.name) ? [{ ...f, name: props.stage.kind === "combine" ? `${i.role ?? i.stage}.${f.name}` : f.name }] : [])),
+  );
   const taken = all.flatMap((s) => s.name ?? []);
   const problem = name ? nameCheck(taken)(name) : undefined;
   const source = group ? (how === "count" ? "count(*)" : of ? `${how}(${of})` : "") : body.trim();
   if (!block) return at(props.stage.config, "cxl") ? <Beyond what="The expression of this step is" onYaml={props.onYaml} /> : null;
   return (
     <div className="stack">
-      <h3>{group ? "Fields of each group" : "Fields it sets"}</h3>
+      <h3 ref={heading} tabIndex={-1}>
+        {group ? "Fields of each group" : "Fields it sets"}
+      </h3>
       {made.map((s) => {
         const total = group ? /^(count|sum|avg|min|max)\((\*|[A-Za-z_]\w*)\)$/.exec(s.body) : null;
         const set = (fn: string, field: string) => put(s, `emit ${s.name} = ${fn}(${fn === "count" ? "*" : field})`);
@@ -129,16 +153,26 @@ function Fields_({ props, group = false }: { props: FormProps; group?: boolean }
                 )}
               </span>
             ) : (
-              <Entry
+              <Formula
                 label={`Value of ${s.name}`}
                 value={s.body}
-                code
-                lines
-                check={(v) => (v.trim() ? undefined : "Enter a value, or remove the field.")}
+                fields={usable}
+                name={s.name!}
+                step={props.stage.name}
+                text={(next) => draft(`emit ${s.name} = ${next}`, s)}
+                run={group ? undefined : props.run}
+                fine={props.fine}
                 onApply={(next) => put(s, `emit ${s.name} = ${next}`)}
               />
             )}
-            <button onClick={() => put(s, null)} aria-label={`Remove ${s.name}`}>
+            <button
+              className="link remove"
+              aria-label={`Remove ${s.name}`}
+              onClick={() => {
+                heading.current?.focus();
+                put(s, null, removed(s.name!, props.uses(s.name!), props.stage.kind === "transform" && arriving.some((f) => f.name === s.name)));
+              }}
+            >
               Remove
             </button>
           </div>
@@ -158,7 +192,7 @@ function Fields_({ props, group = false }: { props: FormProps; group?: boolean }
       {adding ? (
         <div className="panel">
           <div className="assign">
-            <input aria-label="New field" placeholder="new field" className="code" value={name} onChange={(e) => setName(e.target.value)} />
+            <input ref={focused} aria-label="New field" placeholder="new field" className="code" value={name} onChange={(e) => setName(e.target.value)} />
             <span aria-hidden="true">=</span>
             {group ? (
               <span className="row grow">
@@ -166,12 +200,18 @@ function Fields_({ props, group = false }: { props: FormProps; group?: boolean }
                 {how !== "count" && <Pick label="Field" value={of} options={arriving.map((f) => f.name)} onChange={setOf} code />}
               </span>
             ) : (
-              <input
-                aria-label="Value"
-                placeholder={arriving.find((f) => /int|float|dec/.test(f.type ?? ""))?.name.concat(" * 2") ?? '"text"'}
-                className="code"
+              <Formula
+                label="Value"
+                live
                 value={body}
-                onChange={(e) => setBody(e.target.value)}
+                fields={usable}
+                name={problem ? "" : name || "result"}
+                step={props.stage.name}
+                text={(next) => draft(`emit ${name || "result"} = ${next.trim()}`)}
+                run={props.run}
+                fine={props.fine}
+                placeholder={usable.find((f) => /int|float|dec/.test(f.type ?? ""))?.name.concat(" * 2") ?? '"text"'}
+                onApply={setBody}
               />
             )}
           </div>
@@ -194,7 +234,9 @@ function Fields_({ props, group = false }: { props: FormProps; group?: boolean }
         </div>
       ) : (
         <div className="row">
-          <button onClick={() => setAdding(true)}>Add a field</button>
+          <button ref={button} onClick={() => setAdding(true)}>
+            Add a field
+          </button>
         </div>
       )}
     </div>
@@ -399,7 +441,7 @@ function Source(props: FormProps) {
           />
         </Line>
       )}
-      <SourceFields config={stage.config} text={text} onEdit={onEdit} schemas={props.schemas} folder={props.folder} shared={props.shared} />
+      <SourceFields config={stage.config} text={text} onEdit={(next, field) => onEdit(next, undefined, field === undefined ? undefined : removed(field, props.uses(field)))} schemas={props.schemas} folder={props.folder} shared={props.shared} />
     </>
   );
 }
@@ -474,7 +516,9 @@ function Written(props: FormProps) {
 }
 
 function LookUp(props: FormProps) {
-  const { stage, text, onEdit, counted, fieldsOf } = props;
+  const { stage, text, onEdit, stale, fieldsOf } = props;
+  // What an older version did says nothing about the choices of this one.
+  const counted = stale ? undefined : props.counted;
   const main = driver(stage);
   const others = stage.inputs.filter((i) => i !== main);
   const names = list(others.map((i) => i.stage));
@@ -547,7 +591,8 @@ function LookUp(props: FormProps) {
 }
 
 function Split(props: FormProps & { settings: Setting[] }) {
-  const { stage, text, onEdit, counted, fieldsOf } = props;
+  const { stage, text, onEdit, stale, fieldsOf } = props;
+  const counted = stale ? undefined : props.counted;
   const conditions = at(stage.config, "conditions");
   const fields = fieldsOf(stage.inputs[0]?.stage ?? "");
   const n = (port: string) => {
@@ -730,7 +775,9 @@ export function StageForm(props: FormProps) {
           Show this step in the YAML
         </button>
         {removable(pipeline, stage) && pipeline.stages.length > 1 && (
-          <button onClick={() => onEdit(remove(text, pipeline, stage), (driver(stage) ?? stage.inputs[0])?.stage)}>Remove this step</button>
+          <button className="link remove" onClick={() => onEdit(remove(text, pipeline, stage), (driver(stage) ?? stage.inputs[0])?.stage, `${stage.name} removed.`)}>
+            Remove this step
+          </button>
         )}
       </div>
     </div>

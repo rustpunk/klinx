@@ -1,0 +1,195 @@
+// Help while a pipeline is being changed: what a value gives before it is
+// applied, problems in plain words, and which records a change affects.
+import type { Page } from "@playwright/test";
+import { fault, meant, stopped } from "../src/faults";
+import type { Counted } from "../src/api";
+import { accessible, expect, test } from "./server";
+
+const button = (page: Page, name: string | RegExp) => page.getByRole("button", { name, exact: typeof name === "string" });
+const row = (page: Page, stage: string) => page.locator(".steps > li", { has: page.locator(".stage-name strong", { hasText: new RegExp(`^${stage}$`) }) });
+const details = (page: Page) => page.getByRole("region", { name: "Details" });
+
+async function form(page: Page, demo: string, step: string) {
+  await page.goto(`${demo}/?pipeline=order_fulfillment.yaml`);
+  await expect(page.locator(".headline")).toBeVisible();
+  await row(page, step).locator(".stage-name").click();
+  await button(page, "Form").click();
+}
+
+test("messages of the engine are said in plain words", () => {
+  const says = (message: string, fields: string[] = []) => fault(message, () => fields).says;
+  expect(says(`E203 CXL name resolution failed in "clean": unresolved identifier 'unitprice'`, ["quantity", "unit_price"])).toBe("clean uses unitprice, which no step before it provides. Did you mean unit_price?");
+  expect(says(`E203 CXL name resolution failed in "clean": unresolved identifier 'a1'; unresolved identifier 'b1'\nE304 combine "find" where-clause references unknown field \`x.c\``, ["a2"])).toBe("clean uses a1 and b1, which no step before it provides.");
+  expect(says(`E200 CXL type error in "clean": arithmetic operator cannot combine operands of type String and Int; field 'code' is declared as String in schema but used as Numeric here`)).toBe("clean uses code as a number, but it is text.");
+  expect(says(`E200 CXL type error in "clean": cannot compare String and Int with an ordering operator`)).toBe("clean compares text and a whole number, which do not go together.");
+  expect(says(`E202 CXL parse error in "clean": expected ')', got Newline`)).toBe("An expression in clean cannot be read. A closing bracket is missing.");
+  expect(says("E304 combine \"find\" where-clause references unknown field `orders.nope`")).toBe("find matches records by orders.nope, which does not arrive there.");
+  expect(says("E308 combine \"find\" cxl body references unknown field `orders.sum`")).toBe("find uses orders.sum, which does not arrive there.");
+  expect(says(`E004 node "a" input "b" references an undeclared node`)).toBe("a reads from b, which is not in this pipeline.");
+  expect(says("YAML parse error: error: line 56 column 14: unknown variant `frist`, expected one of `first`, `all`, `collect`")).toBe("Line 56: frist cannot be used here. Use first, all or collect.");
+  // What is not known is left as it is.
+  expect(says("E999 something new\nmore")).toBe("E999 something new");
+  expect(says(`E200 CXL type error in "clean": window mismatch`)).toContain("window mismatch");
+  expect(meant("qty", ["quantity", "unit_price"])).toBeUndefined();
+});
+
+test("records that a formula would stop are counted", () => {
+  const stage = (outcomes: object[], received: number) => ({ outcomes, received }) as Counted;
+  expect(stopped(stage([{ kind: "passed", total: 3 }], 3))).toBeUndefined();
+  expect(stopped(stage([{ kind: "passed", total: 3 }, { kind: "stopped", total: 2, category: "type_coercion_failure", field: "x" }], 5))).toBe("2 of 5 records would stop here: x could not be worked out.");
+  expect(stopped(stage([{ kind: "stopped", total: 5, category: "type_coercion_failure", field: "x" }], 5))).toBe("All 5 records would stop here: x could not be worked out.");
+});
+
+test("a formula says what it gives before it is applied", async ({ page, demo }) => {
+  await form(page, demo, "normalize_fields");
+  const box = page.getByLabel("Value of line_total");
+  const says = page.locator(".formula", { has: box }).getByRole("status");
+  await box.fill("quantity * unit_price * ");
+  await page.getByRole("group", { name: "Fields to use" }).getByRole("button", { name: "quantity", exact: true }).click();
+  await expect(box).toHaveValue("quantity * unit_price * quantity");
+  await expect(says).toHaveText("First record: quantity 5, unit_price 29.99 gives 749.75");
+  await expect(page.locator("header")).toContainText("Saved");
+  // A name that no step provides is not put in place.
+  await box.fill("quantity * unitprice");
+  await expect(says).toHaveText("Not applied. normalize_fields uses unitprice, which no step before it provides. Did you mean unit_price?");
+  await box.press("Enter");
+  await expect(page.locator("header")).toContainText("Saved");
+  await box.fill("quantity / 0");
+  await expect(says).toContainText("would stop here: line_total could not be worked out. It divides by zero.");
+  await box.fill("quantity.rond(2)");
+  await expect(says).toContainText("It uses a function that Clinker does not have.");
+  await box.press("Escape");
+  await expect(box).toHaveValue("quantity * unit_price");
+  await box.fill("quantity * unit_price * 2");
+  await box.press("Enter");
+  await expect(page.locator("header")).toContainText("Unsaved draft");
+});
+
+test("a formula can be begun from an example", async ({ page, demo }) => {
+  await form(page, demo, "normalize_fields");
+  await button(page, "Add a field").click();
+  await expect(page.getByLabel("New field")).toBeFocused();
+  await page.getByLabel("New field").fill("twice");
+  await page.getByLabel("Value", { exact: true }).focus();
+  await button(page, "Join two texts").click();
+  await expect(page.locator(".panel .says")).toContainText("gives");
+  await button(page, "Add field").click();
+  await expect(page.getByLabel("Value of twice")).toBeVisible();
+  await expect(button(page, "Add a field")).toBeFocused();
+});
+
+test("a new step is tried before it is added", async ({ page, demo }) => {
+  await form(page, demo, "orders");
+  await button(page, "Add a step after this one").click();
+  await expect(button(page, "Keep some records")).toBeFocused();
+  const panel = page.getByRole("region", { name: "New step" });
+  await panel.getByRole("combobox", { name: "Field", exact: true }).selectOption("quantity");
+  await panel.getByLabel("Comparison").selectOption(">");
+  await panel.getByLabel("Value", { exact: true }).fill("3");
+  await expect(panel).toContainText(/With the test data: \d passed, \d left out by the filter\./);
+  await button(page, "Cancel").click();
+  await expect(button(page, "Add a step after this one")).toBeFocused();
+  await button(page, "Add a step after this one").click();
+  await button(page, "Group and total").click();
+  await expect(panel).toContainText("Choose which records belong to one group.");
+  await expect(button(page, "Add step")).toBeDisabled();
+  await expect(panel.getByRole("checkbox", { checked: true })).toHaveCount(1);
+  await panel.getByLabel("One group for each").selectOption("product_code");
+  await expect(panel).toContainText("Adding this would stop the pipeline from running.");
+  await expect(panel).toContainText(/normalize_fields uses .*, which no step before it provides\./);
+});
+
+test("a step stays open when its problem is solved, and the keyboard stays with it", async ({ page, demo }) => {
+  await page.goto(`${demo}/?pipeline=order_fulfillment.yaml`);
+  await expect(page.locator(".headline")).toBeVisible();
+  await button(page, "Change what happens").press("Enter");
+  await expect(page.locator(".form :focus")).toBeVisible();
+  await page.getByRole("radio", { name: /Leave the record out/ }).check();
+  await expect(page.locator(".run")).toContainText("Your unsaved draft");
+  await expect(row(page, "product_lookup").getByRole("region", { name: "Details" })).toBeVisible();
+});
+
+test("removing a field says what still uses it", async ({ page, demo }) => {
+  await form(page, demo, "normalize_fields");
+  await button(page, "Remove line_total").press("Enter");
+  await expect(details(page)).toContainText("line_total removed. product_lookup uses it.");
+  await expect(page.getByRole("heading", { name: "Fields it sets" })).toBeFocused();
+  await expect(row(page, "product_lookup").locator(".stage-problem")).toContainText("product_lookup uses orders.line_total, which does not arrive there.");
+  await row(page, "product_lookup").getByText("Message from Clinker").click();
+  await expect(row(page, "product_lookup").locator(".stage-problem .code")).toContainText("E308");
+  await details(page).getByRole("button", { name: "Undo" }).click();
+  await expect(page.locator("header")).toContainText("Saved");
+});
+
+test("a change names some of the records it affects", async ({ page, demo }) => {
+  await form(page, demo, "normalize_fields");
+  await page.getByLabel("Value of line_total").fill("quantity * unit_price * 2");
+  await page.getByLabel("Value of line_total").press("Enter");
+  await expect(page.locator(".run")).toContainText("Your unsaved draft");
+  await button(page, /^Review/).click();
+  await expect(details(page).locator(".effects > li", { hasText: "normalize_fields" }).locator(".examples li").first()).toContainText("Record 1 of orders: line_total 149.95 → 299.9");
+});
+
+test("records from before a change that cannot be tested say so", async ({ page, demo }) => {
+  await form(page, demo, "product_lookup");
+  await page.route("**/demo/trial/start", (r) => r.fulfill({ status: 500, json: {} }));
+  await page.getByRole("radio", { name: /Leave the record out/ }).check();
+  await expect(page.locator(".run")).toContainText("The test did not run.");
+  await expect(page.locator(".choice .hint")).toHaveCount(0);
+  await button(page, "Records").click();
+  await expect(details(page)).toContainText("These records are from before your latest change.");
+});
+
+test("the YAML says what is wrong below the line, and what a field is", async ({ page, demo }) => {
+  await page.goto(`${demo}/?pipeline=order_fulfillment.yaml`);
+  await expect(page.locator(".headline")).toBeVisible();
+  await button(page, "YAML").click();
+  const line = page.locator(".cm-line", { hasText: "emit line_total = quantity * unit_price" }).first();
+  await line.click();
+  const word = await line.evaluate((e) => {
+    const range = document.createRange();
+    const walk = document.createTreeWalker(e, NodeFilter.SHOW_TEXT);
+    for (let node = walk.nextNode(); node; node = walk.nextNode()) {
+      const at = node.textContent!.indexOf("unit_price");
+      if (at < 0) continue;
+      range.setStart(node, at);
+      range.setEnd(node, at + 10);
+      return range.getBoundingClientRect().toJSON() as DOMRect;
+    }
+  });
+  await page.mouse.move(word!.x + 20, word!.y + 8);
+  await expect(page.locator(".cm-about")).toHaveText(/^unit_price: a number.*First record here: 29\.99$/);
+  await page.keyboard.press("End");
+  await page.keyboard.type("s");
+  // The step after it cannot be judged yet, which is no second mistake.
+  await expect(page.locator(".cm-says").last()).toHaveText("product_lookup cannot be checked until normalize_fields is put right.");
+  await expect(page.locator(".cm-says").first()).toHaveText("normalize_fields uses unit_prices, which no step before it provides. Did you mean unit_price?");
+  await expect(page.locator(".cm-problem").first()).toHaveText("unit_prices");
+});
+
+for (const colorScheme of ["light", "dark"] as const)
+  for (const width of [1440, 320])
+    test(`help is readable for everyone in ${colorScheme} at ${width}`, async ({ page, demo }) => {
+      await page.setViewportSize({ width, height: 900 });
+      await page.emulateMedia({ colorScheme });
+      await form(page, demo, "normalize_fields");
+      await page.getByLabel("Value of line_total").fill("quantity * unit_price * 2");
+      await expect(page.locator(".formula .says strong")).toBeVisible();
+      await accessible(page, "a formula");
+      await page.getByLabel("Value of line_total").press("Enter");
+      await expect(page.locator(".run")).toContainText("Your unsaved draft");
+      await button(page, /^Review/).click();
+      await expect(page.locator(".examples li").first()).toBeVisible();
+      await accessible(page, "examples");
+      await button(page, "Steps").click();
+      await button(page, "Form").click();
+      await button(page, "Remove line_total").click();
+      await expect(page.locator(".stage-problem").first()).toBeVisible();
+      await accessible(page, "a removed field");
+      await button(page, "Add a step after this one").click();
+      await button(page, "Group and total").click();
+      await accessible(page, "a new step");
+      await button(page, "YAML").click();
+      await expect(page.locator(".cm-says").first()).toBeVisible();
+      await accessible(page, "the YAML");
+    });

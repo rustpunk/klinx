@@ -1400,6 +1400,7 @@ test("a total of two lists says that each file gets its own", async ({ page }) =
     await expect(page.locator(".form")).not.toContainText(hint);
     await button(page, "Add a step after this one").click();
     await page.getByRole("region", { name: "New step" }).getByRole("button", { name: "Group and total", exact: true }).click();
+    await page.getByLabel("One group for each").last().selectOption("k");
     await expect(page.locator(".form")).toContainText(hint);
   }, `pipeline: { name: t }\nnodes:\n${source("north")}${source("south")}  - type: merge
     name: both

@@ -35,13 +35,15 @@ npm test        # editing rules, then every screen against the real server
 | `Graph.tsx`, `layout.ts` | The same stages as cards from left to right, with what happened to the records on each card and the lines between them. `layout.ts` is the whole layout; it uses no library |
 | `lineage.ts` | The way of one field through the whole pipeline |
 | `StageForm.tsx`, `AddStep.tsx` | Forms for one stage and for a new one |
+| `Formula.tsx` | The box for an expression: fields to insert, ways to begin, and what it gives for the test data before it is applied |
+| `faults.ts` | What a message of the engine means, in plain words |
 | `formats.ts`, `start.ts`, `PickFile.tsx`, `NewPipeline.tsx` | Which format a file has, and a pipeline or an input step from it |
 | `outputs.ts` | The formats an output can write, and the settings each one needs |
 | `ChannelCheck.tsx` | Checking a draft for many channels, a part at a time |
 | `Channels.tsx`, `overlay.ts` | Choosing, adding and changing a channel, and edits to the text of its file |
 | `SchemaBench.tsx`, `SchemaFields.tsx`, `schemas.ts` | A shared schema file, its fields, and what a change does to the pipelines that use it |
 | `renames.ts` | Where a renamed field is used in a pipeline |
-| `YamlPane.tsx` | The YAML, with each stage's counts above it |
+| `YamlPane.tsx` | The YAML, with each stage's counts above it, problems below their line, and what a field is under the pointer |
 | `Details.tsx` | Records, one record, fields and the effect of a change |
 | `Git.tsx`, `Versions.tsx`, `Repositories.tsx` | Commit and push, earlier versions, linked accounts |
 | `useRuns.ts` | Tests the saved version and the draft, and compares them |

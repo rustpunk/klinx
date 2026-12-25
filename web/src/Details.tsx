@@ -504,6 +504,16 @@ export function DiffLines({ before, after }: { before: string; after: string }) 
   );
 }
 
+function Told({ open, children }: { open: boolean; children: React.ReactNode }) {
+  if (open) return children;
+  return (
+    <details>
+      <summary>Show some of these records</summary>
+      {children}
+    </details>
+  );
+}
+
 export function Changes({
   before,
   after,
@@ -562,7 +572,7 @@ export function Changes({
       {outputs.length > 0 && <p>What a real run writes can differ, because other fields or settings now apply to {list(outputs)}.</p>}
       {!!effects?.length && (
         <ul className="effects">
-          {effects.map((e) => (
+          {effects.map((e, n) => (
             <li key={e.stage}>
               {e.change === "removed" ? <strong>{e.stage}</strong> : (
                 <button className="link" onClick={() => onSelect(e.stage)}>
@@ -587,6 +597,26 @@ export function Changes({
                           : "No other difference"}
                 {e.timed && `. Not compared, because it is new in every run, such as the time: ${list(e.timed)}`}
               </span>
+              {!!e.examples?.length && (
+                // The same change goes on through later steps, so those only tell when asked.
+                <Told open={n === effects.findIndex((x) => x.examples?.length)}>
+                <ul className="examples">
+                  {e.examples.map((x, i) => (
+                    <li key={i}>
+                      <strong>{x.group ? (x.group.length ? `Group ${x.group.map(([, v]) => show(v)).join(", ")}` : "The group") : `Record ${count(x.row!)} of ${x.of}`}:</strong>{" "}
+                      {!x.was ? `comes here now, ${outcome(x.now!, "")}` : !x.now ? "no longer comes here" : null}
+                      {x.was && x.now && x.was.key !== x.now.key && `${outcome(x.was, "")} → ${outcome(x.now, "")}`}
+                      {x.cells?.map(([field, was, now]) => (
+                        <span key={field}>
+                          {field} <span className="code">{show(was)}</span> → <span className="code">{show(now)}</span>
+                        </span>
+                      ))}
+                      {!!x.more && <span>and {count(x.more)} more {x.more === 1 ? "field" : "fields"}</span>}
+                    </li>
+                  ))}
+                </ul>
+                </Told>
+              )}
             </li>
           ))}
         </ul>

@@ -4,14 +4,14 @@ import { yaml } from "@codemirror/lang-yaml";
 import { HighlightStyle, bracketMatching, indentOnInput, syntaxHighlighting } from "@codemirror/language";
 import { highlightSelectionMatches, search, searchKeymap } from "@codemirror/search";
 import { Compartment, EditorState, RangeSetBuilder, StateEffect, StateField, Text, Transaction } from "@codemirror/state";
-import { Decoration, EditorView, WidgetType, drawSelection, highlightActiveLine, keymap, lineNumbers } from "@codemirror/view";
+import { Decoration, EditorView, WidgetType, drawSelection, highlightActiveLine, hoverTooltip, keymap, lineNumbers } from "@codemirror/view";
 import type { DecorationSet } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
 import type { Counted } from "./api";
 import type { Pipeline } from "./pipeline";
 import { LOST, doubled, doubt, isProblem, repeated, tally } from "./words";
 
-export type Problem = { from: number; to: number; message: string };
+export type Problem = { from: number; to: number; /** As the engine says it. */ message: string; /** In plain words. */ says: string };
 type Notes = { selected: string; pipeline?: Pipeline; counted: Map<string, Counted>; stale: boolean; failed: boolean; problems: Problem[] };
 
 /** The same counts as in Steps, above each stage of the file. */
@@ -27,7 +27,8 @@ class CountsWidget extends WidgetType {
   }
   toDOM() {
     const row = document.createElement("div");
-    row.className = `cm-counts ${this.stale ? "stale" : ""}`;
+    row.className = "cm-counts";
+    if (this.stale) row.append("Before your change:");
     if (this.stage.followed === false) {
       row.append(LOST);
       return row;
@@ -43,6 +44,23 @@ class CountsWidget extends WidgetType {
     }
     const why = doubt(this.stage);
     if (why) row.append(why);
+    return row;
+  }
+}
+
+/** What is wrong, below the line it is about. */
+class ProblemWidget extends WidgetType {
+  constructor(private says: string, private raw: string) {
+    super();
+  }
+  eq(other: ProblemWidget) {
+    return other.says === this.says && other.raw === this.raw;
+  }
+  toDOM() {
+    const row = document.createElement("div");
+    row.className = "cm-says";
+    row.textContent = this.says;
+    if (this.raw !== this.says) row.title = `Message from Clinker: ${this.raw}`;
     return row;
   }
 }
@@ -79,9 +97,12 @@ function decorate(state: EditorState, { selected, pipeline, counted, stale, fail
       for (let n = first.number; n <= s.lastLine; n++)
         found.push({ from: doc.line(n).from, to: doc.line(n).from, deco: Decoration.line({ class: "cm-selected-stage" }) });
   }
-  for (const p of problems)
-    if (p.to <= doc.length && p.to > p.from)
-      found.push({ from: p.from, to: p.to, deco: Decoration.mark({ class: "cm-problem", attributes: { title: p.message } }) });
+  for (const p of problems) {
+    if (p.to > doc.length || p.to <= p.from) continue;
+    found.push({ from: p.from, to: p.to, deco: Decoration.mark({ class: "cm-problem" }) });
+    const end = doc.lineAt(p.from).to;
+    found.push({ from: end, to: end, deco: Decoration.widget({ widget: new ProblemWidget(p.says, p.message), block: true, side: 1 }) });
+  }
   found.sort((a, b) => a.from - b.from || a.deco.startSide - b.deco.startSide);
   const builder = new RangeSetBuilder<Decoration>();
   for (const f of found) builder.add(f.from, f.to, f.deco);
@@ -104,6 +125,7 @@ export function YamlPane({
   onRedo,
   readOnly,
   jump,
+  about,
   label = "Pipeline YAML",
   ...notes
 }: Notes & {
@@ -115,12 +137,14 @@ export function YamlPane({
   readOnly: boolean;
   /** Changes when the selection was made elsewhere and should come into view. */
   jump: number;
+  /** What to say about a word at a step, if it is a field. */
+  about?: (stage: string, word: string) => Promise<string | undefined>;
   label?: string;
 }) {
   const place = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView>(undefined);
-  const latest = useRef({ onChange, onSelect, onUndo, onRedo, notes, text });
-  latest.current = { onChange, onSelect, onUndo, onRedo, notes, text };
+  const latest = useRef({ onChange, onSelect, onUndo, onRedo, notes, text, about });
+  latest.current = { onChange, onSelect, onUndo, onRedo, notes, text, about };
 
   useEffect(() => {
     const now = () => latest.current;
@@ -149,6 +173,27 @@ export function YamlPane({
           yaml(),
           syntaxHighlighting(colours),
           marks,
+          hoverTooltip(
+            async (editor, at) => {
+              const word = editor.state.wordAt(at);
+              const line = editor.state.doc.lineAt(at).number;
+              const stage = now().notes.pipeline?.stages.find((s) => line >= s.firstLine && line <= s.lastLine);
+              const says = word && stage && (await now().about?.(stage.name, editor.state.sliceDoc(word.from, word.to)));
+              if (!says) return null;
+              return {
+                pos: word.from,
+                end: word.to,
+                above: true,
+                create: () => {
+                  const dom = document.createElement("div");
+                  dom.className = "cm-about";
+                  dom.textContent = says;
+                  return { dom };
+                },
+              };
+            },
+            { hideOnChange: true },
+          ),
           // Undo belongs to the whole workspace, so a form change and a typed
           // one are undone in the order they were made.
           keymap.of([

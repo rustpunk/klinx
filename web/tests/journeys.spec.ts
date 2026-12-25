@@ -432,6 +432,7 @@ test("the keyboard stays with the choice as conditions are removed", async ({ pa
 
 test("the only source opens its step in a run that fails too", async ({ page, demo }) => {
   await page.goto(`${demo}/?pipeline=order_fulfillment.yaml`);
+  await expect(page.locator(".headline")).toBeVisible();
   await page.getByRole("button", { name: "Form", exact: true }).click();
   await page.getByRole("radio", { name: /Fail the whole run/ }).check();
   await expect(page.locator(".run")).toContainText("This run would fail.");
@@ -507,6 +508,7 @@ test("an answer about other records is not shown while the next is awaited", asy
 
 test("a draft shows what its steps passed on before", async ({ page, demo }) => {
   await page.goto(`${demo}/?pipeline=order_fulfillment.yaml`);
+  await expect(page.locator(".headline")).toBeVisible();
   await page.getByRole("button", { name: "Form", exact: true }).click();
   await page.getByRole("radio", { name: /Leave the record out/ }).check();
   await expect(row(page, "product_lookup").locator(".out")).toContainText("was 5");

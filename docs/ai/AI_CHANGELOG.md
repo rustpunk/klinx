@@ -449,3 +449,10 @@ Klinx and Dioxus Desktop share rfd 0.17.2 with XDG portal support on Linux. This
 - Cards of the graph have the counts of the steps in the same words, and a choice is made there in the same way. The line of a branch starts at the row that names it, so a card orders its branches as the steps that read them are placed. A dotted line means that no records went that way, or none of the chosen ones, or that a failed run did not finish there. It is drawn only where that is known, not where records cannot be followed or a split copies them. `Graph.tsx` estimates the room each text needs before `arrange()` places the cards, so a text added to a card needs its height there too.
 - `broke()` in `web/src/words.ts` reads the step at which a run failed from the message of the engine, and names none if the message does not.
 - The list of fields says what the next steps do with a field: which fields they make from its value, or what it decides there (`uses()` in `lineage.ts`).
+
+## 2026-12-25 — Help while a pipeline is changed
+
+- `trial/start` takes `sample`, the name of a stage, and then answers with that stage's counts and first records without keeping the run. The browser client uses it to say what a formula or a new step gives before it is in the draft. It asks only where tests are available and quick enough to follow each edit.
+- Differences between two runs name some of the records behind them (`trial/capture/examples.rs`). Records are paired by where they started, which is the same in every run over the same data.
+- `web/src/faults.ts` puts the engine's messages into plain words and finds the name a message is about. A message it does not know is shown as it is, and the engine's own words stay available beside the plain ones. A later step that misses a field while a step before it is wrong is said to be unchecked, because the fields that arrive there are not known yet.
+- A formula is not applied while the engine says that its step cannot use it, unless the pipeline already had a problem. Otherwise two mistakes could not be put right one after the other.
