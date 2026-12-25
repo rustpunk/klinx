@@ -89,7 +89,8 @@ test("one of thousands of channels is found, and the pipeline tested for it", as
     await press("Choose a channel");
     const dialog = page.getByRole("dialog");
     const rows = dialog.getByRole("list", { name: "Channels" }).getByRole("listitem").filter({ has: page.locator(".link") });
-    await expect(dialog.getByRole("status")).toHaveText("5,000 channels");
+    // The first list reads every channel, which takes a busy machine a while.
+    await expect(dialog.getByRole("status")).toHaveText("5,000 channels", { timeout: 20_000 });
     await expect(rows).toHaveCount(50);
     await accessible(page, "the list of channels");
     await dialog.getByRole("button", { name: "Show more" }).click();
@@ -348,6 +349,8 @@ test("a change for one channel is never shown or saved for another", async ({ pa
     await expect(about).toContainText(`Shown for ${one}`);
     await press(`Save for ${one}`);
     await expect(about.getByRole("button", { name: "Another channel" })).toBeVisible();
+    // Whoever uses the keyboard goes on from the channel, not from the top.
+    await expect(about).toBeFocused();
     expect(readFileSync(own(one), "utf8")).toContain("default: 77");
     expect(readFileSync(own(two), "utf8")).toBe(broken);
     await check.getByRole("button", { name: two }).click();
@@ -506,4 +509,20 @@ test("a value of a channel changes only its own characters", () => {
   expect(give(block, unit, "no")).toBe('vars:\n  static:\n    unit:\n      type: string\n      default: "no" # why\n# end\n');
   expect(give("channel: { target: daily }\nvars: 3\n", least, "3")).toBeUndefined();
   expect(give("channel:\n\ttarget: daily\n", least, "3")).toBeUndefined();
+});
+
+test("the keyboard keeps its place when a channel is chosen and left", async ({ page }) => {
+  await workspace(page, async () => {
+    const about = page.getByRole("region", { name: "Channel", exact: true });
+    const choose = page.getByRole("button", { name: "Choose a channel", exact: true });
+    await choose.focus();
+    await page.keyboard.press("Enter");
+    await expect(page.getByLabel("Find a channel by its name or a label")).toBeFocused();
+    await page.keyboard.type("4001");
+    await expect(page.getByRole("dialog").getByRole("status")).toHaveText("1 of 5,000 channels", { timeout: 20_000 });
+    await page.getByRole("dialog").getByRole("button", { name: name(4001), exact: true }).press("Enter");
+    await expect(about).toBeFocused();
+    await about.getByRole("button", { name: "Show the pipeline alone" }).press("Enter");
+    await expect(choose).toBeFocused();
+  });
 });

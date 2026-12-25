@@ -216,19 +216,26 @@ fn listed_paths(settings: &toml::Value) -> impl Iterator<Item = (&'static str, &
 
 /// Why the engine refuses a workspace file before it looks at any path.
 fn refusal(text: &str, settings: &toml::Value, most: usize) -> Option<String> {
-    let mut staging = match clinker_plan::config::ClinkerToml::parse(text) {
-        Ok(settings) => settings.storage.staging,
+    let own = match clinker_plan::config::ClinkerToml::parse(text) {
+        Ok(settings) => settings,
         Err(problem) => return Some(format!("clinker.toml has a problem. {problem}")),
     };
+    let of_setting = |problem: String| {
+        Some(format!(
+            "Clinker starts no run in this workspace, because of a setting in clinker.toml. {problem}"
+        ))
+    };
+    if let Err(problem) = own.resolve_observability(None) {
+        return of_setting(problem.to_string());
+    }
+    let mut staging = own.storage.staging;
     // The folder is on the machine that runs the pipeline, so all but the
     // folder is checked.
     let folder = staging.dir.take();
     if let Err(problem) = staging.validate(&[])
         && !(folder.is_some() && matches!(problem, StorageConfigError::StagingDirUnset))
     {
-        return Some(format!(
-            "Clinker starts no run in this workspace, because of a setting in clinker.toml. {problem}"
-        ));
+        return of_setting(problem.to_string());
     }
     let count = listed_paths(settings).count();
     if count > most {
@@ -1898,6 +1905,10 @@ mod tests {
             (
                 "[storage.staging]\nenabled = true\ndir = \"/none\"\npatterns = [\"[\"]\n",
                 "pattern",
+            ),
+            (
+                "[observability]\nmax_batch_bytes = 4000000\n",
+                "max_batch_bytes",
             ),
         ] {
             few.write("clinker.toml", &format!("{settings}{more}"));

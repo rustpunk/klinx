@@ -913,8 +913,31 @@ mod tests {
                     .contains("klinx_tap")
             );
         }
-        let result = run(request(&text("path: ../in/a.csv"))).unwrap();
-        assert!(result.diagnostics[0].message.starts_with("a uses a path"));
+        for up in [
+            "../in/a.csv",
+            r"..\in\a.csv",
+            r"..\in/a.csv",
+            r"in\..\a.csv",
+        ] {
+            let refused = |text: &str, who: &str| {
+                let result = run(request(text)).unwrap();
+                let message = &result.diagnostics[0].message;
+                assert!(
+                    message.starts_with(&format!("{who} uses a path")),
+                    "{message}"
+                );
+            };
+            refused(&text(&format!("path: '{up}'")), "a");
+            let written = text("path: a.csv").replace("/mnt/out/x.csv", &format!("'{up}'"));
+            refused(&written, "out");
+            let errors = format!(
+                "error_handling: {{ strategy: continue, dlq: {{ path: '{up}' }} }}\nnodes:"
+            );
+            refused(
+                &text("path: a.csv").replace("nodes:", &errors),
+                "This pipeline",
+            );
+        }
     }
 
     #[test]

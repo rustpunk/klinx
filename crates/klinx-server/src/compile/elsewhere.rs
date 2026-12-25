@@ -244,8 +244,13 @@ pub(super) fn only_from_top(source: &SourceConfig) -> bool {
 pub(super) fn move_in(config: &mut PipelineConfig) -> bool {
     let mut moved = false;
     let mut top = |path: &mut String| {
-        if at_top(path) || path.contains('\\') {
+        if at_top(path) {
             *path = inside(path).into_owned();
+            moved = true;
+        } else if path.contains('\\') && !path.starts_with('\\') {
+            // `..\` stays the way up that it is, which the engine refuses in
+            // the path of a single file as it does `../`.
+            *path = path.replace('\\', "/");
             moved = true;
         }
     };

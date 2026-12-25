@@ -93,7 +93,7 @@ function whyRefused(why: Refused["refused"]): [string, string?] {
         : needs === "other_data"
           ? `${who} reads from somewhere other than files. Test runs cannot do that yet, so records are not shown.`
           : needs === "path"
-            ? `${who} uses a path that a test cannot. Write it from the pipeline's folder or from the top of the disk, without .., colons or backslashes.`
+            ? `${who} uses a path that a test cannot. Write it from the pipeline's folder or from the top of the disk, without .. in it.`
             : needs === "schema"
               ? `${who} describes its fields in a form that a test cannot use.`
               : needs === "rules"
@@ -170,6 +170,14 @@ export function Workbench({
   const schemas = useSchemas(host, opened, versions);
   const channel = useChannel(host, opened);
   const across = useChannelCheck(host, opened);
+  // The button that leaves a channel goes with it, and must not take the
+  // place of someone on the keyboard along.
+  const toChannels = useRef<HTMLButtonElement>(null);
+  const withChannel = useRef(false);
+  useEffect(() => {
+    if (withChannel.current && !channel.chosen && document.activeElement === document.body) toChannels.current?.focus();
+    withChannel.current = !!channel.chosen;
+  }, [channel.chosen]);
   const unsaved = dirty || fresh;
   const changing = !!channel.draft;
   useEffect(() => onDirty(unsaved || changing), [unsaved, changing, onDirty]);
@@ -410,7 +418,7 @@ export function Workbench({
         {file}
         <span className={unsaved ? "status draft" : "status"}>{fresh ? "Not saved yet" : dirty ? "Unsaved draft" : "Saved"}</span>
         <span className="grow" />
-        {opened.channels && !fresh && !channel.chosen && <button onClick={() => setFinding(true)}>Choose a channel</button>}
+        {opened.channels && !fresh && !channel.chosen && <button ref={toChannels} onClick={() => setFinding(true)}>Choose a channel</button>}
         {draft.past.length > 0 && <button onClick={undo}>Undo</button>}
         {draft.future.length > 0 && <button onClick={redo}>Redo</button>}
         <button className={unsaved ? "primary" : ""} onClick={review}>

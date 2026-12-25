@@ -141,7 +141,12 @@ export function ChooseChannel({ host, opened, chosen, onChoose, onCheck, onClose
   const [problem, setProblem] = useState("");
   const [tries, setTries] = useState(0);
   const [adding, setAdding] = useState(false);
-  useEffect(() => dialog.current?.showModal(), []);
+  const search = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    dialog.current?.showModal();
+    // Opening moves the focus to the first button.
+    search.current?.focus();
+  }, []);
   const query = useMemo(() => ({ words, place: place || undefined, value }), [words, place, value]);
   const current = useRef(query);
   current.current = query;
@@ -221,11 +226,11 @@ export function ChooseChannel({ host, opened, chosen, onChoose, onCheck, onClose
           <p className="hint">Klinx then shows and tests this pipeline with the settings of that channel.</p>
           <div className="row">
             <input
+              ref={search}
               className="grow"
               type="search"
               aria-label="Find a channel by its name or a label"
               placeholder="Name or label"
-              autoFocus
               value={words}
               onChange={(e) => setWords(e.target.value)}
             />
@@ -479,8 +484,13 @@ export function ForChannel({
   const text = draft?.text ?? (file ? (file.text ?? blank(file.target)) : "");
   useEffect(() => setRefused(false), [text]);
   useEffect(() => setChanging(false), [id]);
+  // The button that was pressed is gone after a choice, a save or a discard.
+  const place = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (document.activeElement === document.body) place.current?.focus();
+  }, [id, !draft]);
   return (
-    <section className="for-channel" aria-label="Channel">
+    <section ref={place} tabIndex={-1} className="for-channel" aria-label="Channel">
       <div className="row">
         <span className="grow wrap">
           Shown for <strong className="code">{id}</strong>
