@@ -97,7 +97,7 @@ A test run evaluates one draft on given data and keeps what every stage did, so 
 | Route | Purpose |
 |---|---|
 | `trial/start` | Run a draft. Sources take the files sent with the request, an assigned data file, or in the demo the bundled file. |
-| `trial/ask` | Ask about one run: stage totals, a page of records, a breakdown by field, one record with its input, or the difference from another run. |
+| `trial/ask` | Ask about one run: stage totals and the ways that records went, a page of records, a breakdown by field, one record with its input or at every stage it came to, or the difference from another run. |
 
 The demo has the same routes under `demo/`. Conditions sent with a question narrow every stage to where the records that meet them came from, and everywhere those went, also on other branches.
 

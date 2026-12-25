@@ -23,7 +23,6 @@ type Props = {
   editable: boolean;
   stale: boolean;
   following: boolean;
-  wide: boolean;
   gone: () => void;
   onFilter: (filter: Filter) => void;
   onStage: (stage: string) => void;
@@ -56,14 +55,15 @@ export function Rejected(props: Props) {
   );
 }
 
-function ErrorList({ host, opened, pipeline, trial, gone, onFilter, wide, stale }: Props) {
+/** The most errors on one page. */
+const SIZE = 50;
+
+function ErrorList({ host, opened, pipeline, trial, gone, onFilter, stale }: Props) {
   const [kind, setKind] = useState<number | null>(null);
-  // The first record shown, which stays in view when the size changes.
   const [from, setFrom] = useState(0);
   const [read, setRead] = useState<number>();
-  const size = wide ? 50 : 10;
-  const page = Math.floor(from / size);
-  const answer = useAnswer<Errors>(host, opened, trial, { errors: { kind, offset: page * size, limit: size } }, [], gone);
+  const page = from / SIZE;
+  const answer = useAnswer<Errors>(host, opened, trial, { errors: { kind, offset: from, limit: SIZE } }, [], gone);
   const data = answer.value;
   const stops = strategy(pipeline) === "fail_fast";
   if (!trial) return <Heading title="Errors">Errors appear here after a test run.</Heading>;
@@ -174,7 +174,7 @@ function ErrorList({ host, opened, pipeline, trial, gone, onFilter, wide, stale 
           </tbody>
         </table>
       </div>
-      <Pager at={page} size={size} total={data.total} onPage={(p) => setFrom(p * size)} />
+      <Pager at={page} size={SIZE} total={data.total} onPage={(p) => setFrom(p * SIZE)} />
     </>
   );
 }

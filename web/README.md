@@ -27,8 +27,10 @@ npm test        # editing rules, then every screen against the real server
 
 | File | Purpose |
 |---|---|
-| `Workbench.tsx` | The screen: stages on the left, records, fields or changes on the right |
-| `Steps.tsx`, `lanes.ts` | The list of stages, with a rail for branches and joins |
+| `Workbench.tsx` | The page: what the test found, its views, and the details of the open step |
+| `Journeys.tsx` | How many records went each way, and the choice of one of those ways |
+| `Steps.tsx`, `lanes.ts` | The list of stages, with the open one's details in place. `lanes.ts` is the rail for branches and joins where records were not counted |
+| `strands.ts`, `Strands.tsx` | The lines beside the steps. Each stands for up to so many records that went the same way. `strands.ts` is the whole layout and draws nothing |
 | `Graph.tsx`, `layout.ts` | The same stages as cards from left to right, with the lines between them. `layout.ts` is the whole layout; it uses no library |
 | `lineage.ts` | The way of one field through the whole pipeline |
 | `StageForm.tsx`, `AddStep.tsx` | Forms for one stage and for a new one |

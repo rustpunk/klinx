@@ -69,11 +69,12 @@ function consequence(o: Outcome, stage: Stage, { failure, varies }: Totals, row?
   if (o.reason === "filter") return `${they} did not fit the rule in ${stage.name}, which does not pass ${them} on.`;
 }
 
-export function Records(props: Shared & { wide: boolean; onFix: () => void; onErrors: () => void }) {
-  const { host, opened, trial, stage, counted, filters, onFilter, gone, wide, onFix, onErrors } = props;
+export function Records(props: Shared & { onFix: () => void; onErrors: () => void }) {
+  const { host, opened, trial, stage, counted, filters, onFilter, gone, onFix, onErrors } = props;
   const only = useMemo(() => filters.map((f) => f.clause), [filters]);
   const key = JSON.stringify([trial.trial, stage.name, only]);
-  const size = wide ? 50 : 20;
+  const [long, setLong] = useState(false);
+  const size = long ? 50 : 10;
   // The first record shown, which stays in view when the size changes.
   const [page, setPage] = useState({ key, from: 0 });
   const [sort, setSort] = useState<{ stage: string; field: string; descending: boolean }>();
@@ -124,7 +125,9 @@ export function Records(props: Shared & { wide: boolean; onFix: () => void; onEr
         </div>
       )}
       {!!data?.total && <Table data={data} counted={counted} order={order} onSort={(f) => setSort({ stage: stage.name, field: f, descending: order?.field === f && !order.descending })} onFilter={onFilter} stage={stage.name} dim={!rows.current} />}
-      <Pager at={at} size={size} total={data?.total ?? 0} onPage={(p) => setPage({ key, from: p * size })} />
+      <Pager at={at} size={size} total={data?.total ?? 0} onPage={(p) => setPage({ key, from: p * size })}>
+        {(long || (data?.total ?? 0) > size) && <button onClick={() => setLong(!long)}>{long ? "Show 10 at a time" : "Show 50 at a time"}</button>}
+      </Pager>
     </>
   );
 }

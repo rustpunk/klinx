@@ -1,0 +1,113 @@
+import type { Page } from "@playwright/test";
+import type { Counted, Journey } from "../src/api";
+import { draw, unitFor } from "../src/strands";
+import { expect, test } from "./server";
+
+const outcome = (key: string, total: number, kind = "passed", ends = false) => ({ key, kind, total, shown: total, ends });
+const step = (name: string, kind: string, inputs: string[], outcomes: object[], more: object = {}) =>
+  ({ name, kind, inputs: inputs.map((stage) => ({ stage, port: null, lookup: false })), outcomes, out: 0, supply: false, ...more }) as unknown as Counted;
+const way = (count: number, steps: [string, string | null][], trouble = false) => ({ key: steps.map((s) => s.join()).join(), start: steps[0][0], count, shown: count, trouble, way: steps }) as Journey;
+
+const stages = [
+  step("orders", "source", [], [outcome("ok", 20_000)]),
+  step("prices", "source", [], [outcome("ok", 2)], { supply: true }),
+  step("priced", "combine", ["orders"], [outcome("ok", 19_796), outcome("miss", 200, "unmatched"), outcome("bad", 4, "stopped", true)], {
+    inputs: [
+      { stage: "orders", port: null, lookup: false },
+      { stage: "prices", port: null, lookup: true },
+    ],
+  }),
+  step("out", "sink", ["priced"], [outcome("written", 19_996, "written")]),
+];
+const journeys = [
+  way(19_796, [["orders", "ok"], ["priced", "ok"], ["out", "written"]]),
+  way(200, [["orders", "ok"], ["priced", "miss"], ["out", "written"]], true),
+  way(4, [["orders", "ok"], ["priced", "bad"]], true),
+];
+
+test("a line stands for a round number of records, and the smallest group still has one", () => {
+  expect(unitFor([5])).toBe(1);
+  expect(unitFor([25])).toBe(2);
+  expect(unitFor([19_796, 200, 4])).toBe(1000);
+  // More journeys than lines fit still get a line each.
+  expect(unitFor(Array(40).fill(3))).toBe(5);
+});
+
+test("records without a problem and those with one are drawn from their input to their end", () => {
+  const drawing = draw(stages, journeys)!;
+  expect(drawing.unit).toBe(1000);
+  const into = (row: number, journey: number) => drawing.segments.filter((s) => s.to === row && s.journey === journey);
+  expect([0, 1, 2].map((j) => into(2, j).length)).toEqual([20, 1, 1]);
+  // They are marked from the step where it happens, not before it.
+  expect(into(2, 1).map((s) => s.hot)).toEqual([false]);
+  expect(into(3, 1).map((s) => s.hot)).toEqual([true]);
+  expect(into(3, 0).some((s) => s.hot)).toBe(false);
+  expect(into(3, 2)).toEqual([]);
+  expect(drawing.stubs).toMatchObject([{ row: 2, journey: 2, stopped: true }]);
+  expect(drawing.supplies).toMatchObject([{ from: 1, to: 2 }]);
+  // No two lines share a place.
+  const places = drawing.segments.filter((s) => s.to === 2).map((s) => s.x);
+  expect(new Set(places).size).toBe(places.length);
+  expect(Math.max(...places)).toBeLessThan(drawing.width);
+});
+
+test("the lines fit beside the steps on a phone", () => {
+  const drawing = draw(stages, journeys, true)!;
+  expect(drawing.width).toBeLessThanOrEqual(80);
+  expect(Math.max(...drawing.stations.map((s) => s.to))).toBeLessThan(drawing.width);
+});
+
+test("nothing is drawn when a step is listed before one that it reads", () => {
+  expect(draw([stages[2], stages[0], stages[1], stages[3]], journeys)).toBeUndefined();
+});
+
+const bar = (page: Page) => page.getByRole("region", { name: "Journeys" });
+const row = (page: Page, stage: string) => page.locator(".steps > li", { has: page.locator(".stage-name strong", { hasText: new RegExp(`^${stage}$`) }) });
+
+test("records that went the same way are counted, shown and followed together", async ({ page, demo }) => {
+  await page.goto(`${demo}/?pipeline=order_fulfillment.yaml`);
+  await expect(page.locator(".headline")).toHaveText("5 records go through, 1 of them without a match");
+  await expect(bar(page).getByRole("button")).toHaveText(["5all recordsin 3 journeys", "3matchedto fulfilled_orders", "1matchedto priority_report", /1.*no matchto priority_report/]);
+  await expect(page.locator(".strands .strand.hot")).toHaveCount(2);
+
+  await bar(page).getByRole("button", { name: /no match/ }).click();
+  await expect(bar(page).getByRole("button", { name: /no match/ })).toHaveAttribute("aria-pressed", "true");
+  await expect(row(page, "orders")).toContainText("1 of 5 read");
+  await expect(row(page, "priority_report")).toContainText("1 of 2 would be written");
+  await expect(row(page, "fulfilled_orders")).toContainText("0 of 3 would be written");
+  // The lines of all other records step back.
+  await expect(page.locator(".strands .strand:not(.faint)")).toHaveCount(4);
+
+  await bar(page).getByRole("button", { name: /all records/ }).click();
+  await expect(row(page, "orders")).toContainText(/^(?!.* of ).*5 read/s);
+});
+
+test("a line reaches each step as it opens and closes", async ({ page, demo }) => {
+  await page.goto(`${demo}/?pipeline=order_fulfillment.yaml`);
+  await expect(page.locator(".strands")).toBeVisible();
+  for (const stage of ["orders", "route_priority", "priority_report"]) {
+    await row(page, stage).locator(".stage-name").click();
+    await expect(async () => {
+      const [names, stations] = await Promise.all([".stage-name strong", ".station, .supply-dot"].map((s) => page.locator(s).evaluateAll((all) => all.map((e) => e.getBoundingClientRect()).map((b) => (b.top + b.bottom) / 2).sort((a, b) => a - b))));
+      expect(stations).toHaveLength(names.length);
+      for (const [i, y] of stations.entries()) expect(Math.abs(y - names[i])).toBeLessThan(6);
+    }).toPass();
+  }
+});
+
+test("one followed record says what each step made of it", async ({ page, demo }) => {
+  await page.goto(`${demo}/?pipeline=order_fulfillment.yaml`);
+  await page.getByRole("button", { name: "Follow record 3", exact: true }).click();
+  await expect(row(page, "orders").locator(".made")).toContainText("PROD-X");
+  await expect(row(page, "normalize_fields").locator(".made")).toContainText("line_total199.98");
+  await expect(row(page, "normalize_fields").locator(".made")).not.toContainText("PROD-X");
+});
+
+test("a draft shows what its steps passed on before", async ({ page, demo }) => {
+  await page.goto(`${demo}/?pipeline=order_fulfillment.yaml`);
+  await page.getByRole("button", { name: "Form", exact: true }).click();
+  await page.getByRole("radio", { name: /Leave the record out/ }).check();
+  await expect(row(page, "product_lookup").locator(".out")).toContainText("was 5");
+  await expect(row(page, "fulfilled_orders").locator(".out")).not.toContainText("was");
+  await expect(bar(page)).toContainText("left out at product_lookup");
+});

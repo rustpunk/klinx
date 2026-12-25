@@ -36,4 +36,5 @@
 | `perf-trace` | Feature flag for parse/tokenize timing logs | `crates/klinx/Cargo.toml`, `docs/perf.md` | typing latency | High |
 | `kiln.toml` | Workspace manifest file used by examples/app | `workspace.rs`, examples | workspace root | High |
 | `.kiln-state.json` | Persisted UI/session state file | `workspace.rs`, examples | tabs, window, search | High |
+| Journey | The stages and outcomes that a record of a test run went through. Records that went the same way are one journey | `klinx-server/src/service/trial/capture/journeys.rs`, `web/src/Journeys.tsx` | stage, outcome | High |
 | `dx` | Dioxus CLI command | README, CI | serve, build | High |

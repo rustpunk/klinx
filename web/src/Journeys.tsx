@@ -1,0 +1,79 @@
+import { useState } from "react";
+import type { Journeys } from "./api";
+import { count } from "./words";
+import type { Told } from "./words";
+
+const SHOWN = 6;
+
+/** Every record, sorted by the way it went. Choosing one way shows only that. */
+export function JourneyBar({
+  journeys,
+  told,
+  filtered,
+  picked,
+  onPick,
+}: {
+  journeys: Journeys;
+  told: Told[];
+  /** Some conditions apply. */
+  filtered: boolean;
+  /** The key of the chosen journey. */
+  picked?: string;
+  onPick: (at?: number) => void;
+}) {
+  const [all, setAll] = useState(false);
+  // Problems keep a place among the first, however few records they are.
+  const order = told.map((_, i) => i);
+  const bad = order.filter((i) => told[i].bad);
+  const good = order.filter((i) => !told[i].bad);
+  const room = Math.min(bad.length, SHOWN - Math.min(good.length, 2));
+  const first = [...good.slice(0, SHOWN - room), ...bad.slice(0, room)];
+  const visible = [...good, ...bad].filter((i) => all || first.includes(i) || journeys.list[i].key === picked);
+  const hidden = journeys.list.length - visible.length;
+  const rest = journeys.all - visible.length;
+  return (
+    <section aria-label="Journeys" className="journeys">
+      <ul>
+        <li>
+          <button aria-pressed={!filtered} onClick={() => onPick()}>
+            <strong>{count(journeys.records)}</strong>
+            <span>all records</span>
+            <span>
+              in {count(journeys.all)} {journeys.all === 1 ? "journey" : "journeys"}
+            </span>
+          </button>
+        </li>
+        {visible.map((i) => {
+          const { key, count: n, shown } = journeys.list[i];
+          const { what, where, bad } = told[i];
+          return (
+            <li key={key}>
+              <button aria-pressed={key === picked} className={`${bad ? "bad" : ""} ${filtered && shown === 0 ? "none" : ""}`} onClick={() => onPick(key === picked ? undefined : i)}>
+                <strong>{filtered && shown !== null && shown !== n ? `${count(shown)} of ${count(n)}` : count(n)}</strong>
+                <span className="what">
+                  {bad && (
+                    <svg aria-hidden="true" width="11" height="11" viewBox="0 0 12 12">
+                      <path d="M2 2l8 8M10 2l-8 8" />
+                    </svg>
+                  )}
+                  {what}
+                </span>
+                <span>{where}</span>
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+      {(rest > 0 || all) && (
+        <p className="hint">
+          {rest > 0 && `${count(rest)} more ${rest === 1 ? "journey is" : "journeys are"} not listed. `}
+          {(hidden > 0 || all) && (
+            <button className="link" onClick={() => setAll(!all)}>
+              {all ? "Show fewer" : `Show ${count(hidden)} more`}
+            </button>
+          )}
+        </p>
+      )}
+    </section>
+  );
+}

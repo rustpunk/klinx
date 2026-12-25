@@ -3507,3 +3507,182 @@ fn a_channel_that_does_not_fit_the_draft_says_why() {
         }
     }
 }
+
+/// Each listed journey as its number of records and its way in words.
+fn journeys(summary: &Value) -> Vec<(u64, String)> {
+    let list = summary["journeys"]["list"].as_array().unwrap();
+    list.iter()
+        .map(|j| {
+            let way = j["way"].as_array().unwrap().iter();
+            let way: Vec<_> = way
+                .map(|s| {
+                    let outcome = s[1].as_str().unwrap_or("?");
+                    format!("{} {outcome}", s[0].as_str().unwrap())
+                })
+                .collect();
+            (j["count"].as_u64().unwrap(), way.join(", "))
+        })
+        .collect()
+}
+
+#[test]
+fn records_that_go_the_same_way_make_one_journey() {
+    let capture = readings(80);
+    let all = capture.summary(&[]).unwrap();
+    assert_eq!(
+        journeys(&all),
+        [
+            (
+                2,
+                "readings read, usable passed, by_heat to:hot, per_device ?, alarms written".into()
+            ),
+            (2, "readings read, usable left_out".into()),
+            // A group is a record of its own from there on.
+            (2, "per_device groups, totals written".into()),
+            (
+                1,
+                "readings read, usable passed, by_heat to:normal, per_device ?, log written".into()
+            ),
+        ]
+    );
+    let told = &all["journeys"];
+    assert_eq!(
+        (&told["records"], &told["left_out"], &told["all"]),
+        (&json!(5), &json!(2), &json!(4))
+    );
+
+    let key = told["list"][0]["key"].clone();
+    let hot = clause(json!({"stage": "readings", "journey": key}));
+    let only = capture.summary(std::slice::from_ref(&hot)).unwrap();
+    is(&only, "readings", &[("read", 2)]);
+    is(&only, "usable", &[("passed", 2), ("left_out", 0)]);
+    is(&only, "log", &[("written", 0)]);
+    is(&only, "per_device", &[("groups", 2)]);
+    let shown = |s: &Value| -> Vec<_> {
+        let list = s["journeys"]["list"].as_array().unwrap();
+        list.iter().map(|j| j["shown"].as_u64()).collect()
+    };
+    assert_eq!(shown(&only), [Some(2), Some(0), Some(2), Some(0)]);
+    // One followed record belongs to one of them.
+    let one = clause(json!({"stage": "log", "record": 0}));
+    assert_eq!(
+        shown(&capture.summary(&[one]).unwrap()),
+        [Some(0), Some(0), Some(1), Some(1)]
+    );
+
+    // The same way has the same key in another run, and none has a made up one.
+    assert_eq!(readings(80).summary(&[hot]).unwrap(), only);
+    let unknown = clause(json!({"stage": "readings", "journey": "0"}));
+    assert!(capture.summary(&[unknown]).is_none());
+}
+
+#[test]
+fn a_journey_tells_problems_and_does_not_count_records_that_are_only_looked_up() {
+    let nodes = [
+        source("loans", &[("book", "string"), ("days", "int")]),
+        source("books", &[("code", "string"), ("title", "string")]),
+        step("shelf", "books", "emit code = code\n        emit title = title"),
+        "  - type: combine\n    name: named\n    input: { loan: loans, book: shelf }\n    config:\n      where: 'loan.book == book.code'\n      match: first\n      on_miss: null_fields\n      cxl: |\n        emit book = loan.book\n        emit title = book.title\n      propagate_ck: driver\n".to_owned(),
+        sink("out", "named"),
+    ]
+    .concat();
+    let capture = run(
+        &listed(&pipeline(&nodes)),
+        &[
+            ("loans", "book,days\nA,1\nZ,2\nA,x\nA,4\n"),
+            ("books", "code,title\nA,Atlas\nB,Birds\n"),
+        ],
+    );
+    let all = capture.summary(&[]).unwrap();
+    let told = &all["journeys"];
+    assert_eq!(
+        journeys(&all),
+        [
+            (2, "loans read, named matched, out written".into()),
+            (1, "loans read, named unmatched, out written".into()),
+            (1, "loans stopped:type_coercion_failure:days".into()),
+        ]
+    );
+    let trouble: Vec<_> = (0..3).map(|i| told["list"][i]["trouble"] == true).collect();
+    assert_eq!(trouble, [false, true, true]);
+    assert_eq!(
+        (&told["records"], &told["stopped"], &told["unmatched"]),
+        (&json!(4), &json!(1), &json!(1))
+    );
+    let supply: Vec<_> = (0..5).map(|i| all["stages"][i]["supply"] == true).collect();
+    assert_eq!(supply, [false, true, true, false, false]);
+}
+
+#[test]
+fn a_journey_ends_where_records_cannot_be_followed_any_further() {
+    let text = pipeline(&format!(
+        "{}{}{}",
+        source("scans", &[("depot", "string"), ("weight", "int")]),
+        "  - type: aggregate\n    name: heavy\n    input: scans\n    config:\n      group_by: [depot]\n      cxl: |\n        filter weight > 1\n        emit n = count(*)\n",
+        sink("out", "heavy"),
+    ));
+    let capture = run(&text, &[("scans", "depot,weight\nN,1\nN,2\nN,3\n")]);
+    assert_eq!(
+        journeys(&capture.summary(&[]).unwrap()),
+        [
+            (3, "scans read, heavy ?".into()),
+            (1, "heavy groups, out written".into()),
+        ]
+    );
+}
+
+#[test]
+fn a_problem_is_listed_however_many_other_journeys_are_larger() {
+    // Every city goes its own way, and one record finds no match.
+    let conditions: String = (0..70)
+        .map(|i| format!("        p{i}: 'city == \"c{i}\"'\n"))
+        .collect();
+    let nodes = [
+        source("trips", &[("city", "string"), ("fare", "int")]),
+        format!("  - type: route\n    name: by_city\n    input: trips\n    config:\n      mode: exclusive\n      conditions:\n{conditions}      default: rest\n"),
+        (0..70).map(|i| sink(&format!("o{i}"), &format!("by_city.p{i}"))).collect(),
+        sink("others", "by_city.rest"),
+    ]
+    .concat();
+    let mut rows = String::from("city,fare\n");
+    for i in 0..70 {
+        rows += &format!("c{i},1\nc{i},2\n");
+    }
+    rows += "c1,x\n";
+    let all = run(&listed(&pipeline(&nodes)), &[("trips", &rows)])
+        .summary(&[])
+        .unwrap();
+    assert_eq!(all["journeys"]["all"], 71);
+    assert_eq!(all["journeys"]["records"], 141);
+    let list = all["journeys"]["list"].as_array().unwrap();
+    assert_eq!(list.len(), 60);
+    assert_eq!(list.iter().filter(|j| j["trouble"] == true).count(), 1);
+}
+
+#[test]
+fn a_followed_record_is_given_at_every_stage_it_came_to() {
+    let capture = readings(80);
+    let one = clause(json!({"stage": "readings", "record": 1}));
+    let seen = capture.follow(std::slice::from_ref(&one)).unwrap();
+    let seen = seen.as_array().unwrap();
+    let stages: Vec<_> = seen.iter().map(|r| r["stage"].as_str().unwrap()).collect();
+    // Past a group, it is the group that is followed.
+    assert_eq!(
+        stages,
+        [
+            "readings",
+            "usable",
+            "by_heat",
+            "per_device",
+            "alarms",
+            "totals"
+        ]
+    );
+    assert_eq!(seen[1]["after"]["cells"][3], json!({"n": "194.9"}));
+    assert_eq!(seen[1]["before"]["cells"][0], json!("b"));
+    // Several records are not one, and no condition chooses none.
+    let read = clause(json!({"stage": "readings", "outcome": "read"}));
+    let ends = capture.follow(&[read]).unwrap();
+    assert!(ends.as_array().unwrap().iter().all(|r| r["stage"] == "log"));
+    assert!(capture.follow(&[]).is_none());
+}

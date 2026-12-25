@@ -438,3 +438,9 @@ Klinx and Dioxus Desktop share rfd 0.17.2 with XDG portal support on Linux. This
 
 - The resolved top-level view ends each output in the columns it writes. `pipeline_view/sinks.rs` applies `exclude`, `mapping` and `include_unmapped` as the engine's projection does. A renamed column has a `Derive` edge from its field, and a field that is left out has no edge into the output.
 - `FieldEdgeKind::TimeWindow` is an INDIRECT edge from the `watermark` column of each source to the rows of an `Aggregate` with a `time_window`. The engine reads the time at the source and carries it with the record, so this edge can pass over steps and has no wire of its own. A Combine passes on the time of its driving input, and an Aggregate ends it. Views of a composition body do not have these edges.
+
+## 2026-12-25 — Journeys
+
+- A journey is the set of stages and outcomes that a source record goes through. `trial/capture/journeys.rs` groups the records of a test run into journeys, from the last stage to the first, and stores each different way once. A group starts a journey of its own, because a record cannot be followed through it. Records that are only looked up have none.
+- `trial/ask` returns journeys with the stage totals. They are absent when the run failed, when its records were rejected together, or when records went more than 4,096 ways. An answer lists 60 of them and keeps half of that room for journeys with a problem. The key of a journey depends only on its way, so a condition on it still holds after another test.
+- The browser client lists steps down the page with a line for each round number of records beside them. It draws lines only when the steps on screen are the ones that were tested, and otherwise shows how the steps are connected.

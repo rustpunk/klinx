@@ -86,7 +86,7 @@ test("one of thousands of channels is found, and the pipeline tested for it", as
     await press("Choose a file");
     await page.locator(".form input[type=file]").first().setInputFiles({ name: "readings.csv", mimeType: "text/csv", buffer: Buffer.from("sensor,level\na,5\nb,12\nc,60\n") });
     await expect(run).toContainText("The saved version. Tested on every record: 3 from readings.");
-    await expect(out).toHaveText("3 out");
+    await expect(out).toHaveText("3 went on");
 
     await press("Choose a channel");
     const dialog = page.getByRole("dialog");
@@ -111,7 +111,7 @@ test("one of thousands of channels is found, and the pipeline tested for it", as
     // Its group asks for 20 or more. The levels are doubled first.
     const about = page.getByRole("region", { name: "Channel" });
     await expect(run).toContainText(`The saved version for ${name(4335)}.`);
-    await expect(out).toHaveText("2 out");
+    await expect(out).toHaveText("2 went on");
     await about.getByText("No changes of its own. In the group gold").click();
     await expect(about).toContainText("Variable least, set by the group gold");
     await accessible(page, "a chosen channel");
@@ -137,7 +137,7 @@ test("one of thousands of channels is found, and the pipeline tested for it", as
     await accessible(page, "a chosen channel on a phone");
     await page.setViewportSize({ width: 1280, height: 720 });
     await expect(about).toContainText("Its file sets laest, but this pipeline has no variable of that name.");
-    await expect(out).toHaveText("1 out");
+    await expect(out).toHaveText("1 went on");
     // Someone changes its file meanwhile. The next check notices.
     writeFileSync(file(`channel/${name(4321)}/daily.channel.yaml`), "channel: { target: daily }\nvars: { static: { least: { type: int, default: 100 } } }\n");
     await page.waitForTimeout(2_100);
@@ -148,7 +148,7 @@ test("one of thousands of channels is found, and the pipeline tested for it", as
     await expect(about).not.toContainText("laest");
     await press("Undo");
     await press("Steps");
-    await expect(out).toHaveText("1 out");
+    await expect(out).toHaveText("1 went on");
     await expect(about).not.toContainText("does not run");
 
     await press("Another channel");
@@ -159,7 +159,7 @@ test("one of thousands of channels is found, and the pipeline tested for it", as
 
     await press("Show the pipeline alone");
     await expect(run).toContainText("The saved version. Tested");
-    await expect(out).toHaveText("3 out");
+    await expect(out).toHaveText("3 went on");
     expect(readFileSync(file("daily.yaml"), "utf8")).toBe(pipeline);
   });
 });
@@ -269,7 +269,7 @@ test("a channel gets a value of its own, tried before it is saved", async ({ pag
     await press("Choose a channel");
     await dialog.getByLabel("Find a channel by its name or a label").fill("4335");
     await dialog.getByRole("button", { name: name(4335) }).click();
-    await expect(out).toHaveText("2 out");
+    await expect(out).toHaveText("2 went on");
 
     await press("Change its settings");
     const least = about.getByLabel(`least for ${name(4335)}`);
@@ -279,21 +279,21 @@ test("a channel gets a value of its own, tried before it is saved", async ({ pag
     await least.fill("100");
     await least.press("Enter");
     // All three are at least 10 once doubled, and one is at least 100.
-    await expect(out).toHaveText("1 out");
+    await expect(out).toHaveText("1 went on");
     expect(readFileSync(overlay, "utf8")).toBe(before);
     await expect(run).toContainText(`The saved version with unsaved changes for ${name(4335)}.`);
     await expect(about).toContainText("Before your changes: no changes of its own");
     await accessible(page, "the settings of a channel");
     await press("Discard");
-    await expect(out).toHaveText("2 out");
+    await expect(out).toHaveText("2 went on");
     await least.fill("8");
     await least.press("Enter");
-    await expect(out).toHaveText("3 out");
+    await expect(out).toHaveText("3 went on");
     await press(`Save for ${name(4335)}`);
     await expect(about.getByRole("button", { name: "Another channel" })).toBeVisible();
     expect(readFileSync(overlay, "utf8")).toBe(`${before}vars:\r\n  static:\r\n    least: { type: int, default: 8 }\r\n`);
     await expect(run).toContainText(`The saved version for ${name(4335)}.`);
-    await expect(out).toHaveText("3 out");
+    await expect(out).toHaveText("3 went on");
     await expect(about).toContainText("1 change of its own");
 
     // A mistake in the file is said before it is saved, and refused then.
@@ -314,7 +314,7 @@ test("a channel gets a value of its own, tried before it is saved", async ({ pag
     // Someone else was faster.
     await least.fill("9");
     await least.press("Enter");
-    await expect(out).toHaveText("3 out");
+    await expect(out).toHaveText("3 went on");
     writeFileSync(overlay, `${before}# theirs\n`);
     await press(`Save for ${name(4335)}`);
     await expect(page.locator(".said")).toContainText("Someone else changed them since you started.");
@@ -323,7 +323,7 @@ test("a channel gets a value of its own, tried before it is saved", async ({ pag
     await least.fill("10");
     await least.press("Enter");
     await again;
-    await expect(out).toHaveText("3 out");
+    await expect(out).toHaveText("3 went on");
     await expect(page.locator(".said")).toContainText("Someone else changed them since you started.");
     expect(readFileSync(overlay, "utf8")).toBe(`${before}# theirs\n`);
     expect(readFileSync(file("daily.yaml"), "utf8")).toBe(pipeline);
