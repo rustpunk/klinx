@@ -9,6 +9,9 @@ use serde_json::{Value, json};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+mod journeys;
+use journeys::{Ends, Journeys};
+
 const NONE: u32 = u32::MAX;
 const PAGE: usize = 200;
 /// The most one run may hold. Records that share few fields would otherwise
@@ -210,6 +213,11 @@ pub(super) struct Capture {
     /// Why another run could reject other records or end differently.
     varies: Option<Varies>,
     failure: Option<String>,
+    journeys: Option<Journeys>,
+    /// What became of all records, if the run finished.
+    ends: Option<Ends>,
+    /// Stages whose records are only looked up.
+    supply: Vec<bool>,
 }
 
 /// Rejected records that share a stage and a reason.
@@ -244,6 +252,8 @@ pub(super) struct Clause {
 #[serde(rename_all = "snake_case")]
 enum Test {
     Outcome(String),
+    /// Records that start here and went this way.
+    Journey(String),
     Record(u32),
     Field {
         name: String,
@@ -515,6 +525,9 @@ impl Capture {
             varies: (report.varies.then_some(Varies::Order))
                 .or(report.by_time.then_some(Varies::Time)),
             failure: report.failure,
+            journeys: None,
+            ends: None,
+            supply: vec![],
         };
         // A draft that fails for it fails every time.
         if capture.failure.is_none() && capture.stops.iter().any(|s| s.reason == UNSETTLED) {
@@ -578,6 +591,12 @@ impl Capture {
                 capture.spots.entry(*stop).or_insert((at as u32, *event));
             }
         }
+        capture.supply = journeys::supply(&capture, &capture.order());
+        if capture.failure.is_none() && !capture.together {
+            capture.ends = Some(Ends::new(&capture));
+        }
+        // The run is worth showing without them.
+        capture.journeys = Journeys::new(&capture).filter(|j| j.weight() <= left);
         Ok(capture)
     }
 
@@ -1179,6 +1198,10 @@ impl Capture {
                 .collect();
             match &clause.test {
                 Test::Record(row) => *marks[at].get_mut(*row as usize)? = true,
+                Test::Journey(key) => {
+                    let journeys = self.journeys.as_ref()?;
+                    journeys.mark(at, key, &mut marks[at])?;
+                }
                 Test::Outcome(key) => {
                     let outcome = level.outcomes.iter().position(|o| o.key == *key)? as u32;
                     for (mark, event) in marks[at].iter_mut().zip(&level.events) {
@@ -1359,6 +1382,21 @@ impl Capture {
                 }
             }
         }
+        // Rows that were looked up say nothing of what they were used for, so
+        // that none of them fits is not known either.
+        let mut used = vec![false; self.levels.len()];
+        for i in order.iter().rev() {
+            for input in &self.levels[*i].stage.inputs {
+                if let Some(from) = self.find(&input.stage) {
+                    used[from] |= used[*i] || input.lookup && reach[*i] != Reach::Apart;
+                }
+            }
+        }
+        for (reach, _) in reach.iter_mut().zip(used).filter(|(_, used)| *used) {
+            if *reach == Reach::Apart {
+                *reach = Reach::Lost;
+            }
+        }
         reach.into_iter().map(|r| r == Reach::Lost).collect()
     }
 
@@ -1457,11 +1495,15 @@ impl Capture {
                     "traced": level.traced, "seen": level.seen, "varies": level.varies,
                     "by_time": level.stage.by_time,
                     "followed": !lost[at],
+                    "supply": self.supply.get(at), "unsaid": level.unsaid(),
                 })
             })
             .collect();
-        Some(json!({"stages": stages, "failure": self.failure,
-            "varies": self.varies, "errors": self.stops.len()}))
+        let journeys = (self.journeys.as_ref()).map(|j| j.answer(self, marks.as_ref(), &lost));
+        Some(
+            json!({"stages": stages, "failure": self.failure, "journeys": journeys, "ends": self.ends,
+            "varies": self.varies, "errors": self.stops.len()}),
+        )
     }
 
     /// The first failure, when it withheld the records of every stage.
@@ -1626,7 +1668,8 @@ impl Capture {
             .sum();
         let events: usize = self.levels.iter().map(Level::weight).sum();
         let stops: usize = self.stops.iter().map(weight).sum();
-        text + columns + events + stops
+        let journeys = self.journeys.as_ref().map_or(0, Journeys::weight);
+        text + columns + events + stops + journeys
     }
 
     /// The field that sorts these records into the fewest groups. Fields with
@@ -1713,6 +1756,23 @@ impl Capture {
             value["members"] = json!(level.joined.values().filter(|g| **g == id).count());
         }
         Some(value)
+    }
+
+    /// What each stage made of one record, where the conditions leave one.
+    pub(super) fn follow(&self, clauses: &[Clause]) -> Option<Value> {
+        let marks = self.marks(clauses)??;
+        let records: Vec<_> = (self.levels.iter().zip(&marks))
+            .filter_map(|(level, marks)| {
+                let mut chosen = (marks.iter().enumerate()).filter(|(_, mark)| **mark);
+                let (Some((id, _)), None) = (chosen.next(), chosen.next()) else {
+                    return None;
+                };
+                let mut record = self.record(&level.stage.name, id as u32)?;
+                record["stage"] = json!(level.stage.name);
+                Some(record)
+            })
+            .collect();
+        Some(json!(records))
     }
 
     fn identity(&self, level: &Level, event: &Event, fields: &[String]) -> u128 {
@@ -1851,6 +1911,12 @@ fn weight(stop: &Stop) -> usize {
 }
 
 impl Level {
+    /// Records may have gone on without a match, and none of them tells.
+    fn unsaid(&self) -> bool {
+        self.stage.keeps
+            && (self.events.iter()).any(|e| self.outcomes[e.outcome as usize].kind == "passed")
+    }
+
     fn weight(&self) -> usize {
         self.events.len() * size_of::<Event>() + 2 * self.joined.len() * size_of::<(u64, u32)>()
     }

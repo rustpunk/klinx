@@ -14,19 +14,18 @@
   --fill-1: oklch(0.955 0.007 225);
   --problem-text: oklch(0.52 0.15 44.5);
   --problem: oklch(0.546 0.134 44.5);
-  --problem-stripe: oklch(0.812 0.096 62.7);
+  /* A problem on the inverted ground of what is chosen. */
+  --problem-on-text: oklch(0.812 0.096 62.7);
   --problem-tint: oklch(0.94 0.031 44.5);
   --on-problem-tint: oklch(0.38 0.1 44.5);
   --problem-row: oklch(0.968 0.016 44.5);
   --draft-text: oklch(0.48 0.19 275);
   --draft-tint: oklch(0.94 0.027 275);
   --on-draft-tint: oklch(0.36 0.14 275);
-  --header: oklch(0.379 0.025 225);
-  --on-header: oklch(1 0 0);
-  --header-line: oklch(0.68 0.015 225);
-  --left-out: oklch(0.7 0.014 225);
   --healthy: oklch(0.866 0.05 166.7);
   --healthy-edge: oklch(0.379 0.025 225);
+  --strand: oklch(0.58 0.095 168);
+  --strand-faint: oklch(0.83 0.01 225);
   --healthy-tint: oklch(0.94 0.031 166.7);
   --on-healthy-tint: oklch(0.36 0.07 166.7);
 }
@@ -47,19 +46,17 @@
     --fill-1: oklch(0.265 0.016 225);
     --problem-text: oklch(0.78 0.136 44.5);
     --problem: oklch(0.68 0.17 44.5);
-    --problem-stripe: oklch(0.5 0.1 44.5);
+    --problem-on-text: oklch(0.5 0.15 44.5);
     --problem-tint: oklch(0.33 0.06 44.5);
     --on-problem-tint: oklch(0.94 0.028 44.5);
     --problem-row: oklch(0.285 0.035 44.5);
     --draft-text: oklch(0.8 0.104 285);
     --draft-tint: oklch(0.34 0.07 285);
     --on-draft-tint: oklch(0.94 0.028 285);
-    --header: oklch(0.15 0.016 225);
-    --on-header: oklch(0.96 0.016 225);
-    --header-line: oklch(0.5 0.016 225);
-    --left-out: oklch(0.55 0.016 225);
     --healthy: oklch(0.78 0.07 166.7);
     --healthy-edge: oklch(0.9 0.016 225);
+    --strand: oklch(0.74 0.1 168);
+    --strand-faint: oklch(0.38 0.016 225);
     --healthy-tint: oklch(0.33 0.05 166.7);
     --on-healthy-tint: oklch(0.94 0.028 166.7);
   }
@@ -80,19 +77,17 @@
   --fill-1: oklch(0.265 0.016 225);
   --problem-text: oklch(0.78 0.136 44.5);
   --problem: oklch(0.68 0.17 44.5);
-  --problem-stripe: oklch(0.5 0.1 44.5);
+  --problem-on-text: oklch(0.5 0.15 44.5);
   --problem-tint: oklch(0.33 0.06 44.5);
   --on-problem-tint: oklch(0.94 0.028 44.5);
   --problem-row: oklch(0.285 0.035 44.5);
   --draft-text: oklch(0.8 0.104 285);
   --draft-tint: oklch(0.34 0.07 285);
   --on-draft-tint: oklch(0.94 0.028 285);
-  --header: oklch(0.15 0.016 225);
-  --on-header: oklch(0.96 0.016 225);
-  --header-line: oklch(0.5 0.016 225);
-  --left-out: oklch(0.55 0.016 225);
   --healthy: oklch(0.78 0.07 166.7);
   --healthy-edge: oklch(0.9 0.016 225);
+  --strand: oklch(0.74 0.1 168);
+  --strand-faint: oklch(0.38 0.016 225);
   --healthy-tint: oklch(0.33 0.05 166.7);
   --on-healthy-tint: oklch(0.94 0.028 166.7);
 }

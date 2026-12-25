@@ -103,7 +103,8 @@ export function useRuns(host: Host, opened: Opened, draft: string, inputs: Input
   return {
     run,
     shown,
-    base: base.last,
+    /** The saved version on the same data, for the same channel. */
+    base: base.last?.text === saved && base.last.inputs === inputs && base.last.schemas === schemas && base.last.on === on ? base.last.result : undefined,
     waiting,
     start,
     stale: shown?.text !== draft || shown.inputs !== inputs || shown.schemas !== schemas || shown.on !== on,

@@ -91,12 +91,57 @@ export type Counted = {
   by_time: boolean;
   /** False when the conditions asked for cannot be answered at this stage. */
   followed?: boolean;
+  /** Its records are only looked up by others. */
+  supply: boolean;
+  /** Records may have gone on from here without a match, and it is not known which. */
+  unsaid: boolean;
+};
+
+/** Records that went the same way. */
+export type Journey = {
+  key: string;
+  /** A source, or a stage that makes new records, such as the rows of its groups. */
+  start: string;
+  count: number;
+  /** Some did not find a match, or stopped. */
+  trouble: boolean;
+  /** Nothing can have gone wrong that the way does not tell. */
+  sure: boolean;
+  /** Each stage they came to and the outcome there, or null where only that they came is known. */
+  way: [string, string | null][];
+  /** How many fit the conditions, if that is known. */
+  shown: number | null;
+};
+export type Journeys = {
+  /** The number of journeys, of which the most telling are listed. */
+  all: number;
+  /** Those of records that a source read, and not of groups. */
+  read: number;
+  list: Journey[];
+};
+/** What became of the records of the sources, followed through groups too. */
+export type Ends = {
+  records: number;
+  /** Reached an output, themselves or in a group. */
+  through: number;
+  /** Of those, the ones without a match on their way. */
+  unmatched: number;
+  /** Not known to have reached one, because they cannot be followed that far. */
+  lost: number;
+  /** Some record or group was rejected at some step. */
+  stopped: boolean;
+  /** Nothing went wrong with any record at any step, and that is certain. */
+  clean: boolean;
 };
 
 /** Why two runs over the same data can differ, if they can. */
 export type Varies = "total" | "order" | "time" | null;
 export type Totals = {
   stages: Counted[];
+  /** Null when the run failed, or there are too many to tell apart. */
+  journeys: Journeys | null;
+  /** Null when the run failed. */
+  ends: Ends | null;
   failure: string | null;
   /** Why another run can reject other records, or fail where this one did not. */
   varies: Varies;
@@ -145,6 +190,7 @@ export type Refused = {
 export type Test =
   | { outcome: string }
   | { record: number }
+  | { journey: string }
   | { field: { name: string; op: "is" | "same" | "contains" | "above" | "below" | "empty"; value: string } };
 export type Clause = { stage: string } & Test;
 
@@ -159,6 +205,7 @@ export type Record_ = {
   before_fields?: string[];
   before?: Row;
 };
+export type Followed = Record_ & { stage: string };
 export type Effect = {
   stage: string;
   /** `time` when nothing but the fields in `timed` could differ. */

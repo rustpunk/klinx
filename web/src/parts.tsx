@@ -7,14 +7,16 @@ export function Tabs<T extends string>({
   options,
   value,
   onChange,
+  className = "tabs",
 }: {
   label: string;
   options: readonly (readonly [T, string])[];
   value: T;
   onChange: (value: T) => void;
+  className?: string;
 }) {
   return (
-    <div role="group" aria-label={label} className="tabs">
+    <div role="group" aria-label={label} className={className}>
       {options.map(([key, text]) => (
         <button key={key} aria-pressed={key === value} onClick={() => onChange(key)}>
           {text}
@@ -150,7 +152,7 @@ export function Line({ label, children }: { label: string; children: ReactNode }
 }
 
 /** Which part of a long list is shown, with a way to the rest. */
-export function Pager({ at, size, total, onPage }: { at: number; size: number; total: number; onPage: (at: number) => void }) {
+export function Pager({ at, size, total, onPage, children }: { at: number; size: number; total: number; onPage: (at: number) => void; children?: ReactNode }) {
   if (!total) return null;
   return (
     <div className="row">
@@ -167,6 +169,7 @@ export function Pager({ at, size, total, onPage }: { at: number; size: number; t
           </button>
         </>
       )}
+      {children}
     </div>
   );
 }

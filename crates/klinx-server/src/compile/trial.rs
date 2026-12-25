@@ -200,6 +200,9 @@ pub(crate) struct Stage {
     pub selects: bool,
     /// Records of a lookup that found a match, when unmatched ones continue.
     pub matched: Option<usize>,
+    /// A lookup whose records also go on when they find no match.
+    #[serde(default)]
+    pub keeps: bool,
     /// The fields an output sorts by that leave out records without a value.
     #[serde(default)]
     pub sorts: Vec<String>,
@@ -1064,6 +1067,7 @@ fn stage(node: &PipelineNode) -> Stage {
         leaves: Leaves::Unstated,
         selects: false,
         matched: None,
+        keeps: false,
         sorts: vec![],
         varies: false,
         by_time: false,
@@ -1136,6 +1140,7 @@ fn stage(node: &PipelineNode) -> Stage {
                 .collect();
             let rule = rule(&config.cxl.source);
             result.selects = rule.is_some();
+            result.keeps = config.on_miss == OnMiss::NullFields;
             // `on_miss` applies to the last look-up of several. A record that
             // finds nothing in an earlier one is left out whatever it says.
             let several = header.input.len() > 2;

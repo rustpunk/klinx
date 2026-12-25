@@ -10,7 +10,7 @@ import { expect, serve, test, accessible } from "./server";
 const examples = new URL("../../examples/pipelines/", import.meta.url).pathname;
 const button = (page: Page, name: string | RegExp) => page.getByRole("button", { name, exact: typeof name === "string" });
 const row = (page: Page, stage: string) => page.locator(".steps > li", { has: page.locator(".stage-name strong", { hasText: new RegExp(`^${stage}$`) }) });
-const details = (page: Page) => page.getByRole("complementary", { name: "Details" });
+const details = (page: Page) => page.getByRole("region", { name: "Details" });
 const tested = (page: Page) => expect(page.locator(".run")).toContainText("Nothing was written");
 
 async function open(page: Page, url: string, pipeline = "order_fulfillment.yaml") {
@@ -150,8 +150,9 @@ test("a valid draft that cannot be shown as steps still shows its test", async (
   await expect(page.locator(".run")).toContainText("Klinx cannot show this version of the YAML as steps.");
   await expect(page.locator(".run")).toContainText("Your unsaved draft. Tested on every record");
   await expect(page.locator(".run")).not.toContainText("not complete");
-  await button(page, "Form").click();
+  await button(page, "Steps").click();
   await row(page, "product_lookup").locator(".stage-name").click();
+  await button(page, "Form").click();
   await page.getByRole("radio", { name: /Leave the record out/ }).click();
   await expect(page.getByRole("alert")).toContainText("Make this change in the YAML instead.");
 });
@@ -170,7 +171,13 @@ test("your own file replaces the test data and nothing else", async ({ page, dem
   await button(page, "1 stage has a problem").click();
   await expect(details(page)).toContainText("1 of 60 records stopped");
   await button(page, "Next").click();
-  await expect(details(page)).toContainText("21 to 40 of 60");
+  await expect(details(page)).toContainText("11 to 20 of 60");
+  // The records in view stay in view when more of them fit.
+  await button(page, "Show 50 at a time").click();
+  await expect(details(page)).toContainText("1 to 50 of 60");
+  await button(page, "Next").click();
+  await button(page, "Show 10 at a time").click();
+  await expect(details(page)).toContainText("51 to 60 of 60");
 });
 
 test("a pipeline is started from a file, joined with another, and kept until it is saved", async ({ page, demo }) => {
@@ -196,7 +203,6 @@ test("a pipeline is started from a file, joined with another, and kept until it 
   await button(page, "Look up").click();
   await button(page, "Add step").click();
   await expect(row(page, "look_up")).toContainText("2 matched");
-  // On the dark bar, the main button is the light one.
   const [bar, main] = await Promise.all([page.locator("header"), button(page, "Save this pipeline")].map((l) => l.evaluate((e) => getComputedStyle(e).backgroundColor)));
   expect(main).not.toBe(bar);
   await button(page, "Save this pipeline").click();
@@ -259,21 +265,22 @@ for (const scheme of ["light", "dark"] as const)
       await page.emulateMedia({ colorScheme: scheme });
       await page.setViewportSize({ width, height: 900 });
       await open(page, demo);
-      const narrow = width < 1000;
       const check = async (where: string) => {
         await accessible(page, where);
       };
-      const part = async (name: string) => narrow && (await page.locator(".narrow").getByRole("button", { name }).click());
-      const lens = page.getByRole("group", { name: "Details", exact: true });
-      await check("steps");
-      await part("Details");
-      await check("records");
-      await lens.getByRole("button", { name: "Fields" }).click();
+      await check("steps and records");
+      await page.getByRole("region", { name: "Journeys" }).getByRole("button", { name: /matched to fulfilled/ }).click();
+      await expect(row(page, "orders")).toContainText("3 of 5 read");
+      await check("one journey");
+      await button(page, /^Follow record/).first().click();
+      await expect(row(page, "normalize_fields").locator(".made")).toContainText("line_total");
+      await check("one record");
+      await button(page, "Clear all").click();
+      await row(page, "product_lookup").locator(".stage-name").click();
+      await button(page, "Fields").click();
       await check("fields");
       await details(page).getByRole("button", { name: "line_total", exact: true }).click();
       await check("the way of a field");
-      await part("Pipeline");
-      await check("steps on the way");
       await button(page, "Graph").click();
       await page.getByLabel("Fields on every step").check();
       await check("graph");
@@ -287,14 +294,14 @@ for (const scheme of ["light", "dark"] as const)
       await button(page, /^Review/).click();
       await expect(details(page)).toContainText("5 → 4 out");
       await check("changes");
-      await part("Pipeline");
-      await button(page, "Form").click();
+      await button(page, "Steps").click();
+      await check("steps of a draft");
       await row(page, "orders").locator(".stage-name").click();
+      await button(page, "Form").click();
       const rows = ["order_id,order_date,quantity,unit_price,product_code,priority_level", "1,2024-01-01,1,2.5,PROD-A,low", "2,2024-01-01,many,2.5,PROD-A,low", "3,soon,2,2.5,PROD-A,low"];
       await row(page, "orders").locator("input[type=file]").setInputFiles({ name: "mine.csv", mimeType: "text/csv", buffer: Buffer.from(rows.join("\n")) });
       await expect(page.locator(".run")).toContainText("3 from orders");
-      await part("Details");
-      await lens.getByRole("button", { name: "Rejected" }).click();
+      await button(page, "Rejected").click();
       await expect(details(page).getByRole("heading", { name: "2 errors" })).toBeVisible();
       await check("rejected");
     });
@@ -348,7 +355,7 @@ test("a workspace saves the reviewed bytes and refuses to overwrite someone else
     const after = before.replace("on_miss: null_fields", "on_miss: skip");
     expect(readFileSync(at.file, "utf8")).toBe(after);
     // Saving keeps the place on screen and can still be undone.
-    await expect(button(page, "Form")).toHaveAttribute("aria-pressed", "true");
+    await expect(button(page, "Changes")).toHaveAttribute("aria-pressed", "true");
     await button(page, "Undo").click();
     await expect(page.locator("header")).toContainText("Unsaved draft");
     writeFileSync(at.file, `${after}# theirs\n`);
@@ -445,12 +452,14 @@ test("going back to a version with other line endings keeps the file whole", asy
       await page.getByLabel("Compare with").selectOption({ index: 2 });
       await button(page, "Go back to this version").click();
       await expect(page.locator("header")).toContainText("Unsaved draft");
+      await button(page, "YAML").click();
       await expect(page.locator(".cm-line")).toHaveCount(unix.split("\n").length);
-      await button(page, "Undo last change").click();
+      await button(page, "Undo").click();
       await expect(page.locator(".cm-line")).toHaveCount(unix.split("\n").length);
       await page.locator(".cm-content").focus();
       await page.keyboard.press("Control+End");
       await page.keyboard.type("# x");
+      await button(page, /^Review/).click();
       await button(page, "Save to the file").click();
       await expect(page.locator("header")).toContainText("Saved");
       expect(readFileSync(at.file, "utf8")).toBe(`${now}# x`);
@@ -469,7 +478,9 @@ test("a change to what an output writes is not reported as no change", async ({ 
     await tested(page);
     const name = read(readFileSync(at.file, "utf8"))!.stages.find((s) => s.kind === "sink")!.name;
     await row(page, name).locator(".stage-name").click();
+    await button(page, "Records").click();
     await expect(details(page)).toContainText("These are the records as they arrive.");
+    await button(page, "Form").click();
     const writes = row(page, name).getByLabel("Fields it writes");
     await writes.selectOption((await writes.inputValue()) === "true" ? "false" : "true");
     await button(page, "Changes").click();
@@ -548,8 +559,9 @@ nodes:
     await button(page, "Changes").click();
     await expect(details(page)).toContainText("Every stage passes on the same records with this test data.");
     // The saved version cannot be counted on this file, and the draft can.
-    await button(page, "Form").click();
+    await button(page, "Steps").click();
     await row(page, "items").locator(".stage-name").click();
+    await button(page, "Form").click();
     await choose(["a,1", "b,2", "c,3", "d,0", "e,5", "f,6"]);
     await expect(row(page, "out")).toContainText("5 would be written");
     await button(page, "Changes").click();
@@ -723,10 +735,11 @@ test("a pipeline about something else reads in its own words", async ({ page }) 
     await expect(row(page, "by_room")).toContainText("2 groups");
     await expect(row(page, "by_room")).toContainText("4 records came in. 2 rows go on, one for each group.");
     await row(page, "by_room").locator(".stage-name").click();
+    await button(page, "Records").click();
     await button(page, "Follow group 1").click();
     await expect(details(page)).toContainText("Made from 3 records.");
     await expect(row(page, "sensors")).toContainText("3 of 5 read");
-    for (const part of [".run", "main", "aside"]) await expect(page.locator(part)).not.toContainText(/order|product/i);
+    for (const part of [".run", "main", ".journeys"]) await expect(page.locator(part)).not.toContainText(/order|product/i);
   }, readings);
 });
 
@@ -777,7 +790,9 @@ test("a record its source cannot read is shown with its value", async ({ page, d
   await row(page, "orders").locator("input[type=file]").setInputFiles(file("mine.csv", rows.join("\n")));
   await expect(page.locator(".run")).toContainText("2 from orders");
   await expect(row(page, "orders")).toContainText("1 stopped: quantity could not be converted");
+  await button(page, "Records").click();
   await expect(details(page)).toContainText("many");
+  await button(page, "Form").click();
   // A file that could not be tested is never given the last file's counts.
   await page.route("**/demo/trial/start", (r) => r.fulfill({ json: { refused: "limit" } }));
   await row(page, "orders").locator("input[type=file]").setInputFiles(file("big.csv", rows[0]));
@@ -1044,12 +1059,7 @@ test("a run that would fail says so beside its errors", async ({ page }) => {
     await expect(view.getByRole("heading", { name: "60 errors" })).toBeVisible();
     await expect(view).toContainText("This run would fail, so it would finish no output and no errors file.");
     await expect(view).not.toContainText("A real run would list");
-    // The records in view stay in view when more of them fit.
-    for (const start of [11, 21, 31, 41, 51]) {
-      await button(page, "Next").click();
-      await expect(view).toContainText(`${start} to ${start + 9} of 60`);
-    }
-    await button(page, "Expand").click();
+    await button(page, "Next").click();
     await expect(view).toContainText("51 to 60 of 60");
     await expect(view.getByRole("region", { name: "Records with errors" }).getByRole("row")).toHaveCount(11);
   }, parcels.replace("path: ./errors.csv", "path: ./errors.csv, max_rate: 0.1, min_records: 1"));
@@ -1197,6 +1207,7 @@ test("records rejected together are explained instead of miscounted", async ({ p
     await expect(details(page).getByRole("heading", { name: "2 errors" })).toBeVisible();
     await expect(details(page)).toContainText("1 did not fail but is rejected along with a record that did.");
     await expect(details(page).getByRole("row", { name: /2026-01-01/ })).toContainText("belongs to a record that was rejected");
+    await button(page, "Steps").click();
     await send("parcel,at\nA,2026-01-01\nB,2026-01-02\n");
     await tested(page);
     await expect(row(page, "out")).toContainText("2 would be written");
@@ -1299,6 +1310,7 @@ test("errors and records held back by rules are listed apart, with where they go
     await expect(page.locator(".run")).toContainText('This run would fail. No output would be finished. Record 2 of visits, from visits.csv, has "an hour" in minutes, which is not a whole number.');
     const view = details(page);
     await row(page, "visits").locator(".stage-name").click();
+    await button(page, "Records").click();
     await expect(view).toContainText("This run would fail, so it would finish no output and no errors file.");
     await expect(view).not.toContainText("A real run would");
     await button(page, "Rejected").click();
@@ -1310,11 +1322,9 @@ test("errors and records held back by rules are listed apart, with where they go
     await tested(page);
     await expect(view.getByRole("heading", { name: "13 errors" })).toBeVisible();
     await expect(view).toContainText("A real run would list 13 in errors.csv.");
-    // Twelve of one kind and one of another. The list has more than one page.
+    // Twelve of one kind and one of another.
     const table = view.getByRole("region", { name: "Records with errors" });
-    await expect(table.getByRole("row")).toHaveCount(11);
-    await button(page, "Next").click();
-    await expect(table.getByRole("row")).toHaveCount(4);
+    await expect(table.getByRole("row")).toHaveCount(14);
     await view.getByRole("button", { name: /visits minutes could not be converted/ }).click();
     await expect(table.getByRole("row")).toHaveCount(2);
     await expect(table).toContainText("an hour");
@@ -1409,6 +1419,7 @@ test("a setting that the form cannot read is not shown as the usual one", async 
     await button(page, "Rejected").click();
     await expect(details(page).getByLabel("When a record fails")).toHaveValue("");
     await expect(details(page).getByLabel("When a record fails").locator("option:checked")).toHaveText("Set in the YAML");
+    await button(page, "Steps").click();
     await row(page, "totals").locator(".stage-name").click();
     await button(page, "Form").click();
     await expect(row(page, "totals")).toContainText("Groups records");
@@ -1469,6 +1480,7 @@ test("rules inside a grouping or a look-up are not passed over", async ({ page }
     await button(page, "Rejected").click();
     await expect(details(page)).toContainText("What heavy left out could not be counted.");
     // The filter shares a line with a field, so the form must not take either out.
+    await button(page, "Steps").click();
     await row(page, "heavy").locator(".stage-name").click();
     await button(page, "Form").click();
     await expect(page.locator(".form")).toContainText("written in a way that the form cannot change");
@@ -1480,6 +1492,7 @@ test("rules inside a grouping or a look-up are not passed over", async ({ page }
     await expect(page.locator(".run")).toContainText("This run would fail.");
     // One record did reach the look-up, and it ended the run.
     await row(page, "placed").locator(".stage-name").click();
+    await button(page, "Records").click();
     await expect(details(page).getByRole("heading")).toHaveText("The run failed before placed was finished");
     await button(page, "Form").click();
     await expect(page.locator(".form")).toContainText("Fail the whole run.");
@@ -1525,6 +1538,7 @@ nodes:
     await expect(row(page, "average")).toContainText(doubt);
     await expect(row(page, "out")).toContainText(doubt);
     await row(page, "out").locator(".stage-name").click();
+    await button(page, "Records").click();
     await expect(details(page)).toContainText(doubt);
     await button(page, "Rejected").click();
     await expect(details(page)).toContainText("Clinker does not say for which group");

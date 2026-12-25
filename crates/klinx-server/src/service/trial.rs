@@ -157,6 +157,8 @@ struct Ask {
 #[serde(rename_all = "snake_case")]
 enum Question {
     Stages,
+    /// The one record that fits the conditions, at every stage it came to.
+    Follow,
     Rows {
         stage: String,
         sort: Option<Sort>,
@@ -508,6 +510,7 @@ async fn answer(host: App, owner: Owner, input: Ask) -> Result<Json<serde_json::
         let only = &input.only;
         match input.ask {
             Question::Stages => capture.summary(only),
+            Question::Follow => capture.follow(only),
             Question::Rows {
                 stage,
                 sort,

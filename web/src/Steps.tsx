@@ -1,84 +1,96 @@
-import { useEffect, useMemo, useRef } from "react";
-import type { KeyboardEvent, ReactNode } from "react";
-import type { Counted } from "./api";
+import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import type { CSSProperties, KeyboardEvent, ReactNode } from "react";
+import type { Counted, Followed, Journeys } from "./api";
 import { lanes } from "./lanes";
 import type { Rail } from "./lanes";
 import { decided, how } from "./lineage";
 import type { Path } from "./lineage";
 import type { Pipeline, Stage } from "./pipeline";
-import { LOST, became, count, does, doubt, isProblem, outcome } from "./words";
+import { Strands } from "./Strands";
+import { draw } from "./strands";
+import { LOST, became, count, does, doubt, isProblem, isQuiet, outcome, show } from "./words";
 
 const LANE = 18;
 const x = (lane: number) => 17 + lane * LANE;
 
-function RailView({ rail, width, on, reached }: { rail: Rail; width: number; on: boolean; reached: boolean }) {
+/** How the steps are connected, where the way of the records is not known. */
+function RailView({ rail, on }: { rail: Rail; on: boolean }) {
   return (
-    <div className="rail-box" style={{ width: x(width - 1) + 17 }}>
-    <svg aria-hidden="true" className="rail" width="100%">
+    <svg aria-hidden="true" className="rail">
       {rail.above.map((l) => (
-        <line key={`a${l}`} x1={x(l)} x2={x(l)} y1="0" y2="22" />
+        <line key={`a${l}`} x1={x(l)} x2={x(l)} y1="0" y2="24" />
       ))}
       {rail.below.map((l) => (
-        <line key={`b${l}`} x1={x(l)} x2={x(l)} y1="22" y2="100%" />
+        <line key={`b${l}`} x1={x(l)} x2={x(l)} y1="24" y2="100%" />
       ))}
       {rail.joins.map((l) => (
-        <line key={`j${l}`} x1={x(l)} x2={x(rail.lane)} y1="22" y2="22" />
+        <line key={`j${l}`} x1={x(l)} x2={x(rail.lane)} y1="24" y2="24" />
       ))}
-      <circle cx={x(rail.lane)} cy="22" r="5" className={on ? "on" : reached ? "reached" : ""} />
+      <circle cx={x(rail.lane)} cy="24" r="5" className={on ? "on" : ""} />
     </svg>
+  );
+}
+
+function Outcomes({ stage, filtered, onPick }: { stage: Counted; filtered: boolean; onPick: (key: string, alone: boolean) => void }) {
+  const alone = stage.outcomes.length === 1;
+  return (
+    <div className="outcomes counts">
+      {stage.outcomes.map((o) => {
+        const says = outcome(o, stage.kind);
+        const n = filtered ? `${count(o.shown)} of ${count(o.total)}` : count(o.total);
+        return (
+          <button
+            key={o.key}
+            onClick={() => onPick(o.key, alone)}
+            aria-label={`${stage.name}: show ${n} ${says}`}
+            className={`${isProblem(o) && o.shown ? "bad" : ""} ${alone ? "" : "linked"} ${filtered && !o.shown ? "none" : ""}`}
+          >
+            <strong>{n}</strong> {says}
+          </button>
+        );
+      })}
     </div>
   );
 }
 
-export function Outcomes({
-  stage,
-  most,
-  filtered,
-  onPick,
-}: {
-  stage: Counted;
-  most: number;
-  filtered: boolean;
-  onPick: (key: string, alone: boolean) => void;
-}) {
-  const alone = stage.outcomes.length === 1;
+const MOST_FIELDS = 6;
+
+/** What a step made of the one record that is followed. */
+function Made({ stage, record }: { stage: Counted; record: Followed }) {
+  if (record.members !== undefined) return <p className="hint">The group has {count(record.members)} {record.members === 1 ? "record" : "records"}.</p>;
+  const before = new Map(record.before_fields?.map((f, i) => [f, record.before!.cells[i]]) ?? []);
+  const ended = stage.outcomes.some((o) => o.key === record.after.outcome && o.ends);
+  if (record.before && ended) return null;
+  const fields = record.fields
+    .map((name, i) => ({ name, value: record.after.cells[i] }))
+    .filter((f) => !record.before || !before.has(f.name) || show(before.get(f.name)!) !== show(f.value));
+  if (!fields.length) return null;
   return (
-    <div className="outcomes">
-      <div aria-hidden="true" className="bars">
-        {stage.outcomes.map((o) => (
-          <div
-            key={o.key}
-            className="bar"
-            style={{ width: `max(${o.total ? 4 : 0}px, ${((o.total / Math.max(most, 1)) * 96).toFixed(2)}%)` }}
-          >
-            <div
-              className={`fill ${isProblem(o) ? "bad" : o.kind === "left_out" ? "left" : "good"}`}
-              style={{ width: o.shown ? `max(3px, ${((o.shown / o.total) * 100).toFixed(1)}%)` : 0 }}
-            />
-          </div>
-        ))}
-      </div>
-      <div className="counts">
-        {stage.outcomes.map((o) => {
-          const says = outcome(o, stage.kind);
-          const n = filtered ? `${count(o.shown)} of ${count(o.total)}` : count(o.total);
-          return (
-            <button
-              key={o.key}
-              onClick={() => onPick(o.key, alone)}
-              aria-label={`${stage.name}: show ${n} ${says}`}
-              className={`${isProblem(o) && o.shown ? "bad" : ""} ${alone ? "" : "linked"} ${
-                filtered && !o.shown ? "none" : ""
-              }`}
-            >
-              <strong>{n}</strong> {says}
-            </button>
-          );
-        })}
-      </div>
-    </div>
+    <dl className="made">
+      {fields.slice(0, MOST_FIELDS).map((f) => (
+        <div key={f.name}>
+          <dt>{f.name}</dt>
+          <dd className={isQuiet(f.value) ? "quiet" : ""}>{show(f.value)}</dd>
+        </div>
+      ))}
+      {fields.length > MOST_FIELDS && (
+        <div>
+          <dt>and {count(fields.length - MOST_FIELDS)} more</dt>
+        </div>
+      )}
+    </dl>
   );
 }
+
+const small = typeof matchMedia === "undefined" ? undefined : matchMedia("(max-width: 620px)");
+const useNarrow = () =>
+  useSyncExternalStore(
+    (changed) => {
+      small?.addEventListener("change", changed);
+      return () => small?.removeEventListener("change", changed);
+    },
+    () => !!small?.matches,
+  );
 
 /** The field being followed is part of this stage. */
 export const passes = (path: Path, stage: Stage) => path.fields.has(stage.name) || decided(path, stage).length > 0;
@@ -104,37 +116,50 @@ export type Mark = { changed?: "changed" | "new"; problem?: string; /** Why it h
 export function Steps({
   pipeline,
   counted,
+  journeys,
   filtered,
   stale,
   failed,
   selected,
   marks,
+  before,
+  trail,
   onSelect,
   onOutcome,
-  compact,
   path,
   children,
 }: {
   pipeline: Pipeline;
   counted: Map<string, Counted>;
+  journeys?: Journeys;
   filtered: boolean;
   stale: boolean;
   failed: boolean;
   selected: string;
   marks: Map<string, Mark>;
+  /** How many records each step of the saved version passes on. */
+  before?: Map<string, number>;
+  /** The one record that is followed, at each step it came to. */
+  trail?: Map<string, Followed>;
   onSelect: (stage: Stage) => void;
   onOutcome: (stage: Stage, key: string, alone: boolean) => void;
-  compact: boolean;
   /** The way of the field being followed. */
   path?: Path;
-  /** The opened form of the selected stage. */
+  /** The details of the selected stage. */
   children?: ReactNode;
 }) {
+  const narrow = useNarrow();
   const { rails, width } = useMemo(() => lanes(pipeline), [pipeline]);
-  const most = Math.max(...[...counted.values()].map((s) => s.outcomes.reduce((n, o) => n + o.total, 0)), 1);
+  // The lines need every step to be in the test, connected as it is now.
+  const drawing = useMemo(() => {
+    const stages = pipeline.stages.flatMap((s) => counted.get(s.name) ?? []);
+    const reads = (inputs: { stage: string; port?: string | null }[]) => JSON.stringify(inputs.map((n) => [n.stage, n.port ?? null]).sort());
+    const alike = (s: Stage, i: number) => stages[i]?.name === s.name && reads(stages[i].inputs) === reads(s.inputs);
+    return journeys?.list.length && counted.size === pipeline.stages.length && pipeline.stages.every(alike) ? draw(stages, journeys.list, narrow) : undefined;
+  }, [pipeline, counted, journeys, narrow]);
   const list = useRef<HTMLOListElement>(null);
   useEffect(() => {
-    const row = list.current?.querySelector<HTMLElement>("li[data-on]");
+    const row = list.current?.querySelector<HTMLElement>("li[data-on] .stage-head");
     row?.scrollIntoView({ block: "nearest" });
   }, [selected]);
   const move = (event: KeyboardEvent, index: number) => {
@@ -145,52 +170,68 @@ export function Steps({
     onSelect(next);
     list.current?.querySelectorAll<HTMLElement>(".stage-name")[index + step]?.focus();
   };
+  const unit = drawing && (drawing.unit === 1 ? "Each line is one record" : `Each line is up to ${count(drawing.unit)} records`);
+  const rail = drawing ? Math.max(drawing.width, narrow ? 0 : 196) : x(width - 1) + 17;
   return (
-    <ol ref={list} className={`steps ${compact ? "compact" : ""} ${stale ? "stale" : ""}`}>
-      {pipeline.stages.map((s, i) => {
-        const on = s.name === selected;
-        const c = counted.get(s.name);
-        const mark = marks.get(s.name);
-        const reached = !c || c.outcomes.some((o) => o.shown > 0) || c.followed === false;
-        const empty = failed && c && !c.outcomes.some((o) => o.total);
-        return (
-          <li key={s.name} data-on={on || undefined}>
-            <RailView rail={rails[i]} width={width} on={on} reached={reached} />
-            <div className="stage-body">
-              <div className="stage-head">
-                <button
-                  className="stage-name"
-                  aria-pressed={on}
-                  onClick={() => onSelect(s)}
-                  onKeyDown={(e) => move(e, i)}
-                >
-                  <span>
-                    <strong>{s.name}</strong>
-                    {mark?.changed && <em>{mark.changed}</em>}
-                  </span>
-                  {!compact && <small>{does(s, pipeline)}</small>}
-                </button>
-                {!compact &&
-                  (c && filtered && c.followed === false ? (
-                    <div className="outcomes quiet">{LOST}</div>
-                  ) : c && !empty ? (
-                    <Outcomes stage={c} most={most} filtered={filtered} onPick={(k, alone) => onOutcome(s, k, alone)} />
-                  ) : (
-                    <div className="outcomes quiet">{mark?.idle ?? (empty ? "The run failed before this was finished." : "")}</div>
-                  ))}
-                <span className={`out ${compact && c?.outcomes.some((o) => isProblem(o) && o.shown) ? "bad" : ""}`}>
-                  {!c || empty || (filtered && c.followed === false) ? "" : `${count(c.out)} out`}
-                </span>
-              </div>
-              {c && s.kind === "aggregate" && !!c.out && !filtered && !failed && !compact && <p className="hint">{became(c)}</p>}
-              {path && passes(path, s) && <Passing path={path} stage={s} />}
-              {c && doubt(c) && !empty && !compact && <p className="hint">{doubt(c)}</p>}
-              {mark?.problem && <p className="stage-problem">{mark.problem}</p>}
-              {on && !compact && children}
-            </div>
-          </li>
-        );
-      })}
-    </ol>
+    <div className={`ledger ${stale ? "stale" : ""}`} style={{ "--rail": `${rail}px` } as CSSProperties}>
+      <div className="columns" aria-hidden="true">
+        <span>{unit}</span>
+        <span>Step</span>
+        <span>What happened</span>
+        <span>Went on</span>
+      </div>
+      <div className="band">
+        <ol ref={list} className="steps">
+          {pipeline.stages.map((s, i) => {
+            const on = s.name === selected;
+            const c = counted.get(s.name);
+            const mark = marks.get(s.name);
+            const empty = failed && c && !c.outcomes.some((o) => o.total);
+            const none = filtered && c && c.followed !== false && !c.outcomes.some((o) => o.shown);
+            const lost = filtered && c?.followed === false;
+            const was = before?.get(s.name);
+            const record = trail?.get(s.name);
+            return (
+              <li key={s.name} data-on={on || undefined} className={none ? "none" : ""}>
+                {!drawing && <RailView rail={rails[i]} on={on} />}
+                <div className="stage-body">
+                  <div className="stage-head">
+                    <button className="stage-name" aria-pressed={on} onClick={() => onSelect(s)} onKeyDown={(e) => move(e, i)}>
+                      <span>
+                        <strong>{s.name}</strong>
+                        {mark?.changed && <em>{mark.changed}</em>}
+                      </span>
+                      <small>{does(s, pipeline)}</small>
+                    </button>
+                    <div className="happened">
+                      {c && lost ? (
+                        <div className="outcomes quiet">{LOST}</div>
+                      ) : c && !empty ? (
+                        <Outcomes stage={c} filtered={filtered} onPick={(k, alone) => onOutcome(s, k, alone)} />
+                      ) : (
+                        <div className="outcomes quiet">{mark?.idle ?? (empty ? "The run failed before this was finished." : "")}</div>
+                      )}
+                      {c && record && !on && <Made stage={c} record={record} />}
+                      {c && s.kind === "aggregate" && c.kind === "aggregate" && !!c.out && !filtered && !failed && <p className="hint">{became(c)}</p>}
+                      {c && doubt(c) && !empty && <p className="hint">{doubt(c)}</p>}
+                      {c?.unsaid && !empty && <p className="hint">Records go on from here with or without a match, and it is not known which found one.</p>}
+                      {mark?.problem && <p className="stage-problem">{mark.problem}</p>}
+                      {path && passes(path, s) && <Passing path={path} stage={s} />}
+                    </div>
+                    <span className="out">
+                      {!c || empty || lost ? "" : <span>{count(c.out)}<span className="visually-hidden"> went on</span></span>}
+                      {c && was !== undefined && was !== c.out && <small>was {count(was)}</small>}
+                    </span>
+                  </div>
+                  {on && children}
+                </div>
+              </li>
+            );
+          })}
+        </ol>
+        {drawing && <Strands drawing={drawing} journeys={journeys!.list} list={list} steps={pipeline.stages.length} picked={filtered} old={stale} narrow={narrow} />}
+      </div>
+      {drawing && journeys!.all > journeys!.list.length && <p className="hint more">Lines are drawn for the {count(journeys!.list.length)} listed journeys of {count(journeys!.all)}.</p>}
+    </div>
   );
 }

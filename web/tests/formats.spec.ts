@@ -25,7 +25,7 @@ async function written(page: Page) {
 /** Every record that reaches the output, cell by cell. */
 async function result(page: Page) {
   await row(page, "result").locator(".stage-name").click();
-  const table = page.getByRole("complementary", { name: "Details" }).locator("table").first();
+  const table = page.getByRole("region", { name: "Details" }).locator("table").first();
   await expect(table).toBeVisible();
   return table.locator("tbody tr").evaluateAll((rows) => rows.map((r) => [...r.querySelectorAll("td")].map((c) => c.textContent!.trim())));
 }

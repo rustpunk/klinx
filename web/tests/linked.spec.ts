@@ -353,7 +353,7 @@ test("a new pipeline is saved in a file set aside for one", async ({ page }) => 
     expect(readFileSync(join(local, "daily.yaml"), "utf8")).toBe(pipeline);
     // No free place is left, so the next one can only be downloaded.
     await start();
-    await expect(page.getByRole("complementary", { name: "Details" })).toContainText("This server has no file set aside for a new pipeline.");
+    await expect(page.getByRole("region", { name: "Details" })).toContainText("This server has no file set aside for a new pipeline.");
     expect(host.failures).toEqual([]);
   } finally {
     server.stop();
@@ -461,12 +461,13 @@ test("pipelines share a list of fields, and a change to it is checked on each of
     expect(readFileSync(join(local, "readings.schema.yaml"), "utf8")).toBe("- { name: sensor, type: string }\n- { name: level, type: int }\n");
     await expect(run).toContainText("Your unsaved draft. Tested on every record: 2 from readings.");
     await press("Review 3 lines and save");
-    await expect(page.getByRole("complementary", { name: "Details" })).toContainText("Every stage passes on the same records with this test data.");
+    await expect(page.getByRole("region", { name: "Details" })).toContainText("Every stage passes on the same records with this test data.");
     await press("Save to the file");
     await expect(page.locator("header")).toContainText("Saved");
     expect(readFileSync(join(local, "daily.yaml"), "utf8")).toBe(pipeline.replace(/schema:\n.*\n.*\n/, "schema: readings.schema.yaml\n"));
 
     // A change to the list says what it does to both.
+    await press("Steps");
     await press("Open readings.schema.yaml");
     await expect(run).toContainText("2 pipelines use this list.");
     await accessible(page);
@@ -518,7 +519,7 @@ test("pipelines share a list of fields, and a change to it is checked on each of
     await expect(details).toContainText("uses height, which is no longer in the list.");
     page.once("dialog", (d) => void d.accept());
     await details.getByRole("button", { name: "Open high", exact: true }).first().click();
-    await expect(details.getByRole("heading", { name: "high" })).toBeVisible();
+    await expect(page.locator(".steps > li[data-on] .stage-name")).toContainText("high");
     for (const [i, f] of ["readings.schema.yaml", "daily.yaml", "weekly.yaml"].entries()) writeFileSync(join(local, f), before[i]);
     await file.selectOption("readings.schema.yaml");
     await page.getByLabel("Type of level").selectOption("float");
