@@ -252,9 +252,10 @@ export function chosen(stages: Counted[], at: string[] = [], copies = new Set<st
   // records each fit another condition.
   if (stages.some((s) => s.followed !== false && sum([s], "shown"))) return;
   // Nothing fits if nothing does there, also where the way back is not known.
-  // Several conditions can each fit another copy of one record, and a step
+  // Several conditions can each fit another copy of one record, also in the
+  // groups that copies are in, and a step
   // without any records was not finished if the run failed.
-  const none = stages.some((s) => at.includes(s.name) && (at.length === 1 || !doubled(s, copies)) && s.followed !== false && (sum([s], "total") || (!failed && s.seen)));
+  const none = stages.some((s) => at.includes(s.name) && (at.length === 1 || !copies.size) && s.followed !== false && (sum([s], "total") || (!failed && s.seen)));
   // What cannot be followed to the step of a condition says nothing about it.
   const met = stages.every((s) => !at.includes(s.name) || s.followed !== false);
   return met && (known || none) ? { shown: 0, total: sum(read, "total") } : undefined;
