@@ -81,28 +81,34 @@ impl Capture {
         }
     }
 
-    /// The only record with each name. Where several have it, as after a split
-    /// that sends copies, none can be told from the others.
-    fn singles(&self, level: &Level, renamed: &Renamed) -> HashMap<u128, u32> {
+    /// The only record with each name. Where several have it, none can be told
+    /// from the others.
+    ///
+    /// Nothing where a record has no name or is not listed, as when a split
+    /// sends copies that come together again. Any record can then be there
+    /// once more, so none is known to be missing or to be the only one.
+    fn singles(&self, level: &Level, renamed: &Renamed) -> Option<HashMap<u128, u32>> {
+        if !level.seen {
+            return None;
+        }
         let mut all = HashMap::new();
         for (at, event) in level.events.iter().enumerate() {
-            if let Some(mut name) = self.name(level, event) {
-                let of = name["of"].as_str().unwrap_or_default();
-                if renamed.unclear.contains(of) {
-                    continue;
-                }
-                if let Some(was) = renamed.was.get(of) {
-                    name["of"] = json!(was);
-                }
-                let mut short = [0; 16];
-                let hash = blake3::hash(name.to_string().as_bytes());
-                short.copy_from_slice(&hash.as_bytes()[..16]);
-                all.entry(u128::from_le_bytes(short))
-                    .and_modify(|at| *at = NONE)
-                    .or_insert(at as u32);
+            let mut name = self.name(level, event)?;
+            let of = name["of"].as_str().unwrap_or_default();
+            if renamed.unclear.contains(of) {
+                continue;
             }
+            if let Some(was) = renamed.was.get(of) {
+                name["of"] = json!(was);
+            }
+            let mut short = [0; 16];
+            let hash = blake3::hash(name.to_string().as_bytes());
+            short.copy_from_slice(&hash.as_bytes()[..16]);
+            all.entry(u128::from_le_bytes(short))
+                .and_modify(|at| *at = NONE)
+                .or_insert(at as u32);
         }
-        all
+        Some(all)
     }
 
     /// Some records of a stage that differ in a draft, in the order of the
@@ -116,8 +122,11 @@ impl Capture {
     ) -> Vec<Value> {
         let renamed = self.renamed(draft);
         // The old run has none of the new names.
-        let before = self.singles(old, &renamed);
-        let after = draft.singles(new, &renamed);
+        let (Some(before), Some(after)) =
+            (self.singles(old, &renamed), draft.singles(new, &renamed))
+        else {
+            return vec![];
+        };
         let mut pairs: Vec<(Option<u32>, Option<u32>)> = vec![];
         for (name, now) in &after {
             match before.get(name) {

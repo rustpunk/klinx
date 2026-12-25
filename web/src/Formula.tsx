@@ -231,7 +231,8 @@ export function Formula({
   };
   const offered = fields.slice(0, all ? undefined : FEW);
   const halt = tried?.sample && stopped(tried.sample.stage);
-  const told = !bad && (wrong ? (here ? wrong.says : fine && `This would stop the pipeline from running. ${wrong.says}`) : halt ? `${halt} ${cause(tried!.sample!.records.find((r) => r.after.detail)?.after.detail) ?? ""}` : "");
+  const failure = tried?.sample?.failure;
+  const told = !bad && (wrong ? (here ? wrong.says : fine && `This would stop the pipeline from running. ${wrong.says}`) : halt ? `${halt} ${cause(tried!.sample!.records.find((r) => r.after.detail)?.after.detail) ?? ""}` : failure ? `The run would fail. ${cause(failure) ?? fault(failure).says}` : "");
   return (
     <span
       className="entry formula"
@@ -268,7 +269,9 @@ export function Formula({
         }}
       />
       <span id={`${id}-says`} role="status" className="says">
-        {bad && (now.trim() || !live) ? <span className="problem-text">{bad}</span> : told ? <span className="problem-text">{told}</span> : held || (live && unsure) ? <span className="hint">Checking this before it is applied…</span> : open && tried?.sample && !again ? <First sample={tried.sample} source={now} name={name} {...reading} /> : null}
+        {bad && (now.trim() || !live) ? <span className="problem-text">{bad}</span> : told ? <span className="problem-text">{told}{" "}</span> : held || (live && unsure) ? <span className="hint">Checking this before it is applied…</span> : null}
+        {/* A later step can fail although this gives a value. */}
+        {open && !bad && !halt && !held && !(live && unsure) && tried?.sample && !again && <First sample={tried.sample} source={now} name={name} {...reading} />}
       </span>
       {children?.(now)}
       {open && (

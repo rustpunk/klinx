@@ -1,6 +1,8 @@
 import { count, list, reason, rejection } from "./words";
 import type { Counted } from "./api";
 import type { Stage } from "./pipeline";
+import { APART, BY_FIELD, CXL, GROUPS } from "./renames";
+import type { Scalar, Yaml } from "./yaml";
 
 const TYPES: { [type: string]: string } = {
   String: "text",
@@ -51,24 +53,35 @@ export type Fault = {
   steps?: boolean;
 };
 
+/** The expressions of a step. A setting or a branch can have the name of a
+ * field, and fixed words such as "first" can too. */
+const expressions = (node: Yaml | null | undefined, inside = false): Scalar[] =>
+  node?.kind === "scalar" ? (inside ? [node] : [])
+  : node?.kind === "seq" ? node.items.flatMap((i) => expressions(i.value, inside))
+  : node?.kind === "map" ? node.pairs.flatMap((p) => (inside ? expressions(p.value, true) : p.key === "log" || p.key === "files" || APART.has(p.key) ? [] : expressions(p.value, CXL.has(p.key) || GROUPS.has(p.key) || BY_FIELD.has(p.key))))
+  : [];
+
 /** Where a step uses the name that a fault is about, rather than where it
  * gives that name to a field, or mentions it in a note. */
 export function namedAt(text: string, stage: Stage, { names, steps, any }: Fault): number | undefined {
   if (!names?.length) return;
   if (steps) return stage.inputs.find((i) => i.stage === names[0])?.at.from;
-  const [from, to] = [stage.config?.from ?? stage.from, stage.to];
   // Texts and comments keep their length, so that places stay the same.
   const blank = (part: string) => " ".repeat(part.length);
-  const code = text.slice(from, to).split("\n").map((line) => {
-    // Quotes around a whole setting are those of the YAML.
-    const [lead, quote] = /^[\s-]*[\w$-]+:\s+(["'])/.exec(line) ?? ["", ""];
-    const texts = quote === '"' ? /'[^']*'|\\"(?:[^"\\]|\\[^"])*\\"/g : quote ? /"[^"]*"|''[^']*''/g : /"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g;
-    return lead + line.slice(lead.length).replace(texts, blank).replace(/#\d[^#]*#|(?:^|\s)#.*$/g, blank);
-  }).join("\n");
   const word = new RegExp(`(?<![\\w.$])${names[0].replace(/[^\w]/g, "\\$&")}(?!\\w)`, "g");
-  const all = [...code.matchAll(word)].filter((m) => !(/(^|[\s;{])(emit|let)\s+$/.test(code.slice(0, m.index)) && /^\s*=(?!=)/.test(code.slice(m.index + m[0].length))));
+  const all = expressions(stage.config).flatMap(({ from, to, style }) => {
+    // Quotes around all of it are those of the YAML.
+    const quote = style === "quoted" ? text[from] : "";
+    const texts = quote === '"' ? /'[^'\n]*'|\\"(?:[^"\\\n]|\\[^"\n])*\\"/g : quote ? /"[^"\n]*"|''[^'\n]*''/g : /"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'/g;
+    const code = text.slice(from, to).replace(texts, blank).replace(/#\d[^#\n]*#|(?<!\S)#.*$/gm, blank);
+    return [...code.matchAll(word)].flatMap((m) => {
+      const [before, after] = [code.slice(0, m.index), code.slice(m.index + m[0].length)];
+      // The name that a value gets, or a key of a value in braces.
+      return (/(^|[\s;{])(emit|let)\s+$/.test(before) && /^\s*=(?!=)/.test(after)) || /^\s*:(?!:)/.test(after) ? [] : [from + m.index];
+    });
+  });
   // A use that may be right is not marked.
-  return all.length && !(any && all.length > 1) ? from + all[0].index : undefined;
+  return any && all.length > 1 ? undefined : all[0];
 }
 
 /** What a message of the engine means for the pipeline, or its first line where

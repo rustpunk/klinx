@@ -75,6 +75,32 @@ test("a problem is placed where the step uses the name", () => {
   expect(line(0, "tax", true)).toBe("    input: ");
   expect(line(1, "tax")).toBe(`        big: "note == 'tax' and `);
   expect(namedAt(text, stages[0], { says: "", names: ["nope"] })).toBeUndefined();
+  // Settings, branches and fixed words can have the same name as a field.
+  const whole = `nodes:
+  - type: route
+    name: split
+    input: a
+    config:
+      mode: exclusive
+      conditions: { urgent: "n > 1", big: "urgent > 3 and mode > 1", exclusive: 'default' }
+      default: small
+`;
+  const [split] = read(whole)!.stages;
+  const placed = (name: string) => namedAt(whole, split, { says: "", names: [name] });
+  expect(placed("urgent")).toBe(whole.indexOf("urgent > 3"));
+  expect(placed("mode")).toBe(whole.indexOf("mode > 1"));
+  expect(placed("default")).toBe(whole.indexOf("default'"));
+  expect(placed("exclusive")).toBeUndefined();
+  const block = `nodes:
+  - type: transform
+    name: t
+    input: a
+    config:
+      cxl: |
+        # it isn't cxl
+        emit both = { cxl: 1, other: cxl }
+`;
+  expect(namedAt(block, read(block)!.stages[0], { says: "", names: ["cxl"] })).toBe(block.indexOf("cxl }"));
   // It is not known which of several uses is wrong.
   const twice = text.replace("gross - tax", "gross - tax + gross");
   const [one] = read(twice)!.stages;
@@ -201,6 +227,20 @@ test("a formula for a field that is set again later claims no result", async ({ 
   await expect(box(0).getByRole("group", { name: "Fields to use" })).toBeVisible();
   await page.waitForTimeout(1000);
   await expect(box(0).locator(".says")).toHaveText("");
+});
+
+test("a formula that would fail the whole run says so", async ({ page, demo }) => {
+  await page.route("**/demo/examples", async (route) => {
+    const response = await route.fetch();
+    const all = await response.json();
+    const { document } = all.find((d: { document: { id: { path: string } } }) => d.document.id.path === "order_fulfillment.yaml");
+    document.text = document.text.replace("strategy: continue", "strategy: fail_fast");
+    await route.fulfill({ response, json: all });
+  });
+  await form(page, demo, "normalize_fields");
+  const box = page.getByLabel("Value of line_total");
+  await box.fill("quantity / 0");
+  await expect(page.locator(".formula", { has: box }).locator(".says")).toContainText("The run would fail. It divides by zero.");
 });
 
 test("a new field or step waits until its names are known", async ({ page, demo }) => {

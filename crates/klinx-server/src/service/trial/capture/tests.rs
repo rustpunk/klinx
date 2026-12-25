@@ -384,6 +384,51 @@ fn a_changed_rule_names_some_of_the_records_it_affects() {
 }
 
 #[test]
+fn records_that_begin_to_come_twice_are_not_said_to_be_gone() {
+    let examples = |old: &Capture, new: &Capture, stage: &str| {
+        let effects = old.compare(new);
+        let of = (effects.as_array().unwrap().iter()).find(|e| e["stage"] == stage);
+        of.unwrap_or_else(|| panic!("{stage}: {effects}"))["examples"].clone()
+    };
+    let merged = |inputs: &str| {
+        let text = [
+            source("sales", &[("price", "int")]),
+            step("taxed", "sales", "emit price = price * 2"),
+            step("free", "sales", "emit price = price"),
+            format!(
+                "  - type: merge\n    name: both\n    inputs: [{inputs}]\n    config: {{ mode: concat }}\n"
+            ),
+            sink("report", "both"),
+        ];
+        run(&pipeline(&text.concat()), &[("sales", "price\n1\n2\n")])
+    };
+    let split = |mode: &str| {
+        let text = [
+            source("sales", &[("price", "int")]),
+            format!("  - type: route\n    name: sizes\n    input: sales\n    config:\n      mode: {mode}\n      conditions: {{ some: 'price > 0', many: 'price > 1' }}\n      default: none\n"),
+            "  - type: merge\n    name: both\n    inputs: [sizes.some, sizes.many, sizes.none]\n    config: { mode: concat }\n".into(),
+            sink("report", "both"),
+        ];
+        run(&pipeline(&text.concat()), &[("sales", "price\n1\n2\n")])
+    };
+    let looked = |matches: &str| {
+        let text = look_up(matches, "r.w");
+        run(
+            &text,
+            &[("a", "k,v\na,1\nb,2\n"), ("b", "k,w\na,1\na,2\nb,3\n")],
+        )
+    };
+    for (once, twice, stage) in [
+        (merged("taxed"), merged("taxed, free"), "both"),
+        (split("exclusive"), split("inclusive"), "both"),
+        (looked("first"), looked("all"), "c"),
+    ] {
+        assert_eq!(examples(&once, &twice, stage), json!([]));
+        assert_eq!(examples(&twice, &once, stage), json!([]));
+    }
+}
+
+#[test]
 fn a_sample_shows_the_first_records_of_one_stage() {
     let capture = readings(80);
     let sample = capture.sample("usable").unwrap();
