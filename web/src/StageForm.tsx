@@ -353,7 +353,7 @@ function Source(props: FormProps) {
           {used.guessed && <span className="hint">A browser does not tell which folder a file is in, so this one is a guess.</span>}
           {used.by_start && pattern && (
             <span className="hint">
-              Clinker finds files for this kind of pattern only when the pipeline is started as <span className="code">./name.yaml</span> or from another folder. Started as <span className="code">name.yaml</span>, a real run finds no files and stops.
+              Clinker finds the files of this kind of pattern only when the pipeline is started as <span className="code">./name.yaml</span> or from another folder. Started as <span className="code">name.yaml</span>, a real run finds no files and stops.
             </span>
           )}
           {used.by_start && !pattern && (
@@ -372,6 +372,11 @@ function Source(props: FormProps) {
       <TextOption props={props} name="path" label="Real runs read" />
       <Folder {...props} />
       <TextOption props={props} name="regex" label="Real runs read files that match" />
+      {pattern && (
+        <p className="hint">
+          Clinker looks for these files only in the folder of the pipeline and the folders in it. For files anywhere else, such as on a drive, the pipeline needs a wildcard instead: <span className="code">glob: Z:/orders/*.csv</span>.
+        </p>
+      )}
       {paths.length > 0 && (
         <Line label="Real runs read">
           <ul className="files code">

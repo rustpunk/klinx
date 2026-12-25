@@ -33,6 +33,9 @@ pub(crate) enum Unfit {
     /// The pattern leaves the folder open, and none was found in which it reads
     /// any of them. A real run may.
     Folder,
+    /// Its `regex` names a drive or a shared folder. The engine holds one only
+    /// against files in the folder of the pipeline and below.
+    Outside,
     /// It reads the oldest or newest first by when they were made, which a
     /// browser does not tell.
     Created,
@@ -78,6 +81,9 @@ pub(super) fn choose(
         why,
     };
     let failed = |e: io::Error| Refusal::Invalid(format!("The test could not be prepared: {e}"));
+    if guesses(source).is_empty() {
+        return Err(unfit(Unfit::Outside));
+    }
     let mut places = places(source, uploads).map_err(unfit)?;
     let open = folder_is_open(source);
     let none = || unfit(if open { Unfit::Folder } else { Unfit::None });
@@ -357,8 +363,9 @@ const GUESSES: usize = 32;
 const FILLERS: [char; 5] = ['x', 'a', '0', 'A', '-'];
 
 /// Folders that may fit the pattern of a source, the likeliest first, each with
-/// a slash at its end. There is always one. None has to be right: the engine
-/// tells which of them it searches, and a test says that they are guesses.
+/// a slash at its end. None has to be right: the engine tells which of them it
+/// searches, and a test says that they are guesses. There is always one, except
+/// for a `regex` that only names drives.
 fn guesses(source: &SourceConfig) -> Vec<String> {
     let mut folders: Vec<String> = vec![];
     for filler in FILLERS {
@@ -418,11 +425,21 @@ fn member(class: &str, not: bool, filler: char) -> char {
     }
 }
 
+/// Whether a text that a `regex` fits is on a drive or in a shared folder. What
+/// begins with one `/` can still be part of a path below the pipeline. No folder
+/// has a colon in its name on Windows.
+fn on_a_drive(text: &str) -> bool {
+    let text = text.replace('\\', "/");
+    text.starts_with("//") || text.contains(":/")
+}
+
 /// Folders that fit the folder part of a `regex`, each with a slash at its end:
-/// one for each of the ways it leaves open with `|`.
+/// one for each of the ways it leaves open with `|`, except those on a drive,
+/// where the engine finds nothing for one.
 fn regex_folders(pattern: &str, filler: char) -> Vec<String> {
     let mut folders = vec![];
-    for text in sample(&mut pattern.chars().peekable(), filler) {
+    let texts = sample(&mut pattern.chars().peekable(), filler);
+    for text in texts.iter().filter(|text| !on_a_drive(text)) {
         let end = text.rfind('/').map_or(0, |at| at + 1);
         let folder = (text[..end].trim_start_matches("./"))
             .trim_start_matches('/')
@@ -613,6 +630,11 @@ mod tests {
             (r"\p{L}+/[[:digit:]]/[^x\d]/a", "x/0/a/"),
             (r"\pL/(a|b)(c|d)/x", "x/ac/ x/bc/ x/ad/ x/bd/"),
             (r"(?i)in/x", "in/"),
+            (r"/mnt/in/x", "mnt/in/"),
+            (r"^[A-Z]:/in/x", ""),
+            (r"Z:\\in\\x\.csv", ""),
+            (r"//server/in/x", ""),
+            (r"(Z:/|new/)x\.csv", "new/"),
         ] {
             let folders = regex_folders(pattern, 'x').join(" ");
             assert_eq!(folders, folder, "{pattern}");

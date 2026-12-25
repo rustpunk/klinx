@@ -1149,6 +1149,11 @@ test("a regular expression says how a real run has to be started", async ({ page
     await expect(page.locator(".run")).toContainText("A real run can read other files for scans. The form of that step says why.");
     await expect(form).toContainText("Started as name.yaml, a real run finds no files and stops.");
     await expect(form).not.toContainText("exclude");
+    await expect(form).toContainText("only in the folder of the pipeline and the folders in it.");
+    const pattern = form.getByRole("textbox", { name: "Real runs read files that match" });
+    await pattern.fill("Z:/in/may_[0-9]+\\.csv");
+    await pattern.press("Enter");
+    await expect(page.locator(".run")).toContainText("scans would find no files. Its regular expression names a folder on a drive");
   }, parcels.replace("path: ./scans.csv", "regex: 'in/may_[0-9]+\\.csv'"));
 });
 

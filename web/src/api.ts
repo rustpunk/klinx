@@ -120,7 +120,7 @@ export type Errors = {
  * the way a run is started. Files
  * that are `tied` are ordered by an age that is the same for a browser. */
 export type Used = { stage: string; kind: "yours" | "assigned"; name?: string; files: string[]; left_out: string[]; guessed?: boolean; by_start?: boolean; tied?: boolean };
-export type Unfit = "several" | "none" | "folder" | "created" | "age" | { missing: string[] } | { alike: string };
+export type Unfit = "several" | "none" | "folder" | "outside" | "created" | "age" | { missing: string[] } | { alike: string };
 export type Trial = Totals & { trial: string; inputs: Used[] };
 export type Refused = {
   refused: "limit" | "engine" | "unwritable" | "varies" | "too_large" | { source_count: string } | { names: string } | { invalid: string } | { channel: string } | { schema: { stage: string; path: string; detail: string | null } } | { missing_input: string } | { files: { stage: string; why: Unfit } } | { external: { stage: string | null; needs: "shared_steps" | "other_data" | "path" | "schema" | "rules" | "environment" } } | { together: { first: Stop; rejected: number; failure: string | null; varies: Varies } };

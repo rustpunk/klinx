@@ -2056,6 +2056,9 @@ fn files_that_a_source_would_not_read_are_refused() {
         ("glob: './*.txt'", Unfit::None),
         ("regex: 'c\\.csv'", Unfit::Folder),
         ("glob: './*/c.csv'", Unfit::Folder),
+        (r"regex: 'Z:/in/[ab]\.csv'", Unfit::Outside),
+        (r"regex: '^[A-Z]:[\\/]in[\\/].*\.csv$'", Unfit::Outside),
+        (r"regex: '\\\\files\\in\\[ab]\.csv'", Unfit::Outside),
         (
             "glob: '*.csv'\n      files: { sort_by: created }",
             Unfit::Created,

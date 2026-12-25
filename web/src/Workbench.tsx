@@ -65,6 +65,7 @@ function unfit(stage: string, why: Unfit) {
   if (why === "age") return `${stage} goes by the age of its files, which is not known for data kept on the server. Choose a file to test it with.`;
   if (why === "created") return `${stage} puts its files in order by when they were made, which a browser does not tell. Test it with one file.`;
   if (why === "none") return `${stage} would not read any of these files. Their names, sizes or dates do not fit its settings.`;
+  if (why === "outside") return `${stage} would find no files. Its regular expression names a folder on a drive, but Clinker holds one only against files in the pipeline’s folder and the folders in it. For files on a drive, use a wildcard such as Z:/orders/*.csv.`;
   if (why === "folder") return `No folder could be worked out in which ${stage} reads any of these files. Check its pattern, and the names, sizes and dates of the files. If they are right, a real run can still find them.`;
   if ("alike" in why) return `${stage} reads files named ${why.alike} from more than one folder. A test cannot tell those apart.`;
   return `${stage} also reads ${list(why.missing)}. Choose all of its files to test it with.`;
