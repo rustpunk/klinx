@@ -1,12 +1,14 @@
 import type { Page } from "@playwright/test";
-import type { Counted, Ends, Journey } from "../src/api";
+import type { Counted, Ends, Journey, Totals } from "../src/api";
+import { consequence } from "../src/Details";
+import type { Stage } from "../src/pipeline";
 import { draw, unitFor } from "../src/strands";
-import { tell, whole } from "../src/words";
+import { chosen, doubled, repeated, sure, tally, tell, whole } from "../src/words";
 import { expect, test } from "./server";
 
 const outcome = (key: string, total: number, kind = "passed", ends = false) => ({ key, kind, total, shown: total, ends });
 const step = (name: string, kind: string, inputs: string[], outcomes: object[], more: object = {}) =>
-  ({ name, kind, inputs: inputs.map((stage) => ({ stage, port: null, lookup: false })), outcomes, out: 0, supply: false, ...more }) as unknown as Counted;
+  ({ name, kind, inputs: inputs.map((stage) => ({ stage, port: null, lookup: false })), outcomes, out: 0, seen: true, supply: false, ...more }) as unknown as Counted;
 const way = (count: number, steps: [string, string | null][], trouble = false) => ({ key: steps.map((s) => s.join()).join(), start: steps[0][0], count, shown: count, trouble, sure: true, way: steps }) as Journey;
 
 const stages = [
@@ -139,6 +141,10 @@ test("the headline claims no more than is known", () => {
     [ends(4, 0, 0, 4, true), "4 records were read, and they cannot be followed to the end"],
     [ends(4, 1, 0, 3, true), "4 records were read, and 3 of them cannot be followed to the end"],
     [ends(0, 0, 0, 0, true), "No records were read"],
+    [ends(1, 0, 0, 0, true), "The record does not go through"],
+    [ends(1, 0, 0, 0, false, true), "0 of 1 record goes through, but records stopped at priced", only("stopped")],
+    // One group without a match counts for its records, which are as many as the misses.
+    [ends(5, 5, 2, 0, false), "5 records go through, but records found no match at priced and named", [step("sums", "aggregate", [], []), step("priced", "combine", ["sums"], [outcome("miss", 1, "unmatched")]), step("named", "combine", ["priced"], [outcome("miss", 1, "unmatched")])]],
   ];
   // Where a problem is only possible beside the numbers, the steps say so.
   for (const [facts, says, at] of cases) expect(whole(facts, at ?? (facts.clean ? plain : stages))).toBe(says);
@@ -186,14 +192,258 @@ test("records that went the same way are counted, shown and followed together", 
 
   await bar(page).getByRole("button", { name: /no match/ }).click();
   await expect(bar(page).getByRole("button", { name: /no match/ })).toHaveAttribute("aria-pressed", "true");
-  await expect(row(page, "orders")).toContainText("1 of 5 read");
-  await expect(row(page, "priority_report")).toContainText("1 of 2 would be written");
-  await expect(row(page, "fulfilled_orders")).toContainText("0 of 3 would be written");
+  await expect(row(page, "orders")).toContainText("1 read, 4 others");
+  await expect(row(page, "priority_report")).toContainText("1 would be written, 1 other");
+  await expect(row(page, "fulfilled_orders")).toContainText("3 others would be written");
   // The lines of all other records step back.
   await expect(page.locator(".strands .strand:not(.faint)")).toHaveCount(4);
 
   await bar(page).getByRole("button", { name: /all records/ }).click();
-  await expect(row(page, "orders")).toContainText(/^(?!.* of ).*5 read/s);
+  await expect(row(page, "orders")).toContainText(/^(?!.*other).*5 read/s);
+});
+
+const choice = (page: Page) => page.getByRole("group", { name: "Chosen records" });
+const number = (page: Page, stage: string, name: RegExp) => row(page, stage).locator(".counts").getByRole("button", { name });
+
+test("copies of a chosen record are not called others", () => {
+  const to = (port: string, total: number, shown: number) => ({ ...outcome(`to:${port}`, total, "to"), port, shown }) as Counted["outcomes"][number];
+  const split = (...outcomes: Counted["outcomes"]) => step("r", "route", ["a"], outcomes, { received: 3 });
+  const said = (s: Counted) => s.outcomes.map((o) => tally(o, s, true, repeated([s]).has("r"))).map((t) => `${t.n} ${t.says}${t.rest && `, ${t.rest}`}`);
+  expect(said(split(to("low", 3, 3), to("high", 3, 0)))).toEqual(["3 to low", "3 to high, not chosen"]);
+  expect(said(split(to("low", 2, 1), to("high", 2, 0)))).toEqual(["1 to low, 1 not chosen", "2 to high, not chosen"]);
+  expect(said(split(to("low", 2, 2), to("high", 1, 0)))).toEqual(["2 to low", "1 other to high"]);
+});
+
+test("copies are known wherever they go", () => {
+  const at = (name: string, kind: string, reads: [string, string | null][], total: number, received = total) =>
+    ({ ...step(name, kind, [], [outcome("ok", total)], { received }), inputs: reads.map(([stage, port]) => ({ stage, port, lookup: false })) }) as Counted;
+  const branches = (sent: number) => [at("a", "source", [], 5), at("r", "route", [["a", null]], sent, 5), at("x", "transform", [["r", "big"]], 3), at("y", "transform", [["r", "low"]], 3), at("both", "merge", [["x", null], ["y", null]], sent)];
+  expect([...repeated(branches(5))]).toEqual([]);
+  expect([...repeated(branches(8))].sort()).toEqual(["both", "r", "x", "y"]);
+  // Without a split, a step that two others read gives a copy to each.
+  const read = [at("a", "source", [], 5), at("x", "transform", [["a", null]], 5), at("y", "transform", [["a", null]], 5), at("both", "merge", [["x", null], ["y", null]], 10), at("sums", "aggregate", [["both", null]], 2, 10), at("out", "sink", [["sums", null]], 2)];
+  expect([...repeated(read)]).toEqual(["both"]);
+  expect([...repeated([...read].reverse())]).toEqual(["both"]);
+  // One record can become several in a calculation.
+  const lists = [at("a", "source", [], 1), at("each", "transform", [["a", null]], 3, 1), at("out", "sink", [["each", null]], 3)];
+  expect([...repeated(lists)]).toEqual(["each", "out"]);
+  // Records that are not counted can hide them.
+  const pairs = [at("a", "source", [], 2), at("found", "combine", [["a", null]], 2), at("all", "merge", [["found", null]], 2), at("sums", "aggregate", [["all", null]], 1, 2)];
+  expect([...repeated(pairs)]).toEqual([]);
+  expect([...repeated(pairs, true)]).toEqual(["found", "all"]);
+  expect([...repeated(pairs.map((s) => ({ ...s, seen: s.name !== "found" })))]).toEqual(["found", "all"]);
+});
+
+test("a group stops copies, but its groups are others", () => {
+  const at = (name: string, kind: string, reads: string[], outcomes: object[], received: number) => step(name, kind, reads, outcomes, { received });
+  const some = (key: string, total: number, kind: string, shown: number) => ({ ...outcome(key, total, kind), shown }) as Counted["outcomes"][number];
+  const sums = at("sums", "aggregate", ["both"], [some("groups", 3, "groups", 1), { ...some("bad", 2, "stopped", 1), category: "aggregate_finalize" }], 8);
+  const all = [at("a", "source", [], [outcome("ok", 4)], 4), at("both", "transform", ["a"], [outcome("ok", 8)], 4), sums];
+  const said = sums.outcomes.map((o) => tally(o, sums, true, doubled(sums, repeated(all))));
+  expect(said.map((t) => t.rest)).toEqual(["2 others", "1 not chosen"]);
+  expect(repeated(all).has("sums")).toBe(false);
+});
+
+test("nothing fits where nothing does at the step of the condition", () => {
+  const lost = { ...step("a", "source", [], [{ ...outcome("ok", 4), shown: 0 }]), followed: false } as Counted;
+  const sums = step("sums", "aggregate", ["a"], [{ ...outcome("groups", 3, "groups"), shown: 0 }]);
+  expect(chosen([lost, sums], ["sums"])).toEqual({ shown: 0, total: 4 });
+  expect(chosen([lost, sums], ["a"])).toBeUndefined();
+  expect(chosen([lost, { ...sums, outcomes: [outcome("groups", 3, "groups") as Counted["outcomes"][number]] }], ["sums"])).toBeUndefined();
+  // Each of two conditions can fit another copy of the same record.
+  const read = step("a", "source", [], [{ ...outcome("ok", 3), shown: 1 }]);
+  const found = step("c", "combine", ["a"], [{ ...outcome("matched", 3), shown: 0 }]);
+  const copies = new Set(["c"]);
+  expect(chosen([read, found], ["c", "c"], copies)).toEqual({ shown: 1, total: 3 });
+  expect(chosen([lost, found], ["c", "c"], copies)).toBeUndefined();
+  expect(chosen([lost, found], ["c"], copies)).toEqual({ shown: 0, total: 4 });
+  // It is not known what fits where the step of a condition cannot be followed to.
+  const unread = step("b", "source", [], [{ ...outcome("ok", 4), shown: 0 }]);
+  expect(chosen([unread, { ...found, followed: false } as Counted], ["b", "c"])).toBeUndefined();
+  // Nothing came to the step at all, which says less if the run failed.
+  const empty = step("out", "sink", ["sums"], [outcome("written", 0, "written")]);
+  expect(chosen([lost, empty], ["out"])).toEqual({ shown: 0, total: 4 });
+  expect(chosen([lost, empty], ["out"], new Set(), true)).toBeUndefined();
+  // Copies can also be in different groups, wherever those go.
+  const after = step("s1", "sink", ["sums"], [{ ...outcome("written", 2, "written"), shown: 0 }]);
+  expect(chosen([lost, { ...found, outcomes: [{ ...found.outcomes[0], shown: 0 }] }, after], ["c", "s1"], copies)).toBeUndefined();
+  expect(chosen([lost, after], ["a", "s1"])).toBeUndefined();
+  expect(chosen([lost, after], ["s1", "s1"])).toEqual({ shown: 0, total: 4 });
+  // A group is chosen when each of them fits another of its records.
+  const none = { ...read, outcomes: [{ ...read.outcomes[0], shown: 0 }] };
+  const group = step("sums", "aggregate", ["a"], [{ ...outcome("groups", 2, "groups"), shown: 1 }]);
+  expect(chosen([none, group], ["a", "a"])).toBeUndefined();
+});
+
+test("an errors file is not said to list chosen records when others may be the listed ones", () => {
+  const says = (shown: number) => consequence({ ...outcome("bad", 3, "stopped", true), shown, listed: 1 } as Counted["outcomes"][number], { name: "n" } as Stage, {} as Totals);
+  expect(says(3)).toContain("It would list 1 of the 3 in an errors file.");
+  expect(says(2)).toContain("Of all 3 stopped here in this way, it would list 1 in an errors file.");
+});
+
+test("a chosen record may have come where none is counted", () => {
+  const a = step("a", "source", [], [outcome("ok", 3)]);
+  const none = new Set<string>();
+  expect(sure([a], false, none, true)).toBe(true);
+  expect(sure([a], true, none, false)).toBe(false);
+  expect(sure([a, { ...a, seen: false }], false, none, false)).toBe(false);
+  expect(sure([a], false, new Set(["c"]), false)).toBe(false);
+  // Each of two conditions can fit another record of a group.
+  const sums = step("sums", "aggregate", ["a"], [outcome("groups", 2, "groups")]);
+  expect([false, true].map((several) => sure([a, sums], false, none, several))).toEqual([true, false]);
+});
+
+test("a number of groups is not taken for one of records", () => {
+  const facts = { records: 5, through: 3, unmatched: 3, lost: 0, stopped: false, clean: false };
+  const priced = step("priced", "combine", ["sums"], [outcome("miss", 3, "unmatched")]);
+  expect(whole(facts, [step("sums", "aggregate", [], []), priced])).toBe("3 of 5 records go through, but records found no match at priced");
+  // Groups that records are looked up in do not miss themselves.
+  const table = { ...priced, inputs: [{ stage: "orders", port: null, lookup: false }, { stage: "sums", port: null, lookup: true }] } as Counted;
+  expect(whole(facts, [step("sums", "aggregate", [], []), table])).toBe("3 of 5 records go through without a match");
+  // Groups made later say nothing about it.
+  expect(whole(facts, [step("priced", "combine", [], [outcome("miss", 3, "unmatched")]), step("sums", "aggregate", ["priced"], [])])).toBe("3 of 5 records go through without a match");
+});
+
+test("the line being edited is not under the bar", async ({ page, demo }) => {
+  await page.setViewportSize({ width: 1440, height: 500 });
+  await page.goto(`${demo}/?pipeline=order_fulfillment.yaml`);
+  await number(page, "product_lookup", /4 matched/).click();
+  await page.getByRole("button", { name: "YAML", exact: true }).click();
+  await page.locator(".cm-content").focus();
+  await page.keyboard.press("Control+End");
+  for (let i = 0; i < 50; i++) {
+    await page.keyboard.press("ArrowUp");
+    const [bar, caret] = await page.evaluate(() => [".picked-out", ".cm-cursor-primary"].map((s) => document.querySelector(s)!.getBoundingClientRect().toJSON() as DOMRect));
+    expect(caret.top >= bar.bottom - 1 || caret.bottom <= bar.top, `line ${i}`).toBe(true);
+  }
+});
+
+test("a click on a number replaces what was chosen", async ({ page, demo }) => {
+  await page.goto(`${demo}/?pipeline=order_fulfillment.yaml`);
+  await expect(page.getByText("All records are shown.")).toBeVisible();
+  await number(page, "product_lookup", /1 no match found/).click();
+  await expect(choice(page)).toContainText("Showing 1 of 5 records: product_lookup: no match found");
+  await expect(bar(page)).toContainText("3 others");
+  for (const said of await page.locator(".counts, .journeys li").allTextContents()) expect(said).not.toMatch(/\b0\b/);
+
+  await number(page, "product_lookup", /4 others matched/).click();
+  await expect(choice(page)).toContainText("Showing 4 of 5 records: product_lookup: matched");
+  await expect(number(page, "product_lookup", /4 matched/)).toHaveAttribute("aria-pressed", "true");
+  await expect(row(page, "product_lookup")).toContainText("1 other found no match");
+  await expect(row(page, "priority_report")).toContainText("1 would be written, 1 other");
+
+  // The only number of a step can be chosen as well.
+  await number(page, "fulfilled_orders", /3 would be written/).click();
+  await expect(choice(page)).toContainText("Showing 3 of 5 records: fulfilled_orders: would be written");
+  await number(page, "fulfilled_orders", /3 would be written/).click();
+  await expect(choice(page)).toHaveCount(0);
+
+  // A condition that is searched for adds to the choice.
+  await number(page, "product_lookup", /4 matched/).click();
+  await page.getByLabel("Field to search").selectOption("order_id");
+  await page.getByLabel("Comparison").selectOption("is");
+  await page.getByLabel("Value to find").fill("nothing has this");
+  await page.getByRole("button", { name: "Find", exact: true }).click();
+  await expect(choice(page)).toContainText("No records fit all of these:");
+  await page.getByRole("button", { name: /^Stop showing only order_id/ }).click();
+  await expect(choice(page)).toContainText("Showing 4 of 5 records");
+  // All that the only source read is no choice.
+  await number(page, "orders", /4 read, 1 other/).click();
+  await expect(choice(page)).toHaveCount(0);
+});
+
+for (const [width, height] of [[1440, 500], [320, 500]])
+  test(`the choice stays in view, ${width}`, async ({ page, demo }) => {
+    await page.setViewportSize({ width, height });
+    await page.goto(`${demo}/?pipeline=order_fulfillment.yaml`);
+    const target = number(page, "product_lookup", /matched/);
+    await target.scrollIntoViewIfNeeded();
+    const before = (await target.boundingBox())!.y;
+    await target.click();
+    await expect(choice(page)).toContainText("Showing 4 of 5 records");
+    // Nothing moves away from under the pointer.
+    if (width > 620) expect(Math.abs((await target.boundingBox())!.y - before)).toBeLessThan(3);
+    await row(page, "priority_report").scrollIntoViewIfNeeded();
+    await expect(page.getByRole("button", { name: "Show all", exact: true })).toBeInViewport({ ratio: 1 });
+    await page.getByRole("button", { name: "Show all", exact: true }).click();
+    await expect(choice(page)).toHaveCount(0);
+  });
+
+test("several conditions hide nothing that has the keyboard", async ({ page, demo }) => {
+  await page.setViewportSize({ width: 320, height: 500 });
+  await page.goto(`${demo}/?pipeline=order_fulfillment.yaml`);
+  await number(page, "product_lookup", /4 matched/).click();
+  for (const value of ["-1", "-2", "-3"]) {
+    await page.getByLabel("Comparison").selectOption("above");
+    await page.getByLabel("Field to search").selectOption("quantity");
+    await page.getByLabel("Value to find").fill(value);
+    await page.getByRole("button", { name: "Find", exact: true }).click();
+    await expect(page.getByRole("button", { name: new RegExp(`^Stop showing only .*${value}$`) })).toBeAttached();
+  }
+  const covered = () =>
+    page.evaluate(() => {
+      const [bar, at] = [document.querySelector(".picked-out")!, document.activeElement!];
+      return !bar.contains(at) && at !== document.body && at.getBoundingClientRect().top < bar.getBoundingClientRect().bottom && at.getBoundingClientRect().bottom > bar.getBoundingClientRect().top;
+    });
+  await row(page, "priority_report").locator(".stage-name").focus();
+  for (let i = 0; i < 25; i++) {
+    await page.keyboard.press("Shift+Tab");
+    if (await page.evaluate(() => document.activeElement?.matches(".picked-out *, .journeys *"))) break;
+    expect(await covered()).toBe(false);
+  }
+  expect(await page.locator(".picked-out").evaluate((e) => e.clientHeight)).toBeLessThan(130);
+  // With its button gone, the keyboard goes on from the same place.
+  await page.getByRole("button", { name: "Show all", exact: true }).press("Enter");
+  await expect(page.getByText("All records are shown.")).toBeFocused();
+});
+
+test("the choice is named and can be undone while the YAML is incomplete", async ({ page, demo }) => {
+  await page.goto(`${demo}/?pipeline=order_fulfillment.yaml`);
+  await number(page, "product_lookup", /1 no match found/).click();
+  await expect(choice(page)).toContainText("Showing 1 of 5 records");
+  await page.getByRole("button", { name: "YAML", exact: true }).click();
+  await page.locator(".cm-content").getByText("on_miss: null_fields").click();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" [");
+  await page.getByRole("button", { name: "Steps", exact: true }).click();
+  await expect(choice(page)).toContainText("Showing 1 of 5 records");
+  await choice(page).getByRole("button", { name: "Show all" }).press("Enter");
+  await expect(page.getByText("All records are shown.")).toBeFocused();
+  await expect(row(page, "orders")).toContainText("5 read");
+});
+
+test("a link from Rejected shows its records however often it is used", async ({ page, demo }) => {
+  await page.goto(`${demo}/?pipeline=order_fulfillment.yaml`);
+  for (let i = 0; i < 2; i++) {
+    await page.getByRole("button", { name: "Rejected", exact: true }).click();
+    await page.getByRole("button", { name: "Show 2 records" }).first().click();
+    await expect(choice(page)).toContainText("Showing 2 of 5 records");
+  }
+});
+
+test("the keyboard stays with the choice as conditions are removed", async ({ page, demo }) => {
+  await page.goto(`${demo}/?pipeline=order_fulfillment.yaml`);
+  await number(page, "product_lookup", /4 matched/).click();
+  await page.getByRole("button", { name: /^Follow record/ }).first().click();
+  await choice(page).getByRole("button", { name: /^Stop showing only product_lookup: record/ }).press("Enter");
+  await expect(choice(page)).toContainText("Showing 4 of 5 records");
+  await expect(choice(page).getByRole("button", { name: "Show all" })).toBeFocused();
+});
+
+test("the only source opens its step in a run that fails too", async ({ page, demo }) => {
+  await page.goto(`${demo}/?pipeline=order_fulfillment.yaml`);
+  await page.getByRole("button", { name: "Form", exact: true }).click();
+  await page.getByRole("radio", { name: /Fail the whole run/ }).check();
+  await expect(page.locator(".run")).toContainText("This run would fail.");
+  await number(page, "orders", /5 read/).click();
+  await expect(choice(page)).toHaveCount(0);
+  await expect(page.locator(".picked-out")).toContainText("All records are shown.");
+  await expect(page.getByRole("region", { name: "Details" })).toContainText("orders");
+  // That step was finished, so the failure is not why nothing fits.
+  await page.getByLabel("Field to search").selectOption("order_id");
+  await page.getByLabel("Value to find").fill("nope");
+  await page.getByRole("button", { name: "Find", exact: true }).click();
+  await expect(choice(page)).toContainText("No records fit: order_id is nope");
 });
 
 test("a line reaches each step as it opens and closes", async ({ page, demo }) => {
@@ -263,3 +513,47 @@ test("a draft shows what its steps passed on before", async ({ page, demo }) => 
   await expect(row(page, "fulfilled_orders").locator(".out")).not.toContainText("was");
   await expect(bar(page)).toContainText("left out at product_lookup");
 });
+
+test("nothing is said to be missing when a looked-up record is chosen with a condition at the look-up", async ({ page, demo }) => {
+  await page.goto(`${demo}/?pipeline=order_fulfillment.yaml`);
+  await expect(page.locator(".headline")).toBeVisible();
+  await row(page, "products").locator(".stage-name").click();
+  await page.getByRole("button", { name: /^Follow record 1/ }).click();
+  await row(page, "product_lookup").locator(".stage-name").click();
+  await page.getByLabel("Field to search").selectOption("product_name");
+  await page.getByLabel("Value to find").fill("Widget");
+  await page.getByRole("button", { name: "Find", exact: true }).click();
+  const unknown = async () => {
+    await expect(choice(page)).toContainText("Showing only some records");
+    await expect(page.locator(".headline")).toHaveText("Only the records you chose");
+  };
+  await unknown();
+  // The same goes for a condition at each of the two inputs.
+  await page.getByRole("button", { name: "Show all", exact: true }).click();
+  for (const [stage, filters] of [["products", 1], ["orders", 2]] as const) {
+    await row(page, stage).locator(".stage-name").click();
+    await page.getByLabel("Field to search").selectOption("product_code");
+    await page.getByLabel("Value to find").fill("PROD-A");
+    await page.getByRole("button", { name: "Find", exact: true }).click();
+    await expect(choice(page).locator(".chip")).toHaveCount(filters === 1 ? 0 : 2);
+  }
+  await unknown();
+});
+
+for (const fails of [false, true])
+  test(`the details of a step agree with the bar${fails ? " in a run that fails" : ""}`, async ({ page, demo }) => {
+    await page.goto(`${demo}/?pipeline=order_fulfillment.yaml`);
+    await expect(page.locator(".headline")).toBeVisible();
+    if (fails) {
+      await page.getByRole("button", { name: "Form", exact: true }).click();
+      await page.getByRole("radio", { name: /Fail the whole run/ }).check();
+      await expect(page.locator(".run")).toContainText("This run would fail.");
+    }
+    await row(page, "orders").locator(".stage-name").click();
+    await page.getByRole("button", { name: "Records", exact: true }).click();
+    await page.getByLabel("Field to search").selectOption("order_id");
+    await page.getByLabel("Value to find").fill("nope");
+    await page.getByRole("button", { name: "Find", exact: true }).click();
+    await expect(choice(page)).toContainText("No records fit: order_id is nope");
+    await expect(page.getByRole("region", { name: "Details" }).getByRole("heading").first()).toHaveText(`None of these ${fails ? "is counted at" : "reached"} orders`);
+  });

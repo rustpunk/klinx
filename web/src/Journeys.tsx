@@ -11,6 +11,7 @@ export function JourneyBar({
   records,
   told,
   filtered,
+  copies,
   picked,
   onPick,
 }: {
@@ -20,6 +21,8 @@ export function JourneyBar({
   told: Told[];
   /** Some conditions apply. */
   filtered: boolean;
+  /** Stages where one record can be counted several times. */
+  copies: Set<string>;
   /** The key of the chosen journey. */
   picked?: string;
   onPick: (at?: number) => void;
@@ -47,12 +50,16 @@ export function JourneyBar({
           </button>
         </li>
         {visible.map((i) => {
-          const { key, count: n, shown } = journeys.list[i];
+          const { key, start, count: n, shown } = journeys.list[i];
           const { what, where, bad } = told[i];
+          const others = filtered && shown !== null ? n - shown : 0;
           return (
             <li key={key}>
-              <button aria-pressed={key === picked} className={`${bad ? "bad" : ""} ${filtered && !shown ? "none" : ""}`} onClick={() => onPick(key === picked ? undefined : i)}>
-                <strong>{filtered && shown !== null && shown !== n ? `${count(shown)} of ${count(n)}` : count(n)}</strong>
+              <button aria-pressed={key === picked} className={`${bad ? "bad" : ""} ${filtered && shown === 0 ? "none" : ""}`} onClick={() => onPick(key === picked ? undefined : i)}>
+                <span className="many">
+                  <strong>{count(filtered && shown ? shown : n)}</strong>
+                  {others > 0 && ` ${shown ? `and ${count(others)} ` : ""}${copies.has(start) ? "not chosen" : others === 1 ? "other" : "others"}`}
+                </span>
                 <span className="what">
                   {bad && (
                     <svg aria-hidden="true" width="11" height="11" viewBox="0 0 12 12">

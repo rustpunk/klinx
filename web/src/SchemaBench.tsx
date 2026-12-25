@@ -356,6 +356,7 @@ export function SchemaBench({
               selected=""
               counted={NONE}
               stale={false}
+              failed={false}
               problems={[]}
             />
           ) : root?.kind === "seq" ? (

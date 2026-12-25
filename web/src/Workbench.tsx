@@ -13,6 +13,7 @@ import type { Edit } from "./edits";
 import { Rejected } from "./Rejected";
 import { StageForm } from "./StageForm";
 import { Graph } from "./Graph";
+import { Choice } from "./Choice";
 import { JourneyBar } from "./Journeys";
 import { trace } from "./lineage";
 import type { Pin } from "./lineage";
@@ -30,7 +31,7 @@ import type { Mark } from "./Steps";
 import { useDraft } from "./useDraft";
 import { useAnswer, useCompiled, useRuns } from "./useRuns";
 import type { Inputs } from "./useRuns";
-import { again, count, does, fails, hasProblem, list, outcome, place, reason, rejection, tell, whole } from "./words";
+import { chosen, again, count, does, fails, hasProblem, list, outcome, place, reason, rejection, repeated, sure, tell, whole } from "./words";
 import { YamlPane, units } from "./YamlPane";
 import type { Problem } from "./YamlPane";
 import { at } from "./yaml";
@@ -308,6 +309,8 @@ export function Workbench({
   );
 
   const journeys = result?.journeys ?? undefined;
+  const copies = useMemo(() => repeated(stages ?? [], !!failure), [stages, failure]);
+  const certain = useMemo(() => sure(stages ?? [], !!failure, copies, active.length > 1), [stages, failure, copies, active.length]);
   const told = useMemo(() => (journeys && stages ? tell(journeys.list, stages) : []), [journeys, stages]);
   const picked = active.length === 1 && "journey" in active[0].clause ? active[0].clause.journey : undefined;
   const follows = active.some((f) => "record" in f.clause);
@@ -316,16 +319,19 @@ export function Workbench({
   // The saved version on the same data, to say how many records each step had.
   const saw = dirty && !stale && !filtered && !failure && !runs.base?.failure ? runs.base : undefined;
   const before = useMemo(() => saw && new Map(saw.stages.map((s) => [s.name, s.out])), [saw]);
+  const some = filtered && stages ? chosen(stages, active.map((f) => f.clause.stage), copies, !!failure)?.shown : undefined;
   const headline = (() => {
     // The numbers of another version are no result of this one.
     if (stale || !result?.ends || !stages) return;
     if (!filtered) return whole(result.ends, stages);
-    if (!journeys) return "Only the records that fit your conditions";
+    if (some === 0) return "No records fit";
+    const those = some ? `The ${some === 1 ? "record" : `${count(some)} records`} you chose` : "Only the records you chose";
+    if (!journeys) return those;
     // Records of a journey that is not listed can fit too, unless one was chosen.
-    if (picked === undefined && journeys.all > journeys.list.length) return "Only the records that fit your conditions";
+    if (picked === undefined && journeys.all > journeys.list.length) return those;
     const fit = journeys.list.map((j, i) => ({ told: told[i], n: j.shown })).filter((j) => j.n !== 0);
     if (fit.length === 1 && fit[0].n !== null) return fit[0].told.says(fit[0].n);
-    return "Only the records that fit your conditions";
+    return those;
   })();
 
   // A draft that does not compile keeps the lines of the last one that did.
@@ -351,9 +357,18 @@ export function Workbench({
     if (then) select(then);
     return true;
   };
+  /** Narrow the records shown further, or no longer by this. */
   const toggle = (f: Filter) => {
     if (active.length >= 16 && !active.some((a) => a.id === f.id)) return setSaid("Remove a condition first. Up to 16 can be used together.");
     setFilters(active.some((a) => a.id === f.id) ? active.filter((a) => a.id !== f.id) : [...active, f]);
+    if (f.clause.stage !== stage?.name) select(f.clause.stage);
+    setPart("records");
+    if (view === "rejected" || view === "changes") setView("steps");
+  };
+  /** Show these records instead of any chosen before. */
+  const choose = (f: Filter) => {
+    setSaid("");
+    setFilters([f]);
     if (f.clause.stage !== stage?.name) select(f.clause.stage);
     setPart("records");
     if (view === "rejected" || view === "changes") setView("steps");
@@ -492,6 +507,7 @@ export function Workbench({
           trial={shown.result}
           stage={stage}
           counted={here}
+          certain={certain}
           filters={active}
           onFilter={toggle}
           gone={runs.start}
@@ -667,9 +683,12 @@ export function Workbench({
           </p>
         )}
         {journeys && told.length > 0 && !broken && (view === "steps" || view === "graph") && (
-          <JourneyBar journeys={journeys} records={result?.ends?.records ?? 0} told={told} filtered={filtered} picked={picked} onPick={journey} />
+          <JourneyBar journeys={some === 0 ? { ...journeys, list: journeys.list.map((j) => ({ ...j, shown: 0 })) } : journeys} records={result?.ends?.records ?? 0} told={told} filtered={filtered} copies={copies} picked={picked} onPick={journey} />
         )}
         {stages && !journeys && !failure && !broken && !withheld && (view === "steps" || view === "graph") && <p className="hint more">The journeys of these records take too much room to list.</p>}
+        {listing && shown && (
+          <Choice filters={active} stages={fitting?.stages} copies={copies} failed={!!failure} hint={!broken && (!failure || [...counted.values()].some((c) => c.outcomes.some((o) => o.total))) && !withheld && view !== "yaml"} onRemove={toggle} onClear={() => setFilters([])} />
+        )}
         <div className="controls">
           {listing && here && shown && (
             <form
@@ -694,16 +713,6 @@ export function Workbench({
               <Pick label="Comparison" value={find.op} options={FIND} onChange={(op) => setFind({ ...find, op })} />
               {find.op !== "empty" && <input aria-label="Value to find" value={find.value} onChange={(e) => setFind({ ...find, value: e.target.value })} />}
               <button>Find</button>
-              {active.map((f) => (
-                <button key={f.id} type="button" className="chip" aria-label={`Stop showing only ${f.label}`} onClick={() => toggle(f)}>
-                  {f.label} <span aria-hidden="true">×</span>
-                </button>
-              ))}
-              {active.length > 1 && (
-                <button type="button" className="link" onClick={() => setFilters([])}>
-                  Clear all
-                </button>
-              )}
             </form>
           )}
           {listing && (
@@ -794,7 +803,7 @@ export function Workbench({
               stale={stale && !withheld}
               following={active.length > 0}
               gone={runs.start}
-              onFilter={toggle}
+              onFilter={choose}
               onStage={(s) => {
                 show(s, "form");
               }}
@@ -809,6 +818,7 @@ export function Workbench({
                 counted={failure ? new Map([...counted].filter(([, c]) => c.outcomes.some((o) => o.total))) : counted}
                 filtered={filtered}
                 stale={stale && !!shown}
+                certain={certain}
                 selected={stage.name}
                 marks={marks}
                 fieldsOf={fieldsOf}
@@ -835,6 +845,7 @@ export function Workbench({
                 pipeline={parsed}
                 counted={finished}
                 stale={stale}
+                failed={!!failure}
                 problems={problems}
               />
             </main>
@@ -849,6 +860,7 @@ export function Workbench({
               filtered={filtered}
               stale={stale && !!shown}
               failed={!!failure}
+              certain={certain}
               selected={stage.name}
               marks={marks}
               path={path}
@@ -857,13 +869,23 @@ export function Workbench({
               onSelect={(s) => {
                 setSelected(s.name);
               }}
-              onOutcome={(s, key, alone) => {
-                if (alone) {
+              picked={active.length === 1 && "outcome" in active[0].clause ? active[0].clause : undefined}
+              onOutcome={(s, key) => {
+                const c = counted.get(s.name)!;
+                const o = c.outcomes.find((x) => x.key === key)!;
+                const id = `${s.name} ${key}`;
+                // Records that are only looked up say nothing about the others,
+                // and those of the only source are all there are. Both open their
+                // step with all records.
+                const read = [...counted.values()].filter((x) => x.kind === "source" && !x.supply).flatMap((x) => x.outcomes);
+                const all = s.kind === "source" && !c.supply && o.total === read.reduce((n, x) => n + x.total, 0);
+                if (active.length === 1 && active[0].id === id) setFilters([]);
+                else if (all || (c.supply && c.outcomes.length === 1)) {
+                  setFilters([]);
                   setSelected(s.name);
                   setPart("records");
                 } else {
-                  const o = counted.get(s.name)!.outcomes.find((x) => x.key === key)!;
-                  toggle({ id: `${s.name} ${key}`, label: `${s.name}: ${outcome(o, s.kind)}`, clause: { stage: s.name, outcome: key } });
+                  choose({ id, label: `${s.name}: ${outcome(o, s.kind)}`, clause: { stage: s.name, outcome: key } });
                 }
               }}
             >

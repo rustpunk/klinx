@@ -83,7 +83,6 @@ header select { max-width: min(340px, 100%); font-weight: 600; }
 .narrow { display: none; background: var(--surface); }
 
 .panes { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 55fr) minmax(0, 45fr); }
-/* Records run from left to right in the graph, so it takes the whole width. */
 .left, .right { min-height: 0; min-width: 0; display: flex; flex-direction: column; }
 .left { border-right: 1px solid var(--line-1); }
 .right { background: var(--surface); }
@@ -113,6 +112,7 @@ header select { max-width: min(340px, 100%); font-weight: 600; }
 .journeys li button { display: flex; flex-direction: column; align-items: flex-start; padding: 9px 14px 10px; border: 0; border-radius: 0; background: none; font-weight: 400; line-height: 19px; text-align: left; overflow-wrap: anywhere; }
 .journeys li button:hover { background: var(--fill-2); }
 .journeys strong { font-size: 24px; line-height: 30px; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+.journeys .many { font-size: 14px; }
 .journeys .bad :is(strong, .what) { color: var(--problem-text); }
 .journeys .bad .what { font-weight: 600; }
 .journeys svg { margin-right: 6px; stroke: currentColor; stroke-width: 2; fill: none; }
@@ -121,6 +121,15 @@ header select { max-width: min(340px, 100%); font-weight: 600; }
 .journeys .none:not([aria-pressed="true"]) :is(strong, span) { color: var(--text-3); }
 .journeys button:focus-visible { outline-offset: -4px; }
 .journeys .hint { padding-top: 6px; }
+.picked-out { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; min-height: 49px; margin-top: 8px; padding: 6px 28px; color: var(--text-2); }
+.picked-out.on > p { min-width: 0; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow-wrap: anywhere; }
+.picked-out.on { position: sticky; top: 0; z-index: 3; background: var(--ground); border-bottom: 1px solid var(--text); color: var(--text); }
+.picked-out.on { display: grid; grid-template-columns: fit-content(calc(100% - 100px)) auto minmax(0, 1fr); }
+.picked-out > button { justify-self: start; white-space: nowrap; }
+/* One row, however many there are, so that the bar stays low. */
+.chips { display: flex; gap: 8px; min-width: 0; padding: 4px; overflow-x: auto; }
+.chips .chip { flex: none; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:is(.page, html):has(.picked-out.on) { scroll-padding-top: calc(var(--picked-out, 64px) + 8px); }
 .controls { display: flex; flex-wrap: wrap; gap: 8px 24px; align-items: center; padding: 10px 28px 0; }
 .controls:not(:has(> :not(:empty))) { display: none; }
 .tools { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin-left: auto; }
@@ -154,6 +163,10 @@ header select { max-width: min(340px, 100%); font-weight: 600; }
 .counts button:hover { background: none; text-decoration: underline; text-underline-offset: 3px; }
 .counts button.bad { color: var(--problem-text); }
 .counts button.none { color: var(--text-3); }
+.counts .rest { color: var(--text-3); }
+.counts button[aria-pressed="true"] { padding-inline: 8px; margin-inline-start: -8px; border-radius: 4px; background: var(--text); color: var(--on-text); text-decoration: none; }
+.counts button[aria-pressed="true"].bad { color: var(--problem-on-text); }
+.counts button[aria-pressed="true"] .rest { color: inherit; }
 .counts strong { font-variant-numeric: tabular-nums; }
 .out { display: flex; flex-direction: column; padding: 14px 0; text-align: right; font: 600 14px/20px var(--mono); }
 .out small { font: 400 13px/20px var(--mono); color: var(--text-2); }
@@ -322,7 +335,7 @@ dialog::backdrop { background: oklch(0 0 0 / 0.45); }
   .stage-head { grid-template-columns: 220px minmax(0, 1fr) 90px; }
 }
 @media (max-width: 620px) {
-  header, .head, .journeys, .controls, .narrow, .bar-top { padding-inline: 14px; }
+  header, .head, .journeys, .picked-out, .controls, .narrow, .bar-top { padding-inline: 14px; }
   .details { padding-inline: 14px; }
   .workbench { height: auto; min-height: 100dvh; }
   .steps { overflow: visible; }
@@ -334,6 +347,7 @@ dialog::backdrop { background: oklch(0 0 0 / 0.45); }
   .breakdown .number { min-width: 40px; }
   .headline, .run:first-child > span:first-child > strong:first-child { font-size: 20px; line-height: 26px; letter-spacing: -0.01em; }
   .views { gap: 0 16px; }
+  .picked-out .chips { grid-column: 1 / -1; }
   .journeys ul { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .journeys li button { padding-inline: 8px; font-size: 13px; line-height: 18px; }
   .journeys strong { font-size: 18px; line-height: 22px; }
@@ -357,7 +371,7 @@ dialog::backdrop { background: oklch(0 0 0 / 0.45); }
 }
 @media (forced-colors: active) {
   .group-bar { background: CanvasText; }
-  .journeys li button[aria-pressed="true"] { outline: 3px solid Highlight; outline-offset: -4px; }
+  :is(.journeys li, .counts) button[aria-pressed="true"] { outline: 3px solid Highlight; outline-offset: -4px; }
 }
 
 .kinds button { min-height: 32px; text-align: left; }

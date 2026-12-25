@@ -8,7 +8,7 @@ import type { Path } from "./lineage";
 import type { Pipeline, Stage } from "./pipeline";
 import { Strands } from "./Strands";
 import { draw } from "./strands";
-import { LOST, became, count, does, doubt, isProblem, isQuiet, outcome, show } from "./words";
+import { LOST, absent, became, count, does, doubled, doubt, isProblem, isQuiet, show, repeated, tally } from "./words";
 
 const LANE = 18;
 const x = (lane: number) => 17 + lane * LANE;
@@ -31,21 +31,23 @@ function RailView({ rail, on }: { rail: Rail; on: boolean }) {
   );
 }
 
-function Outcomes({ stage, filtered, onPick }: { stage: Counted; filtered: boolean; onPick: (key: string, alone: boolean) => void }) {
+function Outcomes({ stage, filtered, copies, picked, onPick }: { stage: Counted; filtered: boolean; copies: boolean; picked?: string; onPick: (key: string) => void }) {
   const alone = stage.outcomes.length === 1;
   return (
     <div className="outcomes counts">
       {stage.outcomes.map((o) => {
-        const says = outcome(o, stage.kind);
-        const n = filtered ? `${count(o.shown)} of ${count(o.total)}` : count(o.total);
+        const { n, says, rest } = tally(o, stage, filtered, copies);
+        const bad = isProblem(o) && (!filtered || o.shown);
         return (
           <button
             key={o.key}
-            onClick={() => onPick(o.key, alone)}
-            aria-label={`${stage.name}: show ${n} ${says}`}
-            className={`${isProblem(o) && o.shown ? "bad" : ""} ${alone ? "" : "linked"} ${filtered && !o.shown ? "none" : ""}`}
+            onClick={() => onPick(o.key)}
+            aria-pressed={o.key === picked}
+            aria-label={`${stage.name}: show ${n} ${says}${rest && `, ${rest}`}`}
+            className={`${bad ? "bad" : ""} ${alone && !filtered ? "" : "linked"} ${filtered && !o.shown ? "none" : ""}`}
           >
             <strong>{n}</strong> {says}
+            {rest && <span className="rest">, {rest}</span>}
           </button>
         );
       })}
@@ -120,12 +122,14 @@ export function Steps({
   filtered,
   stale,
   failed,
+  certain,
   selected,
   marks,
   before,
   trail,
   onSelect,
   onOutcome,
+  picked,
   path,
   children,
 }: {
@@ -135,6 +139,8 @@ export function Steps({
   filtered: boolean;
   stale: boolean;
   failed: boolean;
+  /** No chosen record came to a step that counts none. */
+  certain: boolean;
   selected: string;
   marks: Map<string, Mark>;
   /** How many records each step of the saved version passes on. */
@@ -142,7 +148,9 @@ export function Steps({
   /** The one record that is followed, at each step it came to. */
   trail?: Map<string, Followed>;
   onSelect: (stage: Stage) => void;
-  onOutcome: (stage: Stage, key: string, alone: boolean) => void;
+  onOutcome: (stage: Stage, key: string) => void;
+  /** The number that was chosen, if one was. */
+  picked?: { stage: string; outcome: string };
   /** The way of the field being followed. */
   path?: Path;
   /** The details of the selected stage. */
@@ -157,6 +165,7 @@ export function Steps({
     const alike = (s: Stage, i: number) => stages[i]?.name === s.name && reads(stages[i].inputs) === reads(s.inputs);
     return journeys?.list.length && counted.size === pipeline.stages.length && pipeline.stages.every(alike) ? draw(stages, journeys.list, narrow) : undefined;
   }, [pipeline, counted, journeys, narrow]);
+  const copies = useMemo(() => repeated([...counted.values()], failed), [counted, failed]);
   const list = useRef<HTMLOListElement>(null);
   useEffect(() => {
     const row = list.current?.querySelector<HTMLElement>("li[data-on] .stage-head");
@@ -207,7 +216,7 @@ export function Steps({
                       {c && lost ? (
                         <div className="outcomes quiet">{LOST}</div>
                       ) : c && !empty ? (
-                        <Outcomes stage={c} filtered={filtered} onPick={(k, alone) => onOutcome(s, k, alone)} />
+                        <Outcomes stage={c} filtered={filtered} copies={doubled(c, copies)} picked={picked?.stage === s.name ? picked.outcome : undefined} onPick={(k) => onOutcome(s, k)} />
                       ) : (
                         <div className="outcomes quiet">{mark?.idle ?? (empty ? "The run failed before this was finished." : "")}</div>
                       )}
@@ -219,7 +228,7 @@ export function Steps({
                       {path && passes(path, s) && <Passing path={path} stage={s} />}
                     </div>
                     <span className="out">
-                      {!c || empty || lost ? "" : <span>{count(c.out)}<span className="visually-hidden"> went on</span></span>}
+                      {!c || empty || lost ? "" : none ? <span><span aria-hidden="true">–</span><span className="visually-hidden">{absent(certain)}</span></span> : <span>{count(c.out)}<span className="visually-hidden"> went on</span></span>}
                       {c && was !== undefined && was !== c.out && <small>was {count(was)}</small>}
                     </span>
                   </div>

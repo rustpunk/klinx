@@ -36,12 +36,13 @@ test("each stage says what happened to its records", async ({ page, demo }) => {
 test("filters and a followed record narrow every stage", async ({ page, demo }) => {
   await open(page, demo);
   await button(page, /show 1 no match found/).click();
-  await expect(row(page, "orders")).toContainText("1 of 5 read");
-  await expect(row(page, "fulfilled_orders")).toContainText("0 of 3 would be written");
+  await expect(row(page, "orders")).toContainText("1 read, 4 others");
+  await expect(row(page, "product_lookup")).toContainText(/4 others matched.*1 no match found/);
+  await expect(row(page, "fulfilled_orders")).toContainText("3 others would be written");
   await expect(details(page).getByRole("heading")).toContainText("Record 3 at product_lookup");
   await expect(details(page).getByRole("row", { name: /product_name/ })).toContainText("empty");
-  await button(page, /^Stop showing only/).click();
-  await expect(row(page, "orders")).toContainText(/^(?!.* of ).*5 read/s);
+  await button(page, "Show all").click();
+  await expect(row(page, "orders")).toContainText(/^(?!.*other).*5 read/s);
   await page.getByLabel("Field to search").selectOption("quantity");
   await page.getByLabel("Comparison").selectOption("above");
   await page.getByLabel("Value to find").fill("many");
@@ -270,12 +271,12 @@ for (const scheme of ["light", "dark"] as const)
       };
       await check("steps and records");
       await page.getByRole("region", { name: "Journeys" }).getByRole("button", { name: /matched to fulfilled/ }).click();
-      await expect(row(page, "orders")).toContainText("3 of 5 read");
+      await expect(row(page, "orders")).toContainText("3 read, 2 others");
       await check("one journey");
       await button(page, /^Follow record/).first().click();
       await expect(row(page, "normalize_fields").locator(".made")).toContainText("line_total");
       await check("one record");
-      await button(page, "Clear all").click();
+      await button(page, "Show all").click();
       await row(page, "product_lookup").locator(".stage-name").click();
       await button(page, "Fields").click();
       await check("fields");
@@ -738,7 +739,7 @@ test("a pipeline about something else reads in its own words", async ({ page }) 
     await button(page, "Records").click();
     await button(page, "Follow group 1").click();
     await expect(details(page)).toContainText("Made from 3 records.");
-    await expect(row(page, "sensors")).toContainText("3 of 5 read");
+    await expect(row(page, "sensors")).toContainText("3 read, 2 others");
     for (const part of [".run", "main", ".journeys"]) await expect(page.locator(part)).not.toContainText(/order|product/i);
   }, readings);
 });
@@ -776,7 +777,7 @@ test("a search the server refuses is explained and not repeated", async ({ page,
   await page.getByLabel("Value to find").fill("1");
   await button(page, "Find").click();
   await expect(page.getByRole("alert")).toContainText("That could not be shown.");
-  await expect(button(page, /^Stop showing only/)).toHaveCount(0);
+  await expect(button(page, "Show all")).toHaveCount(0);
   await page.waitForTimeout(800);
   expect(runs).toBe(0);
 });
@@ -884,8 +885,12 @@ test("conditions on looked-up records do not claim that nothing matched", async 
   await open(page, demo);
   await row(page, "products").locator(".stage-name").click();
   await button(page, "Follow record 1").click();
-  await expect(row(page, "products")).toContainText("1 of 2 read");
+  await expect(row(page, "products")).toContainText("1 read, 1 other");
   await expect(row(page, "product_lookup")).toContainText("Records cannot be followed here from these conditions.");
+  // Its only number opens the step with all records shown.
+  await row(page, "products").locator(".counts").getByRole("button", { name: /read/ }).click();
+  await expect(page.getByRole("group", { name: "Chosen records" })).toHaveCount(0);
+  await expect(row(page, "products").getByRole("region", { name: "Details" })).toBeVisible();
 });
 
 test("a save whose reply is lost is checked against the file", async ({ page }) => {
@@ -1339,7 +1344,7 @@ test("errors and records held back by rules are listed apart, with where they go
     await expect(view.getByRole("heading")).toContainText("Record 2 at visits");
     await expect(view).toContainText("Clinker says:");
     await expect(view).toContainText("A real run would list it in an errors file and carry on without it.");
-    await expect(row(page, "attended")).toContainText("0 of 14 passed");
+    await expect(row(page, "attended")).toContainText("14 others passed");
   }, visits);
 });
 
@@ -1881,4 +1886,34 @@ test("a followed field is seen in its time window and under the name that is wri
     // for the group.
     await expect(page.locator(".cable.dashed")).toHaveCount(3);
   }, clicks);
+});
+
+test("records left out before they are looked up can be chosen", async ({ page }) => {
+  const original = readFileSync(join(examples, "order_fulfillment.yaml"), "utf8");
+  const step = '  - type: transform\n    name: sold\n    input: products\n    config:\n      cxl: |\n        filter product_code != "PROD-B"\n';
+  const text = original.replace("      products: products\n", "      products: sold\n").replace("  - type: combine\n", `${step}  - type: combine\n`);
+  await workspace(
+    async (at) => {
+      await signIn(page, at);
+      await button(page, "Form").click();
+      for (const name of ["orders", "products"]) {
+        await row(page, name).locator(".stage-name").click();
+        await row(page, name).locator("input[type=file]").setInputFiles(join(examples, `data/${name}.csv`));
+      }
+      await tested(page);
+      const left = row(page, "sold").locator(".counts").getByRole("button", { name: /left out by the filter/ });
+      const bar = page.getByRole("group", { name: "Chosen records" });
+      await left.click();
+      await expect(bar).toContainText("sold: left out by the filter");
+      await expect(row(page, "sold")).toContainText("1 other passed");
+      await left.click();
+      await expect(bar).toHaveCount(0);
+      // The only number of a looked-up step opens it.
+      await row(page, "products").locator(".counts").getByRole("button").click();
+      await expect(details(page).getByRole("heading").first()).toContainText("at products");
+      await expect(bar).toHaveCount(0);
+    },
+    text,
+    `${text}# first\n`,
+  );
 });
