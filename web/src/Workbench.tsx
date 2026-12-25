@@ -319,12 +319,13 @@ export function Workbench({
   // The saved version on the same data, to say how many records each step had.
   const saw = dirty && !stale && !filtered && !failure && !runs.base?.failure ? runs.base : undefined;
   const before = useMemo(() => saw && new Map(saw.stages.map((s) => [s.name, s.out])), [saw]);
+  const some = filtered && stages ? chosen(stages, active.map((f) => f.clause.stage), copies, !!failure)?.shown : undefined;
   const headline = (() => {
     // The numbers of another version are no result of this one.
     if (stale || !result?.ends || !stages) return;
     if (!filtered) return whole(result.ends, stages);
-    const some = chosen(stages, active.map((f) => f.clause.stage), copies)?.shown;
-    const those = some ? `The ${some === 1 ? "record" : `${count(some)} records`} you chose` : some === 0 ? "No records fit" : "Only the records you chose";
+    if (some === 0) return "No records fit";
+    const those = some ? `The ${some === 1 ? "record" : `${count(some)} records`} you chose` : "Only the records you chose";
     if (!journeys) return those;
     // Records of a journey that is not listed can fit too, unless one was chosen.
     if (picked === undefined && journeys.all > journeys.list.length) return those;
@@ -682,7 +683,7 @@ export function Workbench({
           </p>
         )}
         {journeys && told.length > 0 && !broken && (view === "steps" || view === "graph") && (
-          <JourneyBar journeys={journeys} records={result?.ends?.records ?? 0} told={told} filtered={filtered} copies={copies} picked={picked} onPick={journey} />
+          <JourneyBar journeys={some === 0 ? { ...journeys, list: journeys.list.map((j) => ({ ...j, shown: 0 })) } : journeys} records={result?.ends?.records ?? 0} told={told} filtered={filtered} copies={copies} picked={picked} onPick={journey} />
         )}
         {stages && !journeys && !failure && !broken && !withheld && (view === "steps" || view === "graph") && <p className="hint more">The journeys of these records take too much room to list.</p>}
         {listing && shown && (

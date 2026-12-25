@@ -40,7 +40,7 @@ export function Choice({ filters, stages, copies, failed, hint, onRemove, onClea
         All records are shown.{hint && " Choose a number to see only those records."}
       </p>
     ) : null;
-  const found = stages && chosen(stages, filters.map((f) => f.clause.stage), copies);
+  const found = stages && chosen(stages, filters.map((f) => f.clause.stage), copies, failed);
   const several = filters.length > 1;
   const unfinished = failed && filters.some((f) => !stages?.find((s) => s.name === f.clause.stage)?.outcomes.some((o) => o.total));
   const says = !stages

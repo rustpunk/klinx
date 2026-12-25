@@ -255,6 +255,10 @@ test("nothing fits where nothing does at the step of the condition", () => {
   expect(chosen([read, found], ["c", "c"], copies)).toEqual({ shown: 1, total: 3 });
   expect(chosen([lost, found], ["c", "c"], copies)).toBeUndefined();
   expect(chosen([lost, found], ["c"], copies)).toEqual({ shown: 0, total: 4 });
+  // Nothing came to the step at all, which says less if the run failed.
+  const empty = step("out", "sink", ["sums"], [outcome("written", 0, "written")]);
+  expect(chosen([lost, empty], ["out"])).toEqual({ shown: 0, total: 4 });
+  expect(chosen([lost, empty], ["out"], new Set(), true)).toBeUndefined();
   // A group is chosen when each of them fits another of its records.
   const none = { ...read, outcomes: [{ ...read.outcomes[0], shown: 0 }] };
   const group = step("sums", "aggregate", ["a"], [{ ...outcome("groups", 2, "groups"), shown: 1 }]);

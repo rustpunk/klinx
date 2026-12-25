@@ -242,7 +242,7 @@ export function tally(o: Outcome, { kind }: Counted, filtered: boolean, twice = 
 
 /** How many of the records that were read are chosen, where that is known.
  * `at` names the step of each condition, and `copies` those where one record can be counted several times. */
-export function chosen(stages: Counted[], at: string[] = [], copies = new Set<string>()): { shown: number; total: number } | undefined {
+export function chosen(stages: Counted[], at: string[] = [], copies = new Set<string>(), failed = false): { shown: number; total: number } | undefined {
   const sum = (of: Counted[], key: "shown" | "total") => of.flatMap((s) => s.outcomes).reduce((n, o) => n + o[key], 0);
   const read = stages.filter((s) => s.kind === "source" && !s.supply);
   const known = read.every((s) => s.followed !== false);
@@ -252,8 +252,9 @@ export function chosen(stages: Counted[], at: string[] = [], copies = new Set<st
   // records each fit another condition.
   if (stages.some((s) => s.followed !== false && sum([s], "shown"))) return;
   // Nothing fits if nothing does there, also where the way back is not known.
-  // Several conditions can each fit another copy of one record.
-  const none = stages.some((s) => at.includes(s.name) && (at.length === 1 || !doubled(s, copies)) && s.followed !== false && sum([s], "total"));
+  // Several conditions can each fit another copy of one record, and a step
+  // without any records was not finished if the run failed.
+  const none = stages.some((s) => at.includes(s.name) && (at.length === 1 || !doubled(s, copies)) && s.followed !== false && (sum([s], "total") || (!failed && s.seen)));
   return known || none ? { shown: 0, total: sum(read, "total") } : undefined;
 }
 
