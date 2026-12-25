@@ -129,6 +129,9 @@ function keyed(lead: string) {
   return !lead.slice(from).includes(":");
 }
 
+/** Words that a value can follow. */
+const JOINS = new Set(["and", "or", "not", "if", "then", "else", "in", "by", "match", "filter", "trace", "log", "explode"]);
+
 /** Whether brackets of a statement are open at its end, apart from the braces
  * that hold other statements. */
 function continues(statement: string) {
@@ -177,7 +180,7 @@ export function offers(before: string, pipeline: Pipeline, fieldsOf: (step: stri
 
   const whole = /^["']?([\w$.-]*)$/.exec(place.value)?.[1];
   if (keys[0] !== "config") {
-    if (whole === undefined || block || !["input", "inputs", "body", "header", "trailer"].includes(keys[0]) || keys.length > 2) return;
+    if (whole === undefined || block || !["input", "inputs", "body", "header"].includes(keys[0]) || keys.length > 2) return;
     // Its name can stand below the cursor too.
     const own = step ?? (place.step === undefined ? pipeline.stages.find((s) => s.index === place.index) : undefined);
     const after = new Set(own && following(pipeline, own.name).map((s) => s.name));
@@ -195,13 +198,13 @@ export function offers(before: string, pipeline: Pipeline, fieldsOf: (step: stri
     const quote = !block && /^["']/.exec(place.value)?.[0];
     const typed = quote === '"' ? place.value.slice(1).replace(/\\(.)/g, (_, c) => (c === "n" ? "\n" : c === "t" ? " " : c)) : quote ? place.value.slice(1).replaceAll("''", "'") : place.value;
     // One line of YAML can hold several of the expression.
-    const bare = (text: string) => text.replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|#\d[^#]*#/g, " ");
+    const bare = (text: string) => text.replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|#\d[^#]*#/g, "0");
     const lines = bare(typed).split("\n");
     const code = lines.pop()!;
     const word = /[\w$.]*$/.exec(code)![0];
     const lead = code.slice(0, code.length - word.length);
     // In a text, in a comment, in a number, or where a new name is given.
-    if (/["'#]/.test(code) || /^[\d.]/.test(word) || /(^|[\s;{])(emit|let|each|use|as|for)\s+$/.test(lead)) return;
+    if (/["'#]/.test(code) || /^[\d.]/.test(word) || /(^|[\s;{])(emit|let|each|use|as|for|fn)\s+$/.test(lead)) return;
     if (!asked && key === "cxl" && !lead.trim()) return;
     const names: Offer[] = [];
     // The statement that is being written, and what stands above it.
@@ -212,6 +215,9 @@ export function offers(before: string, pipeline: Pipeline, fieldsOf: (step: stri
     const now = own.join("\n");
     // A word such as emit begins a line, unless brackets above are still open.
     if (key === "cxl" && !lead.trim() && !continues(now)) return;
+    // After a value comes an operator, or the equals sign after a new name.
+    const ended = /([\w$.]*[\w)\]}])\s+$/.exec(now)?.[1];
+    if (ended && !JOINS.has(ended)) return;
     // Only a certain word, or a new name, can stand here.
     if (/^\s*distinct\s*$/.test(now) || keyed(now)) return;
     // Outside its totals a group has only the values that make it.
@@ -241,6 +247,7 @@ export function offers(before: string, pipeline: Pipeline, fieldsOf: (step: stri
     const dot = word.lastIndexOf(".");
     return dot < 0 ? answer(word, names, known) : answer(word, names.filter((n) => n.name.startsWith(word.slice(0, dot + 1))));
   }
+  // The order of a window is a list of settings.
   const mapped = kind === "sink" && (key === "exclude" || key === "mapping" || parent === "mapping");
-  if (whole !== undefined && !block && (FIELDS.has(key) || mapped)) return answer(whole, arriving.filter((f) => plain(f.name)).map(told));
+  if (whole !== undefined && !block && ((FIELDS.has(key) && !(parent === "analytic_window" && key === "sort_by")) || mapped)) return answer(whole, arriving.filter((f) => plain(f.name)).map(told));
 }

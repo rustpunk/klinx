@@ -140,6 +140,14 @@ test("only names that the engine reads there are offered", () => {
   expect(frame("      header:\n        Head:\n          day: $v")).toEqual(["$vars.limit"]);
   expect(frame("      footer:\n        End:\n          all: sum(p")).toEqual(["shop", "net"]);
   expect(frame("      footer:\n        End: { all: sum(price), more: p")).toBeUndefined();
+  // Where only an operator, an equals sign or a new name can stand.
+  for (const typed of ["emit a = shop s", "emit a = (price + 1) s", 'emit a = "x" s', "emit a s", "let a s", "fn s"]) expect(after("emit code = shop", `\n        ${typed}`), typed).toBeUndefined();
+  for (const typed of ["emit a = not s", "emit a = if s", "emit a = if true then s", "filter s", "emit a = price > 1 and s", 'emit a = "x" + s', "emit a = [x for x in s"]) expect(after("emit code = shop", `\n        ${typed}`), typed).toContain("shop");
+  // The order of a window names its fields one level deeper.
+  const sorted = (typed: string) => after("input: sales\n    config:", `\n      analytic_window:\n        group_by: [shop]\n        sort_by:${typed}`);
+  expect(sorted("\n          - s")).toBeUndefined();
+  expect(sorted(" [s")).toBeUndefined();
+  expect(sorted("\n          - field: s")).toEqual(["shop", "price"]);
   // A comment is no part of a name or a kind.
   const noted = FILE.replace("- type: transform\n    name: clean", "- type: transform # tidy\n    name: clean # up").replace("type: aggregate", "type: 'aggregate' # sums");
   const inNoted = (upTo: string, typed: string, asked = false) => offers(noted.slice(0, noted.indexOf(upTo) + upTo.length) + typed, read(noted)!, fieldsOf, asked)?.names.map((n) => n.name);

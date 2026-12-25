@@ -175,6 +175,7 @@ test("only a step of the pipeline is named as the one that failed", () => {
   const steps = ["orders", "product_lookup"];
   expect(broke('E319 combine "product_lookup": on_miss: error', steps)).toBe("product_lookup");
   expect(broke('[E126] source="orders" file="x.csv" row=2 field="n"', steps)).toBe("orders");
+  expect(broke('source rejection requires `error_handling.dlq` under strategy Continue: [E126] source="orders" row=2', steps)).toBe("orders");
   expect(broke("memory limit reached while orders were read", steps)).toBeUndefined();
   expect(broke('combine "other": failed', steps)).toBeUndefined();
 });

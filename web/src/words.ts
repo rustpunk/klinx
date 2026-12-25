@@ -229,8 +229,9 @@ export const doubled = ({ name, kind, inputs }: Counted, copies: Set<string>) =>
 
 /** The step that a failed run names as the one it failed at. */
 export function broke(failure: string, stages: string[]) {
-  const named = /\b(?:source|combine|transform|aggregate|aggregation|route|merge|cull|reshape|envelope|sink|output|node|composition)[ =:]+["'`]?([\w.-]*\w)/i.exec(failure.split("\n")[0])?.[1];
-  return stages.find((s) => s === named);
+  // The word for a kind of step can also stand before something else.
+  const named = [...failure.split("\n")[0].matchAll(/\b(?:source|combine|transform|aggregate|aggregation|route|merge|cull|reshape|envelope|sink|output|node|composition)[ =:]+["'`]?([\w.-]*\w)/gi)].map((m) => m[1]);
+  return named.find((s) => stages.includes(s));
 }
 
 /** What happened at a stage, for those chosen and for the others. `twice` says
