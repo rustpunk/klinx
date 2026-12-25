@@ -850,7 +850,10 @@ fn common(
     let left = room.0.checked_sub(others.len());
     room.0 = left.ok_or(Error::Unavailable)?;
     for other in others {
-        if !checkout.store.lacks(&format!("{root}{other}")) {
+        let place = format!("{root}{other}");
+        if checkout.store.is_folder(&place) {
+            files.insert(format!("{other}/"), String::new());
+        } else if !checkout.store.lacks(&place) {
             files.insert(other, String::new());
         }
     }
@@ -863,7 +866,9 @@ fn common(
     })
 }
 
-/// The files that are there, as long as there is room for them.
+/// The files that are there, as long as there is room for them. An entry of the
+/// workspace file can name a folder by mistake, which is told by a slash at the
+/// end. The engine says what is wrong with it if a run needs it.
 fn texts(
     checkout: &Checkout,
     root: &str,
@@ -883,6 +888,9 @@ fn texts(
             }
             // The engine says what is missing, as it does in a run.
             Err(Error::NotFound) => {}
+            Err(_) if checkout.store.is_folder(&format!("{root}{file}")) => {
+                files.insert(format!("{file}/"), String::new());
+            }
             Err(error) => return Err(error),
         }
     }
@@ -1957,6 +1965,60 @@ mod tests {
             &format!("{settings}lost = \"channel/lost\"\n"),
         );
         assert_eq!(told(&few).1, None);
+    }
+
+    /// The engine only looks whether a line leads somewhere, so one that names a
+    /// folder by mistake stops nothing until a run needs it.
+    #[test]
+    fn a_line_of_the_workspace_file_that_names_a_folder_stops_no_other() {
+        let few = Workspace::new(2);
+        let settings = fs::read_to_string(few.root.join("etl/clinker.toml")).unwrap();
+        let steps = format!("{settings}[catalog.compositions]\n");
+        let pipelines = |line: &str| settings.replace("[catalog.channels]", line);
+        few.write(
+            "other.yaml",
+            &format!("# composition\n{}", pipeline("other")),
+        );
+        fs::create_dir(few.root.join("etl/steps")).unwrap();
+        few.write("steps/tag.comp.yaml", "_compose: { name: tag }\n");
+        for lines in [
+            format!("{steps}old = \"channel\"\n"),
+            format!("{steps}old = \"steps/\"\ntag = \"steps/tag.comp.yaml\"\n"),
+            pipelines("old = \"./channel\"\n[catalog.channels]"),
+        ] {
+            few.write("clinker.toml", &lines);
+            for targets in ["daily", "daily, other"] {
+                few.write(
+                    "channel/t00001/channel.cfg.yaml",
+                    &format!("channel: {{ name: t00001, targets: [{targets}] }}\n"),
+                );
+                few.write(
+                    "channel/t00001/other.channel.yaml",
+                    "channel: { target: other }\n",
+                );
+                if targets == "daily" {
+                    fs::remove_file(few.root.join("etl/channel/t00001/other.channel.yaml"))
+                        .unwrap();
+                }
+                assert_eq!(told(&few), (vec![], None), "{lines}");
+            }
+        }
+        // This one runs it.
+        fs::remove_file(few.root.join("etl/channel/t00001/other.channel.yaml")).unwrap();
+        few.write(
+            "channel/t00001/channel.cfg.yaml",
+            "channel: { name: t00001, targets: [daily, old] }\n",
+        );
+        few.write(
+            "channel/t00001/old.channel.yaml",
+            "channel: { target: old }\n",
+        );
+        let (found, _) = told(&few);
+        let [(id, kind, message)] = found.as_slice() else {
+            panic!("{found:?}");
+        };
+        assert_eq!((id.as_str(), kind.as_str()), ("t00001", "fails"));
+        assert!(message.contains("is not a regular file"), "{message}");
     }
 
     #[test]

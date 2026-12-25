@@ -242,6 +242,11 @@ impl Storage {
         matches!(found, Err(Errno::NOENT | Errno::NOTDIR))
     }
 
+    /// Whether a path of the workspace is a folder that this server opens.
+    pub(crate) fn is_folder(&self, path: &str) -> bool {
+        openat2(&self.root, path, DIRECTORY, Mode::empty(), CONFINED).is_ok()
+    }
+
     /// The text of a workspace file that is not opened as a document.
     pub(crate) fn text(&self, path: &str, most: usize) -> Result<String, WorkspaceError> {
         let (dir, name) = path.rsplit_once('/').unwrap_or((".", path));

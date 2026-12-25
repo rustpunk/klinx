@@ -283,8 +283,9 @@ pub(crate) struct Selection {
     /// The file of the channel for this pipeline alone, or where one would be.
     #[serde(default)]
     pub own: Option<String>,
-    /// The text of files by their path. The pipeline itself is not among them,
-    /// because its draft takes its place.
+    /// The text of files by their path, or nothing for a folder, whose path ends
+    /// with a slash. The pipeline itself is not among them, because its draft
+    /// takes its place.
     pub files: BTreeMap<String, String>,
     /// What stops its runs, and cannot be seen from the files.
     #[serde(default)]
@@ -335,7 +336,7 @@ impl Selection {
         let folder = root.join("workspace");
         let resolution = self.resolve(&folder, text);
         let _ = std::fs::remove_dir_all(&folder);
-        let resolution = resolution.map_err(Flaw::sure)?;
+        let resolution = resolution?;
         let twice = (resolution.applied_groups().windows(2))
             .find(|two| (&two[0].name, two[0].priority) == (&two[1].name, two[1].priority));
         if let Some(two) = twice {
@@ -375,25 +376,29 @@ impl Selection {
         .collect()
     }
 
-    fn resolve(&self, folder: &Path, text: &str) -> Result<OverlayResolution, String> {
+    fn resolve(&self, folder: &Path, text: &str) -> Result<OverlayResolution, Flaw> {
         let draft = (&self.path, text);
         let files = self.files.iter().map(|(path, text)| (path, text.as_str()));
         for (path, text) in files.chain([draft]) {
-            let path = folder.join(path);
+            let place = folder.join(path);
             let write = || {
-                std::fs::create_dir_all(path.parent().unwrap_or(folder))?;
-                std::fs::write(&path, text)
+                if path.ends_with('/') {
+                    return std::fs::create_dir_all(&place);
+                }
+                std::fs::create_dir_all(place.parent().unwrap_or(folder))?;
+                std::fs::write(&place, text)
             };
-            write().map_err(|_| "Its files could not be prepared.")?;
+            // This says nothing about a run, which reads the files in place.
+            write().map_err(|_| Flaw::unsure("Its files could not be prepared."))?;
         }
         // Messages name files by their place in the workspace.
         let problem = |error: String| {
             let folder = folder.display().to_string();
-            clip_problem(
+            Flaw::sure(clip_problem(
                 error
                     .replace(&format!("{folder}/"), "")
                     .replace(&folder, ""),
-            )
+            ))
         };
         let settings =
             ClinkerToml::load_from_workspace(folder).map_err(|error| problem(error.to_string()))?;
