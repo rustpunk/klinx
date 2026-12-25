@@ -122,6 +122,12 @@ function Fields_({ props, group = false }: { props: FormProps; group?: boolean }
     props.fieldsOf(i.stage).flatMap((f) => (nameable(f.name) ? [{ ...f, name: props.stage.kind === "combine" ? `${i.role ?? i.stage}.${f.name}` : f.name }] : [])),
   );
   const taken = all.flatMap((s) => s.name ?? []);
+  const reading = {
+    settings: props.pipeline.settings.map((s) => s.name),
+    inputs: props.stage.kind === "combine" ? props.stage.inputs.map((i) => ({ name: i.role ?? i.stage, stage: i.stage })) : undefined,
+  };
+  /** Names that are given to other values above a statement. */
+  const lets = (before?: Statement) => all.slice(0, before && all.indexOf(before)).flatMap((s) => (s.word === "let" && s.name ? [s.name] : []));
   const problem = name ? nameCheck(taken)(name) : undefined;
   const source = group ? (how === "count" ? "count(*)" : of ? `${how}(${of})` : "") : body.trim();
   if (!block) return at(props.stage.config, "cxl") ? <Beyond what="The expression of this step is" onYaml={props.onYaml} /> : null;
@@ -160,8 +166,11 @@ function Fields_({ props, group = false }: { props: FormProps; group?: boolean }
                 name={s.name!}
                 step={props.stage.name}
                 text={(next) => draft(`emit ${s.name} = ${next}`, s)}
-                run={group ? undefined : props.run}
+                run={props.run}
                 fine={props.fine}
+                {...reading}
+                group={group}
+                taken={lets(s)}
                 onApply={(next) => put(s, `emit ${s.name} = ${next}`)}
               />
             )}
@@ -210,6 +219,8 @@ function Fields_({ props, group = false }: { props: FormProps; group?: boolean }
                 text={(next) => draft(`emit ${name || "result"} = ${next.trim()}`)}
                 run={props.run}
                 fine={props.fine}
+                {...reading}
+                taken={lets()}
                 placeholder={usable.find((f) => /int|float|dec/.test(f.type ?? ""))?.name.concat(" * 2") ?? '"text"'}
                 onApply={setBody}
               />

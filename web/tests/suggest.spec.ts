@@ -25,6 +25,7 @@ nodes:
     input: sales
     config:
       cxl: |
+        let half = price / 2
         emit net = price * 2
         emit code = shop
   - type: route
@@ -71,13 +72,17 @@ function after(until: string, typed: string, asked = false, file = FILE) {
 }
 
 test("a place in the text is offered the names that can stand there", () => {
-  // Fields that arrive, those set above, and settings.
-  expect(after("emit code = ", "s")).toEqual(["shop", "price", "net", "$vars.limit"]);
+  // Fields that arrive, names given above, and settings. A field that is set
+  // here is known only in the next steps.
+  expect(after("emit code = ", "s")).toEqual(["shop", "price", "half", "$vars.limit"]);
+  expect(after("let half = price / 2", "\n          + s")).toEqual(["shop", "price", "$vars.limit"]);
   expect(after("emit code = shop", " + $vars.")).toEqual(["$vars.limit"]);
   expect(after('big: "', "n")).toEqual(["shop", "net", "$vars.limit"]);
   expect(after('where: "', "a.shop == b.")).toEqual(["b.shop", "b.town"]);
   expect(after("group_by: [", "shop, n")).toEqual(["shop", "net"]);
   expect(after("- field: ", "s")).toEqual(["shop", "net"]);
+  expect(after("sort_order:\n", "        - { order: desc, field: n")).toEqual(["shop", "net"]);
+  expect(after("config:\n      conditions:", ` { big: "net > 1, or n`)).toEqual(["shop", "net", "$vars.limit"]);
   expect(after("- Shop: ", "s")).toEqual(["shop", "net"]);
   // Steps, without those that already read from this one.
   expect(after("name: clean\n    description: |\n      input: s\n    input: ", "s")).toEqual(["sales", "shops"]);
@@ -93,6 +98,10 @@ test("nothing is offered where a name would be wrong", () => {
   expect(after("name: totals\n    ", "in")).toBeUndefined();
   expect(after("mapping:\n        - ", "Sh")).toEqual(["shop", "net"]);
   expect(after("mapping:\n        - Shop: shop\n", "other:\n  input: s")).toBeUndefined();
+  // The name of a setting, a word of the language, or a step on one line.
+  for (const typed of ["- { fi", "- { field: shop, ord", "- { field: shop } "]) expect(after("sort_order:\n", `        ${typed}`), typed).toBeUndefined();
+  for (const word of ["or", "and", "then", "not", "true"]) expect(after("emit code = shop ", word, false, FILE.replace("emit code = shop", "emit code = shop ")), word).toBeUndefined();
+  expect(after("nodes:\n", "  - { type: transform, name: clean, input: c")).toBeUndefined();
   // Before the first letter only when it is asked for.
   expect(after("emit code = ", "")).toBeUndefined();
   expect(after("emit code = ", "", true)).toContain("price");
@@ -123,6 +132,12 @@ test("a name is taken with Enter or Tab, and Enter is a new line after a whole n
   await page.keyboard.press("Tab");
   await expect(line).toHaveText(/\* unit_price$/);
   await page.keyboard.type(" - quantity");
+  await expect(list(page)).toHaveCount(0);
+  await page.keyboard.press("Enter");
+  await expect(line).toHaveText(/^\s*$/);
+  // A word of the language is no beginning of a name.
+  await page.keyboard.type("filter quantity > 1 or");
+  await page.waitForTimeout(300);
   await expect(list(page)).toHaveCount(0);
   await page.keyboard.press("Enter");
   await expect(line).toHaveText(/^\s*$/);

@@ -141,8 +141,9 @@ export function YamlPane({
   readOnly: boolean;
   /** Changes when the selection was made elsewhere and should come into view. */
   jump: number;
-  /** What to say about a word at a step, if it is a field. */
-  about?: (stage: string, word: string) => Promise<string | undefined>;
+  /** What to say about a word at a step, if it is a field. `of` is the word
+   * before its dot. */
+  about?: (stage: string, word: string, of?: string) => Promise<string | undefined>;
   /** The fields that a step hands on, to offer while someone types. */
   fieldsOf?: (stage: string) => Field[];
   label?: string;
@@ -186,8 +187,11 @@ export function YamlPane({
             async (editor, at) => {
               const word = editor.state.wordAt(at);
               const line = editor.state.doc.lineAt(at).number;
+              // After a dot stands a field of the input before it, or a function.
+              const lead = word ? editor.state.sliceDoc(editor.state.doc.lineAt(at).from, word.from) : "";
+              const of = /([\w$]+)\.$/.exec(lead)?.[1];
               const stage = now().notes.pipeline?.stages.find((s) => line >= s.firstLine && line <= s.lastLine);
-              const says = word && stage && (await now().about?.(stage.name, editor.state.sliceDoc(word.from, word.to)));
+              const says = word && stage && (await now().about?.(stage.name, editor.state.sliceDoc(word.from, word.to), of));
               if (!says) return null;
               return {
                 pos: word.from,
@@ -288,7 +292,7 @@ export function YamlPane({
     <>
       <div ref={place} className="yaml" />
       <p id="yaml-keys" className="yaml-keys">
-        {readOnly ? "" : fieldsOf ? "Names are offered as you type, or with Ctrl and Space. Enter or Tab takes one. " : ""}Tab indents. To leave the editor with the keyboard, press Escape and then Tab.
+        {readOnly ? "" : fieldsOf ? "Names are offered as you type, or with Ctrl and Space. Enter or Tab takes one. " : ""}Tab indents. To leave the editor with the keyboard, press Escape{!readOnly && fieldsOf ? ", twice while names are offered," : ""} and then Tab.
       </p>
     </>
   );

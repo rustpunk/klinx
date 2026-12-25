@@ -1,6 +1,7 @@
 // Help while a pipeline is being changed: what a value gives before it is
 // applied, problems in plain words, and which records a change affects.
 import type { Page } from "@playwright/test";
+import { reads } from "../src/Formula";
 import { fault, meant, namedAt, stopped } from "../src/faults";
 import { usedLater } from "../src/lineage";
 import type { View } from "../src/lineage";
@@ -69,6 +70,11 @@ test("a problem is placed where the step uses the name", () => {
   expect(namedAt(text, stages[0], { says: "", names: ["nope"] })).toBeUndefined();
 });
 
+test("a formula tells which fields it reads", () => {
+  expect(reads('r.price * x.price.round(1) + tax.round(2) + round(n) + "a.b" # c')).toEqual([{ of: "r", field: "price" }, { of: "x", field: "price" }, { field: "tax" }, { field: "n" }]);
+  expect(reads("$vars.limit")).toEqual([]);
+});
+
 test("records that a formula would stop are counted", () => {
   const stage = (outcomes: object[], received: number) => ({ outcomes, received }) as Counted;
   expect(stopped(stage([{ kind: "passed", total: 3 }], 3))).toBeUndefined();
@@ -132,6 +138,60 @@ test("a formula can be begun from an example", async ({ page, demo }) => {
   await button(page, "Add field").click();
   await expect(page.getByLabel("Value of twice")).toBeVisible();
   await expect(button(page, "Add a field")).toBeFocused();
+});
+
+test("a formula in a look-up tells only values that it is sure of", async ({ page, demo }) => {
+  await form(page, demo, "product_lookup");
+  await button(page, "Add a field").click();
+  await page.getByLabel("New field").fill("twice");
+  const box = page.getByLabel("Value", { exact: true });
+  const says = page.locator(".panel .says");
+  await box.fill("orders.quantity * 2");
+  await expect(says).toHaveText("First record: orders.quantity 5 gives 10");
+  await box.fill("products.product_code");
+  await expect(says).toHaveText("First record: PROD-A");
+  await button(page, "Cancel").click();
+  // The same goes for a field under the pointer.
+  await button(page, "YAML").click();
+  const over = async (text: string, word: string) => {
+    const at = await page.locator(".cm-line", { hasText: text }).first().evaluate((e, word) => {
+      const range = document.createRange();
+      const walk = document.createTreeWalker(e, NodeFilter.SHOW_TEXT);
+      for (let node = walk.nextNode(); node; node = walk.nextNode()) {
+        const at = node.textContent!.lastIndexOf(word);
+        if (at < 0) continue;
+        range.setStart(node, at);
+        range.setEnd(node, at + word.length);
+        return range.getBoundingClientRect().toJSON() as DOMRect;
+      }
+    }, word);
+    await page.mouse.move(at!.x + 8, at!.y + 8);
+    return page.locator(".cm-about");
+  };
+  await expect(await over("orders.product_code == products.product_code", "product_code")).toHaveText("product_code: text");
+  await page.mouse.move(5, 5);
+  await expect(await over("emit order_id = orders.order_id", "order_id")).toHaveText(/^order_id: .*First record here: 1$/);
+});
+
+test("a total is tried before it is applied too", async ({ page, demo }) => {
+  await page.goto(`${demo}/?pipeline=layout_benchmark_order_lifecycle.yaml`);
+  await expect(page.locator(".headline")).toBeVisible();
+  await row(page, "category_totals").locator(".stage-name").click();
+  await button(page, "YAML").click();
+  await page.locator(".cm-line", { hasText: "emit total_sales = sum(line_total)" }).click();
+  await page.keyboard.press("End");
+  await page.keyboard.press("Backspace");
+  await page.keyboard.type(" * 2)");
+  await expect(page.locator(".run")).toContainText("Your unsaved draft");
+  await button(page, "Form").click();
+  const box = page.getByLabel("Value of total_sales");
+  const says = page.locator(".formula", { has: box }).locator(".says");
+  await box.focus();
+  await expect(says).toHaveText(/^First group: [\d.]+$/);
+  await box.fill("sum(line_totl * 2)");
+  await box.press("Enter");
+  await expect(says).toHaveText("Not applied. category_totals uses line_totl, which no step before it provides. Did you mean line_total?");
+  await expect(box).toHaveAttribute("aria-invalid", "true");
 });
 
 test("a new step is tried before it is added", async ({ page, demo }) => {

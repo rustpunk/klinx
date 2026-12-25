@@ -2,7 +2,7 @@
 // fields, settings, and steps to read from. It goes by the lines above the
 // cursor, because a file is seldom valid while someone writes in it.
 import { kindOf } from "./faults";
-import { following } from "./pipeline";
+import { following, reserved } from "./pipeline";
 import type { Pipeline } from "./pipeline";
 import { APART, BY_FIELD, CXL, FIELDS, GROUPS } from "./renames";
 import { KINDS } from "./words";
@@ -23,6 +23,34 @@ function part(line: string) {
 
 const last = (lines: string[], fits: (line: string, i: number) => boolean) => lines.reduce((found, l, i) => (fits(l, i) ? i : found), -1);
 
+/** The part of a one-line list or group of settings that is being written. */
+function within(text: string): { keys: string[]; value: string } | undefined {
+  const open: { mark: string; key?: string }[] = [];
+  let from = 0;
+  let quote = "";
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quote) {
+      if (quote === '"' && c === "\\") i++;
+      else if (c === quote) quote = "";
+    } else if ((c === '"' || c === "'") && /[[{,:]\s*$/.test(text.slice(0, i))) quote = c;
+    else if (c === "[" || c === "{") {
+      open.push({ mark: c, key: KEY.exec(text.slice(from, i).trim())?.[1] });
+      from = i + 1;
+    } else if (c === "]" || c === "}") {
+      open.pop();
+      from = i + 1;
+    } else if (c === ",") from = i + 1;
+  }
+  const keys = open.flatMap((o) => o.key ?? []);
+  const rest = text.slice(from).trimStart();
+  if (!open.length) return;
+  if (open.at(-1)!.mark === "[") return { keys, value: rest };
+  // Without a name before it, this is the name of a setting.
+  const named = KEY.exec(rest);
+  return named ? { keys: [...keys, named[1]], value: named[2] ?? "" } : undefined;
+}
+
 /** The settings that a place in the text is in, from the step inwards. */
 function placed(before: string[]): Place | undefined {
   const start = last(before, (l) => /^nodes:\s*$/.test(l));
@@ -31,6 +59,8 @@ function placed(before: string[]): Place | undefined {
   if (depth === undefined) return;
   const first = last(before, (l, i) => i > start && l[depth] === "-" && !l.slice(0, depth).trim());
   const item = before.slice(first);
+  // A step on one line does not say in time what it is called.
+  if (part(item[0]).rest.startsWith("{")) return;
 
   const line = part(item.at(-1)!);
   const inline = KEY.exec(line.rest);
@@ -54,12 +84,10 @@ function placed(before: string[]): Place | undefined {
   // A word on a line of its own is the start of a setting, not a value.
   if (!inline && !block && !line.dash) return;
   if (!block && /^[[{]/.test(value)) {
-    value = value.slice(Math.max(...["[", "{", ","].map((c) => value.lastIndexOf(c))) + 1).trimStart();
-    const inner = KEY.exec(value);
-    if (inner) {
-      keys.push(inner[1]);
-      value = inner[2] ?? "";
-    }
+    const inner = within(value);
+    if (!inner) return;
+    keys.push(...inner.keys);
+    value = inner.value;
   }
   const own = part(item[0]).at;
   const says = (name: string) => item.map(part).find((p) => p.at === own && KEY.exec(p.rest)?.[1] === name)?.rest.slice(name.length + 1).trim().replace(/^(["'])(.*)\1$/, "$2");
@@ -79,8 +107,8 @@ export function offers(before: string, pipeline: Pipeline, fieldsOf: (step: stri
   const step = pipeline.stages.find((s) => s.name === place.step);
   const told = ({ name, type }: Field): Offer => ({ name, about: kindOf(type) });
   const answer = (word: string, names: Offer[]): Offers | undefined =>
-    // Enter goes on to the next line once a name is complete.
-    (!word && !asked) || !names.length || (!asked && names.some((n) => n.name === word)) ? undefined : { from: before.length - word.length, names: [...new Map(names.map((n) => [n.name, n])).values()] };
+    // Enter goes on to the next line once a word is complete.
+    (!asked && reserved(word)) || (!word && !asked) || !names.length || (!asked && names.some((n) => n.name === word)) ? undefined : { from: before.length - word.length, names: [...new Map(names.map((n) => [n.name, n])).values()] };
 
   const whole = /^["']?([\w$.-]*)$/.exec(place.value)?.[1];
   if (keys[0] !== "config") {
@@ -105,11 +133,16 @@ export function offers(before: string, pipeline: Pipeline, fieldsOf: (step: stri
     const names: Offer[] = [];
     if (kind === "combine") for (const i of step.inputs) names.push(...fieldsOf(i.stage).filter((f) => readable(f.name)).map((f) => ({ ...told(f), name: `${i.role ?? i.stage}.${f.name}` })));
     else names.push(...arriving.filter((f) => readable(f.name)).map(told));
-    if (kind === "transform")
-      for (const line of place.above) {
-        const set = /^\s*(?:emit|let)\s+([A-Za-z_]\w*)\s*=/.exec(line)?.[1];
+    if (kind === "transform") {
+      const above = place.above.filter((l) => l.trim());
+      // A value that goes on here is not finished.
+      if (!/^\s*(emit|let|filter)\b/.test(lead)) above.pop();
+      for (const line of above) {
+        // The engine knows a field that is set here only in the next steps.
+        const set = /^\s*let\s+([A-Za-z_]\w*)\s*=/.exec(line)?.[1];
         if (set) names.push({ name: set, about: "set above" });
       }
+    }
     names.push(...pipeline.settings.map((s) => ({ name: `$vars.${s.name}`, about: "setting" })));
     // After the dot of a value comes a function.
     const dot = word.lastIndexOf(".");

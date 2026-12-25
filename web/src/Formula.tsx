@@ -38,31 +38,54 @@ export function useTry(run: Try | undefined, text: string | undefined, step: str
   return tried && tried.text === text && tried.run === run ? tried : undefined;
 }
 
-const names = (source: string) => new Set(source.replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g, " ").match(/[A-Za-z_]\w*/g) ?? []);
+const quiet = (source: string) => source.replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|#\d[^#\n]*#|#[^\n]*/g, " ");
+
+/** The fields that a formula reads, each with the input that it names. */
+export function reads(source: string): { of?: string; field: string }[] {
+  return [...quiet(source).matchAll(/(?<![\w.$])([A-Za-z_]\w*)(?:\s*\.\s*([A-Za-z_]\w*))?(?!\w)(\s*\()?/g)].flatMap(([, first, second, call]) => {
+    // A function of a value, or one without a value before it.
+    if (call) return second ? [{ field: first }] : [];
+    return second ? [{ of: first, field: second }] : [{ field: first }];
+  });
+}
 
 /** Whether a formula names something that may not arrive. */
-function strange(source: string, fields: Field[]) {
-  const bare = source.replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|#\d[^#\n]*#|#[^\n]*/g, " ");
+function strange(source: string, fields: Field[], settings: string[]) {
+  const bare = quiet(source);
+  if ([...bare.matchAll(/\$vars\.(\w+)/g)].some(([, name]) => !settings.includes(name))) return true;
   return [...bare.matchAll(/(?<![\w.$])[A-Za-z_]\w*(?!\w)(?!\s*\()/g)].some(([word]) => !reserved(word) && !fields.some((f) => f.name === word));
 }
 
-/** The first record, with the values that a formula reads and the one it gives. */
-function First({ record, source, name }: { record: Record_; source: string; name: string }) {
-  const used = names(source);
-  const read = (record.before_fields ?? []).flatMap((f, i) => (used.has(f) ? [{ f, v: record.before!.cells[i] }] : []));
-  const at = record.fields.indexOf(name);
-  const value = record.after.cells[at];
-  if (at < 0 || (typeof value === "object" && value && "missing" in value)) return null;
+type Reading = { /** The inputs of a look-up, by the names its formulas give them. */ inputs?: { name: string; stage: string }[]; /** Names that stand for something else by then. */ taken?: string[]; /** It makes groups, not records. */ group?: boolean };
+
+/** One of the first records, with the values that a formula reads, as far as
+ * they are known, and the one it gives. */
+function First({ records, source, name, inputs, taken = [], group }: Reading & { records: Record_[]; source: string; name: string }) {
+  const given = (r: Record_) => {
+    const value = r.after.cells[r.fields.indexOf(name)];
+    return value === undefined || (typeof value === "object" && value && "missing" in value) ? undefined : value;
+  };
+  const at = records.findIndex((r) => given(r) !== undefined);
+  if (at < 0) return null;
+  const record = records[at];
+  // A look-up tells only the values of the record that it is for.
+  const own = inputs?.filter((i) => i.stage === record.from);
+  const read = reads(source).flatMap(({ of, field }) => {
+    const i = record.before_fields?.indexOf(field) ?? -1;
+    if (i < 0 || (inputs ? own!.length !== 1 || of !== own![0].name : of || taken.includes(field))) return [];
+    return [{ f: of ? `${of}.${field}` : field, v: record.before!.cells[i] }];
+  });
+  const once = read.filter(({ f }, i) => read.findIndex((r) => r.f === f) === i);
   return (
     <span>
-      First record: {read.map(({ f, v }, i) => (
+      {at ? `${group ? "Group" : "Record"} ${at + 1}` : group ? "First group" : "First record"}: {once.map(({ f, v }, i) => (
         <span key={f}>
           {i > 0 && ", "}
           {f} <span className="code">{show(v)}</span>
         </span>
       ))}
-      {read.length > 0 && " gives "}
-      <strong className="code">{show(value)}</strong>
+      {once.length > 0 && " gives "}
+      <strong className="code">{show(given(record)!)}</strong>
     </span>
   );
 }
@@ -94,9 +117,11 @@ export function Formula({
   text: next,
   run,
   fine,
+  settings,
   placeholder,
   children,
-}: {
+  ...reading
+}: Reading & {
   label: string;
   value: string;
   onApply: (value: string) => void;
@@ -112,6 +137,8 @@ export function Formula({
   run?: Try;
   /** The pipeline has no problem without this value. */
   fine: boolean;
+  /** The names of the settings of the pipeline. */
+  settings: string[];
   placeholder?: string;
   children?: (value: string) => ReactNode;
 }) {
@@ -159,7 +186,7 @@ export function Formula({
   const apply = () => {
     if (live || now === value || bad) return;
     // A name that is not known here waits for the answer of the engine.
-    if (run && fine && draft !== undefined && !tried && strange(now, fields)) return setHeld(true);
+    if (run && fine && draft !== undefined && !tried && strange(now, fields, settings)) return setHeld(true);
     setHeld(false);
     onApply(now);
   };
@@ -178,7 +205,6 @@ export function Formula({
     });
   };
   const offered = fields.slice(0, all ? undefined : FEW);
-  const first = tried?.sample?.records[0];
   const halt = tried?.sample && stopped(tried.sample.stage);
   const told = !bad && (wrong ? (here ? wrong.says : fine && `This would stop the pipeline from running. ${wrong.says}`) : halt ? `${halt} ${cause(tried!.sample!.records.find((r) => r.after.detail)?.after.detail) ?? ""}` : "");
   return (
@@ -217,7 +243,7 @@ export function Formula({
         }}
       />
       <span id={`${id}-says`} role="status" className="says">
-        {bad && (now.trim() || !live) ? <span className="problem-text">{bad}</span> : told ? <span className="problem-text">{told}</span> : held ? <span className="hint">Checking this before it is applied…</span> : open && first ? <First record={first} source={now} name={name} /> : null}
+        {bad && (now.trim() || !live) ? <span className="problem-text">{bad}</span> : told ? <span className="problem-text">{told}</span> : held ? <span className="hint">Checking this before it is applied…</span> : open && tried?.sample ? <First records={tried.sample.records} source={now} name={name} {...reading} /> : null}
       </span>
       {children?.(now)}
       {open && (

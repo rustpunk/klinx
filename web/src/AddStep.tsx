@@ -189,6 +189,7 @@ export function AddStep(props: FormProps) {
             text={(next) => build(`cxl: |\n  emit ${nameable(out) ? out : "result"} = ${next.trim()}`)}
             run={props.run}
             fine={props.fine}
+            settings={pipeline.settings.map((s) => s.name)}
             placeholder={`${fields.find((f) => isNumber(f.type))?.name ?? "amount"} * 2`}
             onApply={setValue}
           />

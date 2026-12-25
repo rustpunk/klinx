@@ -501,15 +501,21 @@ export function Workbench({
     return (lines?.stages.find((s) => s.id === name)?.fields ?? []).filter((f) => !f.name.startsWith("$")).map((f) => ({ name: f.name, type: f.ty }));
   };
   /** What a word of the YAML is, if it is a field there. */
-  const about = async (name: string, word: string) => {
-    const known = [...(pipeline?.stages.find((s) => s.name === name)?.inputs ?? []).map((i) => i.stage), name].flatMap((s) => fieldsOf(s)).find((f) => f.name === word);
+  const about = async (name: string, word: string, of?: string) => {
+    const inputs = pipeline?.stages.find((s) => s.name === name)?.inputs ?? [];
+    // A look-up names the input that a field comes from. Alone, it is its own.
+    const from = pipeline?.stages.find((s) => s.name === name)?.kind === "combine" ? inputs.filter((i) => (i.role ?? i.stage) === of) : undefined;
+    if (of && !from?.length) return;
+    const known = [...(from ?? inputs).map((i) => i.stage), ...(of ? [] : [name])].flatMap((s) => fieldsOf(s)).find((f) => f.name === word);
     if (!known) return;
     const told = [known.type && (kindOf(known.type) ?? known.type), known.type?.endsWith("?") && "can be empty"].filter(Boolean).join(", ");
     const first =
       trial && !stale && counted.get(name)?.received
         ? await host.ask<Record_>(opened.document.id, trial, { record: { stage: name, id: 0 } }, []).catch(() => undefined)
         : undefined;
-    const [before, after] = [first?.before_fields?.indexOf(word) ?? -1, first?.fields.indexOf(word) ?? -1];
+    // The record that is looked up is not told, only the one it is for.
+    const arrived = from ? from.length === 1 && from[0].stage === first?.from && inputs.filter((i) => i.stage === first?.from).length === 1 : true;
+    const [before, after] = [arrived ? (first?.before_fields?.indexOf(word) ?? -1) : -1, of ? -1 : (first?.fields.indexOf(word) ?? -1)];
     const value = before >= 0 ? first!.before!.cells[before] : after >= 0 ? first!.after.cells[after] : undefined;
     return `${word}${told && `: ${told}`}${value === undefined ? "" : `. First record here: ${shownAs(value)}`}`;
   };
