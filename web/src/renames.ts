@@ -93,11 +93,20 @@ function inCxl(cxl: string, { from, to }: Rename, roles: { all: string[]; same: 
     if (m[0] !== from && m[0] !== to) continue;
     const before = cxl.slice(0, at);
     const after = cxl.slice(at + m[0].length);
-    const role = /([A-Za-z_$][\w$]*)\.$/.exec(before);
-    if (role ? !roles.same.includes(role[1]) || /[.$]$/.test(before.slice(0, role.index)) : before.endsWith(".") && !before.endsWith("..")) continue;
-    // A function, a key of a value in braces, or an input by that name.
-    if (/^\s*(\(|:(?!:))/.test(after) || (!role && roles.all.includes(m[0]) && after.startsWith("."))) continue;
-    const target = !role && /(^|[\s;{])emit\s+$/.test(before) && /^\s*=(?!=)/.test(after);
+    // A function, or a key of a value in braces.
+    if (/^\s*(\(|:(?!:))/.test(after)) continue;
+    const dotted = /(?<!\.)\.\s*$/.test(before);
+    const role = dotted ? /([\w$]+(?:\s*\.\s*[\w$]+)*)?\s*\.\s*$/.exec(before.slice(-300))?.[1] : undefined;
+    // A value that the run, the file or a variable holds is another one.
+    if (role?.startsWith("$") && !/^\$source\s*\./.test(role)) continue;
+    if (dotted && !roles.same.includes(role ?? "")) {
+      // The engine drops a word that is no input, and reads the field.
+      if (!roles.all.includes(role ?? "")) found.unsure = true;
+      continue;
+    }
+    // An input by that name.
+    if (!dotted && roles.all.includes(m[0]) && after.startsWith(".")) continue;
+    const target = !dotted && /(^|[\s;{])emit\s+$/.test(before) && /^\s*=(?!=)/.test(after);
     if (target && !targets) continue;
     if (m[0] === to) found.unsure = true;
     else found.places.push({ from: at, to: at + from.length, by: to });

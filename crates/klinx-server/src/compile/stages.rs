@@ -6,7 +6,9 @@ use clinker_plan::config::{
     CompileContext, NodeInput, OutputFormat, PipelineConfig, PipelineNode, SourceSchema,
 };
 use clinker_plan::plan::CompiledPlan;
-use klinx_core::pipeline_view::{PipelineView, StageView, derive_resolved_pipeline_view};
+use klinx_core::pipeline_view::{
+    Connection, PipelineView, StageView, derive_resolved_pipeline_view, loose_reads,
+};
 use klinx_core::snapshot::{include_schemas, needs_beside_files, schema_file};
 use klinx_core::{stage_search, sync};
 use serde::{Deserialize, Serialize};
@@ -360,6 +362,7 @@ impl Listed {
 /// Whether two plans have the same steps, fields and links between them, when
 /// each step either knows a renamed field by its old name or by its new one.
 fn only_renamed(was: &CompiledPlan, now: &CompiledPlan, renames: &[(String, String)]) -> bool {
+    let reads = loose_reads(now);
     let (was, now) = (
         derive_resolved_pipeline_view(was),
         derive_resolved_pipeline_view(now),
@@ -394,6 +397,16 @@ fn only_renamed(was: &CompiledPlan, now: &CompiledPlan, renames: &[(String, Stri
             return false;
         }
         names.push(here);
+    }
+    // A step that still asks for the old name, which its records no longer have,
+    // finds nothing there and says nothing.
+    let asks = |step: usize, field: &str| {
+        let of = reads.get(now.stages[step].id.as_str());
+        of.is_some_and(|names| names.contains(field))
+    };
+    let left_behind = |c: &Connection| names[c.from].keys().any(|old| asks(c.to, old));
+    if now.connections.iter().any(left_behind) {
+        return false;
     }
     let links = |view: &PipelineView, known: Option<&[BTreeMap<&str, &str>]>| {
         let name = |node: usize, field: &str| {
@@ -609,12 +622,12 @@ mod tests {
         };
         let list =
             |a: &str| format!("- {{name: {a}, type: string}}\n- {{name: b, type: string}}\n");
-        let kept = |draft: String| {
+        let kept_from = |saved: &str, draft: String| {
             let check = SchemaCheck {
                 target: "a.schema.yaml".into(),
                 draft: list("id"),
                 saved: [("a.schema.yaml".to_owned(), list("a"))].into(),
-                sources: vec![file("emit x = a", "a")],
+                sources: vec![file(saved, "a")],
                 drafts: [(0, draft)].into(),
                 renames: vec![("a".into(), "id".into())],
             };
@@ -622,12 +635,25 @@ mod tests {
             assert_eq!(found.was, None);
             (found.now.take().is_none(), found.kept)
         };
+        let kept = |draft: String| kept_from("emit x = a", draft);
         assert_eq!(kept(file("emit x = id", "id")), (true, Some(true)));
         // The value, the grouping, or a field of its own differs.
         assert_eq!(kept(file("emit x = b", "id")), (true, Some(false)));
         assert_eq!(kept(file("emit x = id", "b")), (true, Some(false)));
         assert_eq!(kept(file("emit y = id", "id")), (true, Some(false)));
         assert_eq!(kept(file("emit x = a", "id")), (false, None));
+        // The engine takes the old name behind any word, and finds nothing.
+        for left in [
+            "emit x = r.a",
+            "emit x = id\\nfilter not (r.a == \\\"1\\\")",
+        ] {
+            let left = format!("\"{left}\"");
+            assert_eq!(kept(file(&left, "id")), (true, Some(false)), "{left}");
+        }
+        assert_eq!(
+            kept_from("emit x = a.a", file("emit x = a.id", "id")),
+            (true, Some(true))
+        );
         assert_eq!(kept("nodes: [".into()), (false, None));
     }
 

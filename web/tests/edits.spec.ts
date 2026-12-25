@@ -1090,6 +1090,9 @@ test("a field gets its new name wherever a pipeline uses it, and nowhere else", 
   expect(stuck("{ cxl: filter level, x: *level }")).toEqual(["work"]);
   expect(stuck("{ cxl: filter level }", "two words")).toEqual([]);
   expect(stuck("{ cxl: filter level }")).toBeUndefined();
+  // The engine drops a word in front that is not an input, and reads the field.
+  for (const cxl of ["filter r.level > 3", "emit x = r.level + level", "emit x = (m.level ?? 0) + level", "filter not (r.level > 3)", "emit x = r . level", "emit x = $source.rows.level", "emit x = r.deep.level", "emit x = list[0].level"]) expect(stuck(`{ cxl: ${JSON.stringify(cxl)} }`), cxl).toEqual(["work"]);
+  for (const cxl of ["filter rows.level > 3", "filter $vars.level > level", "filter $doc.head.level > level", "emit x = r.level(1)"]) expect(stuck(`{ cxl: ${JSON.stringify(cxl)} }`), cxl).toBeUndefined();
 
   // An input takes values apart by the names in its files.
   const apart = "{ schema: f.schema.yaml, split_to_rows: [level, { field: level, position_column: nth }], split_values: [{ field: level, delimiter: level }] }";

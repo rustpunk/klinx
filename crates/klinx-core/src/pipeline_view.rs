@@ -995,6 +995,50 @@ pub fn derive_resolved_pipeline_view(plan: &clinker_plan::plan::CompiledPlan) ->
     resolved_view(plan, CompositionExits::Boundary)
 }
 
+/// The names that each step reads behind another word, as `value` in `r.value`.
+///
+/// Outside a Combine the engine drops that word and looks for the field alone,
+/// so nothing refuses a name that is no longer there. The names are those of
+/// every part behind the first one. A Combine is left out, because the words
+/// there are its inputs and the compiler checks them.
+pub fn loose_reads(
+    plan: &clinker_plan::plan::CompiledPlan,
+) -> std::collections::BTreeMap<String, std::collections::BTreeSet<String>> {
+    use clinker_plan::plan::execution::PlanNode;
+    let mut found = std::collections::BTreeMap::new();
+    for node in plan.dag().graph.node_weights() {
+        let programs: Vec<&cxl::typecheck::TypedProgram> = match node {
+            PlanNode::Transform {
+                resolved: Some(payload),
+                ..
+            } => std::iter::once(&payload.typed)
+                .chain(payload.log_conditions.iter().flatten())
+                .map(AsRef::as_ref)
+                .collect(),
+            PlanNode::Route {
+                branch_programs, ..
+            } => branch_programs.iter().map(AsRef::as_ref).collect(),
+            PlanNode::Aggregation { typed, .. } | PlanNode::Cull { typed, .. } => vec![typed],
+            PlanNode::Reshape { compiled_rules, .. } => (compiled_rules.iter())
+                .flat_map(|rule| {
+                    let made = rule.synth.iter().flat_map(|synth| &synth.overrides);
+                    std::iter::once(&rule.when)
+                        .chain(rule.set.iter().chain(made).map(|(_, program)| program))
+                })
+                .map(AsRef::as_ref)
+                .collect(),
+            _ => continue,
+        };
+        let mut reads = std::collections::HashSet::new();
+        for program in programs {
+            cxl::ast::program_support_into(&program.program, &mut reads);
+        }
+        let behind = (reads.iter()).flat_map(|name| name.split('.').skip(1).map(str::to_owned));
+        found.insert(node.name().to_owned(), behind.collect());
+    }
+    found
+}
+
 /// Preserve the consuming expression's role on composition exits for checked
 /// call-site traces. Input markers still identify composition boundaries.
 pub fn derive_call_site_view(plan: &clinker_plan::plan::CompiledPlan) -> PipelineView {
