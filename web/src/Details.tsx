@@ -9,7 +9,7 @@ import { driver, rewritten, unread } from "./pipeline";
 import type { Pipeline, Stage } from "./pipeline";
 import { Passing, passes } from "./Steps";
 import { useAnswer } from "./useRuns";
-import { count, doubt, fails, isDigits, isProblem, isQuiet, list, outcome, share, show, unit } from "./words";
+import { count, doubt, fails, isDigits, isProblem, isQuiet, list, outcome, share, kindOfCell, show, unit } from "./words";
 
 export type Filter = { id: string; label: string; clause: Clause };
 
@@ -608,7 +608,7 @@ export function Changes({
                       {x.was && x.now && x.was.key !== x.now.key && `${outcome(x.was, "")} → ${outcome(x.now, "")}`}
                       {x.cells?.map(([field, was, now]) => (
                         <span key={field}>
-                          {field} <span className="code">{show(was)}</span> → <span className="code">{show(now)}</span>
+                          {field} <span className="code">{show(was)}</span>{show(was) === show(now) && ` (${kindOfCell(was)})`} → <span className="code">{show(now)}</span>{show(was) === show(now) && ` (${kindOfCell(now)})`}
                         </span>
                       ))}
                       {!!x.more && <span>and {count(x.more)} more {x.more === 1 ? "field" : "fields"}</span>}

@@ -384,6 +384,36 @@ fn a_changed_rule_names_some_of_the_records_it_affects() {
 }
 
 #[test]
+fn another_source_with_the_same_fields_is_not_taken_for_a_renamed_one() {
+    let read = |name: &str, data: &str| {
+        let text = [
+            source(name, &[("k", "string"), ("v", "int")]),
+            step("next", name, "emit w = v"),
+            sink("report", "next"),
+        ];
+        run(&pipeline(&text.concat()), &[(name, data)])
+    };
+    let old = read("a", "k,v\nx,1\n");
+    let told = |new: &Capture| {
+        let effects = old.compare(new);
+        let next = (effects.as_array().unwrap().iter()).find(|e| e["stage"] == "next");
+        next.map(|e| e["examples"].clone())
+    };
+    let examples = told(&read("c", "k,v\nq,70\n")).unwrap();
+    let examples = examples.as_array().unwrap();
+    assert_eq!(examples.len(), 2);
+    assert_eq!(
+        (&examples[0]["of"], &examples[0]["was"]),
+        (&json!("c"), &json!(null))
+    );
+    assert_eq!(
+        (&examples[1]["of"], &examples[1]["now"]),
+        (&json!("a"), &json!(null))
+    );
+    assert_eq!(told(&read("c", "k,v\nx,1\n")), None);
+}
+
+#[test]
 fn records_that_begin_to_come_twice_are_not_said_to_be_gone() {
     let examples = |old: &Capture, new: &Capture, stage: &str| {
         let effects = old.compare(new);

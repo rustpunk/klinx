@@ -129,6 +129,17 @@ test("only names that the engine reads there are offered", () => {
   const windowed = read(FILE.replace("      cxl: |", "      analytic_window: { group_by: [shop] }\n      cxl: |"))!;
   expect(offers(FILE.slice(0, FILE.indexOf("emit code = ") + 12) + "s", windowed, fieldsOf, false)?.names.map((n) => n.name)).toEqual(["shop", "price", "$vars.limit"]);
   // Several lines of an expression in one of YAML.
+  // Names that an expression cannot read, also of settings.
+  const odd = read(FILE.replace("limit: {", "max-age: { type: int }\n    match: { type: int }\n    limit: {"))!;
+  expect(offers(FILE.slice(0, FILE.indexOf("emit code = ") + 12) + "$vars.", odd, fieldsOf, false)?.names.map((n) => n.name)).toEqual(["$vars.limit"]);
+  // A look-up knows no input there, and an envelope writes groups of settings.
+  expect(after('where: "a.shop == b.shop"', "\n      cxl: |\n        distinct by s")).toBeUndefined();
+  const framed = read(`${FILE}\n  - type: envelope\n    name: framed\n    body: clean\n    config: {}\n`)!;
+  const frame = (typed: string) => offers(`${FILE}\n  - type: envelope\n    name: framed\n    body: clean\n    config:\n${typed}`, framed, fieldsOf, false)?.names.map((n) => n.name);
+  expect(frame("      header:\n        Head: s")).toBeUndefined();
+  expect(frame("      header:\n        Head:\n          day: $v")).toEqual(["$vars.limit"]);
+  expect(frame("      footer:\n        End:\n          all: sum(p")).toEqual(["shop", "net"]);
+  expect(frame("      footer:\n        End: { all: sum(price), more: p")).toBeUndefined();
   // A comment is no part of a name or a kind.
   const noted = FILE.replace("- type: transform\n    name: clean", "- type: transform # tidy\n    name: clean # up").replace("type: aggregate", "type: 'aggregate' # sums");
   const inNoted = (upTo: string, typed: string, asked = false) => offers(noted.slice(0, noted.indexOf(upTo) + upTo.length) + typed, read(noted)!, fieldsOf, asked)?.names.map((n) => n.name);

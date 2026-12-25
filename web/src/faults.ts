@@ -69,19 +69,26 @@ export function namedAt(text: string, stage: Stage, { names, steps, any }: Fault
   // Texts and comments keep their length, so that places stay the same.
   const blank = (part: string) => " ".repeat(part.length);
   const word = new RegExp(`(?<![\\w.$])${names[0].replace(/[^\w]/g, "\\$&")}(?!\\w)`, "g");
+  let unclear = false;
   const all = expressions(stage.config).flatMap(({ from, to, style }) => {
     // Quotes around all of it are those of the YAML.
     const quote = style === "quoted" ? text[from] : "";
     const texts = quote === '"' ? /'[^'\n]*'|\\"(?:[^"\\\n]|\\[^"\n])*\\"/g : quote ? /"[^"\n]*"|''[^'\n]*''/g : /"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'/g;
     const code = text.slice(from, to).replace(texts, blank).replace(/#\d[^#\n]*#|(?<!\S)#.*$/gm, blank);
-    return [...code.matchAll(word)].flatMap((m) => {
+    // A value of a list has its name only inside its brackets. What stands
+    // there is right, and which of several other uses is meant is not known.
+    const bound = new RegExp(`(?:^|[\\s;{(\\[])(?:emit\\s+each|let|for)\\s+$`);
+    const given = [...code.matchAll(word)].some((m) => bound.test(code.slice(0, m.index)));
+    const uses = [...code.matchAll(word)].flatMap((m) => {
       const [before, after] = [code.slice(0, m.index), code.slice(m.index + m[0].length)];
       // The name that a value gets, or a key of a value in braces.
-      return (/(^|[\s;{])(emit|let)\s+$/.test(before) && /^\s*=(?!=)/.test(after)) || /^\s*:(?!:)/.test(after) ? [] : [from + m.index];
+      return bound.test(before) || (/(^|[\s;{])(emit|let)\s+$/.test(before) && /^\s*=(?!=)/.test(after)) || /^\s*:(?!:)/.test(after) ? [] : [from + m.index];
     });
+    unclear ||= given && uses.length > 1;
+    return uses;
   });
   // A use that may be right is not marked.
-  return any && all.length > 1 ? undefined : all[0];
+  return unclear || (any && all.length > 1) ? undefined : all[0];
 }
 
 /** What a message of the engine means for the pipeline, or its first line where

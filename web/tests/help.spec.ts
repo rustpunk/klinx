@@ -105,6 +105,11 @@ test("a problem is placed where the step uses the name", () => {
         emit both = { cxl: 1, other: cxl }
 `;
   expect(namedAt(block, read(block)!.stages[0], { says: "", names: ["cxl"] })).toBe(block.indexOf("cxl }"));
+  // Inside its brackets the name of a value is right.
+  const each = block.replace("emit both = { cxl: 1, other: cxl }", "emit each one in [1, 2] { emit part = one }\n        emit sum = one").replace("# it isn't cxl\n        ", "");
+  const marked = (text: string) => namedAt(text, read(text)!.stages[0], { says: "", names: ["one"] });
+  expect(marked(each)).toBeUndefined();
+  expect(marked(each.replace("part = one }", "part = 1 }"))).toBe(each.replace("part = one }", "part = 1 }").indexOf("one\n"));
   // It is not known which of several uses is wrong.
   const twice = text.replace("gross - tax", "gross - tax + gross");
   const [one] = read(twice)!.stages;

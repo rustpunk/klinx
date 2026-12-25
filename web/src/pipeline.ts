@@ -308,7 +308,9 @@ export function unread(stage: Stage) {
 
 export function setStatement(cxl: string, s: Statement, next: string | null) {
   const lines = cxl.split("\n");
-  lines.splice(s.from, s.to - s.from, ...(next === null ? [] : next.split("\n")));
+  // Spaces at the end are not part of what is edited, so they stay.
+  const end = /\s*$/.exec(lines[s.to - 1])![0];
+  lines.splice(s.from, s.to - s.from, ...(next === null ? [] : (next + end).split("\n")));
   return lines.join("\n");
 }
 

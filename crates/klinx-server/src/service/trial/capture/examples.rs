@@ -31,7 +31,7 @@ impl Capture {
             let (old, new) = (&self.levels[old], &draft.levels[new]);
             old.stage.kind == new.stage.kind
                 && old.stage.group_by == new.stage.group_by
-                && (old.stage.kind != Kind::Source || old.fields == new.fields)
+                && (old.stage.kind != Kind::Source || self.same_data(old, draft, new))
         };
         let (gone, new) = (only(self, draft), only(draft, self));
         let mut renamed = Renamed::default();
@@ -39,7 +39,10 @@ impl Capture {
             let was: Vec<_> = gone.iter().filter(|old| alike(**old, at)).collect();
             let Some(&&old) = was.first() else { continue };
             let name = draft.levels[at].stage.name.clone();
-            if was.len() == 1 && new.iter().filter(|n| alike(old, **n)).count() == 1 {
+            // A grouping of other records can have groups of the same names.
+            let same = draft.levels[at].stage.kind == Kind::Source
+                || Self::same_input(&self.levels[old], &draft.levels[at], &renamed.was);
+            if same && was.len() == 1 && new.iter().filter(|n| alike(old, **n)).count() == 1 {
                 let old = self.levels[old].stage.name.clone();
                 renamed.was.insert(name, old);
             } else {
@@ -49,6 +52,30 @@ impl Capture {
             }
         }
         renamed
+    }
+
+    /// Whether two sources read the same records, whatever they are called.
+    fn same_data(&self, old: &Level, draft: &Self, new: &Level) -> bool {
+        old.fields == new.fields
+            && old.events.len() == new.events.len()
+            && old.events.iter().zip(&new.events).all(|(a, b)| {
+                (old.fields.iter())
+                    .all(|f| self.cell(a, f).map(Cell::wire) == draft.cell(b, f).map(Cell::wire))
+            })
+    }
+
+    /// Whether two groupings that have another name read the same step.
+    fn same_input(old: &Level, new: &Level, was: &HashMap<String, String>) -> bool {
+        let of = |l: &Level, renamed: bool| {
+            let name = |name: &String| match was.get(name) {
+                Some(was) if renamed => was.clone(),
+                _ => name.clone(),
+            };
+            (l.stage.inputs.iter())
+                .map(|i| (name(&i.stage), i.port.clone(), i.lookup))
+                .collect::<Vec<_>>()
+        };
+        of(old, false) == of(new, true)
     }
 
     /// The record of a source, or the group, that a record was made from.

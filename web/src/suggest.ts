@@ -189,7 +189,9 @@ export function offers(before: string, pipeline: Pipeline, fieldsOf: (step: stri
   const arriving = kind === "source" ? fieldsOf(step.name) : step.inputs.flatMap((i) => fieldsOf(i.stage));
 
   const parent = keys.length > 2 ? keys.at(-2)! : "";
-  if (CXL.has(key) || GROUPS.has(parent) || BY_FIELD.has(parent)) {
+  // The header and footer that an envelope writes are groups of settings.
+  const framed = kind === "envelope" ? ["header", "footer"].find((k) => keys.lastIndexOf(k) === keys.length - 3) : undefined;
+  if (CXL.has(key) || framed || (GROUPS.has(parent) && kind !== "envelope") || BY_FIELD.has(parent)) {
     const quote = !block && /^["']/.exec(place.value)?.[0];
     const typed = quote === '"' ? place.value.slice(1).replace(/\\(.)/g, (_, c) => (c === "n" ? "\n" : c === "t" ? " " : c)) : quote ? place.value.slice(1).replaceAll("''", "'") : place.value;
     // One line of YAML can hold several of the expression.
@@ -214,12 +216,15 @@ export function offers(before: string, pipeline: Pipeline, fieldsOf: (step: stri
     if (/^\s*distinct\s*$/.test(now) || keyed(now)) return;
     // Outside its totals a group has only the values that make it.
     const by = at(step.config, kind === "cull" ? "partition_by" : "group_by");
-    const grouped = ((kind === "aggregate" && key === "cxl" && !/^\s*(let|filter)\b/.test(now)) || key === "drop_group_when") && !totalled(now);
+    const grouped = ((kind === "aggregate" && key === "cxl" && !/^\s*(let|filter)\b/.test(now)) || key === "drop_group_when" || framed === "footer") && !totalled(now);
     const repeats = /^\s*distinct\b/.test(now);
     // The engine reads no names given above beside a window.
     const windowed = !!at(step.config, "analytic_window");
     const fits = (f: Field) => nameable(f.name) && (!grouped || (by?.kind === "seq" && by.items.some((i) => i.value?.kind === "scalar" && i.value.value === f.name)));
-    if (kind === "combine") for (const i of step.inputs) names.push(...fieldsOf(i.stage).filter(fits).map((f) => ({ ...told(f), name: `${i.role ?? i.stage}.${f.name}` })));
+    // A header is written before any record has come, and a look-up can only
+    // tell its own names apart for repeats.
+    if (framed === "header" || (kind === "combine" && repeats)) names.length = 0;
+    else if (kind === "combine") for (const i of step.inputs) names.push(...fieldsOf(i.stage).filter(fits).map((f) => ({ ...told(f), name: `${i.role ?? i.stage}.${f.name}` })));
     else names.push(...arriving.filter(fits).map(told));
     // A name may be complete although it cannot be used here.
     const known = [...arriving.map((f) => f.name), ...[...now.matchAll(/\bfor\s+([A-Za-z_]\w*)/g)].map((m) => m[1])];
@@ -231,7 +236,7 @@ export function offers(before: string, pipeline: Pipeline, fieldsOf: (step: stri
       // what is named between the braces of a list only there.
       if (!grouped && !windowed && how !== "emit" && reaches([...above.slice(i), now].join("\n"), how !== "let")) names.push({ name: each, about: "set above" });
     });
-    if (!grouped && !repeats) names.push(...pipeline.settings.map((s) => ({ name: `$vars.${s.name}`, about: "setting" })));
+    if (!grouped && !repeats && framed !== "footer") names.push(...pipeline.settings.filter((s) => nameable(s.name)).map((s) => ({ name: `$vars.${s.name}`, about: "setting" })));
     // After the dot of a value comes a function.
     const dot = word.lastIndexOf(".");
     return dot < 0 ? answer(word, names, known) : answer(word, names.filter((n) => n.name.startsWith(word.slice(0, dot + 1))));

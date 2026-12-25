@@ -301,6 +301,8 @@ test("renaming a field keeps the comments and layout of its value", () => {
   expect(first.body).toBe("if n > 3\n    # big ones\n    then 'big'\n  else 'small'");
   expect(rename(cxl, first, "scale")).toBe(cxl.replace("size", "scale"));
   expect(setStatement(cxl, first, `emit size = ${first.body}`)).toBe(cxl);
+  // Spaces at the end of its line stay.
+  expect(setStatement("emit a = 1 \t\nemit b = 2", statements("emit a = 1 \t\nemit b = 2")[0], "emit a = 3")).toBe("emit a = 3 \t\nemit b = 2");
 });
 
 test("text in a condition means the same after an edit", () => {

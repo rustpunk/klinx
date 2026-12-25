@@ -362,6 +362,10 @@ export function show(cell: Cell): string {
   return "not set";
 }
 
+/** What kind of value it is, where two of them look the same. */
+export const kindOfCell = (cell: Cell) =>
+  cell === null || (typeof cell === "object" && "missing" in cell) ? "no value" : typeof cell === "string" ? "text" : "n" in cell ? "number" : "b" in cell ? "true or false" : "list or group";
+
 export const isQuiet = (cell: Cell) =>
   cell === null || cell === "" || (typeof cell === "object" && "missing" in cell);
 
