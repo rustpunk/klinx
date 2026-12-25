@@ -3526,8 +3526,15 @@ fn journeys(summary: &Value) -> Vec<(u64, String)> {
         .collect()
 }
 
+/// What became of the records when some record or group was rejected.
+fn rejected(mut ends: Value) -> Value {
+    ends["stopped"] = true.into();
+    ends
+}
+
+/// What became of the records when none was rejected.
 fn ends(records: u64, through: u64, unmatched: u64, lost: u64, clean: bool) -> Value {
-    json!({"records": records, "through": through, "unmatched": unmatched, "lost": lost, "clean": clean})
+    json!({"records": records, "through": through, "unmatched": unmatched, "lost": lost, "stopped": false, "clean": clean})
 }
 
 #[test]
@@ -3609,7 +3616,7 @@ fn a_journey_tells_problems_and_does_not_count_records_that_are_only_looked_up()
     );
     let trouble: Vec<_> = (0..3).map(|i| told["list"][i]["trouble"] == true).collect();
     assert_eq!(trouble, [false, true, true]);
-    assert_eq!(all["ends"], ends(4, 3, 1, 0, false));
+    assert_eq!(all["ends"], rejected(ends(4, 3, 1, 0, false)));
     let supply: Vec<_> = (0..5).map(|i| all["stages"][i]["supply"] == true).collect();
     assert_eq!(supply, [false, true, true, false, false]);
 }
@@ -3654,7 +3661,7 @@ fn a_problem_is_listed_however_many_other_journeys_are_larger() {
         .summary(&[])
         .unwrap();
     assert_eq!(all["journeys"]["all"], 71);
-    assert_eq!(all["ends"], ends(141, 140, 0, 0, false));
+    assert_eq!(all["ends"], rejected(ends(141, 140, 0, 0, false)));
     let list = all["journeys"]["list"].as_array().unwrap();
     assert_eq!(list.len(), 60);
     assert_eq!(list.iter().filter(|j| j["trouble"] == true).count(), 1);
@@ -3705,7 +3712,7 @@ fn a_group_that_stops_takes_its_records_with_it() {
         .unwrap();
     // Group y stopped and group z was filtered out.
     is(&all, "out", &[("written", 1)]);
-    assert_eq!(all["ends"], ends(4, 2, 0, 0, false));
+    assert_eq!(all["ends"], rejected(ends(4, 2, 0, 0, false)));
 }
 
 #[test]
@@ -3727,7 +3734,7 @@ fn records_that_cannot_be_followed_are_not_said_to_have_gone_through() {
     )
     .summary(&[])
     .unwrap();
-    assert_eq!(all["ends"], ends(4, 0, 0, 4, false));
+    assert_eq!(all["ends"], rejected(ends(4, 0, 0, 4, false)));
     let list = all["journeys"]["list"].as_array().unwrap();
     assert!(list.iter().all(|j| j["sure"] == false));
 }
@@ -3777,7 +3784,7 @@ fn a_problem_beside_the_records_that_went_through_is_not_hidden() {
     )
     .summary(&[])
     .unwrap();
-    assert_eq!(all["ends"], ends(2, 2, 0, 0, false));
+    assert_eq!(all["ends"], rejected(ends(2, 2, 0, 0, false)));
 
     // One of two rows that x matches gives no result.
     let all = run(
@@ -3786,7 +3793,7 @@ fn a_problem_beside_the_records_that_went_through_is_not_hidden() {
     )
     .summary(&[])
     .unwrap();
-    assert_eq!(all["ends"], ends(2, 2, 0, 0, false));
+    assert_eq!(all["ends"], rejected(ends(2, 2, 0, 0, false)));
     let list = all["journeys"]["list"].as_array().unwrap();
     assert!(
         list.iter()

@@ -78,23 +78,39 @@ test("lines take only the connections that records took", () => {
 });
 
 test("the headline claims no more than is known", () => {
-  const ends = (records: number, through: number, unmatched: number, lost: number, clean: boolean): Ends => ({ records, through, unmatched, lost, clean });
-  for (const [facts, says] of [
+  const ends = (records: number, through: number, unmatched: number, lost: number, clean: boolean, stopped = false): Ends => ({ records, through, unmatched, lost, stopped, clean });
+  const plain = [step("orders", "source", [], [outcome("ok", 4)])];
+  const only = (kind: string) => [step("priced", "combine", [], [outcome("x", 1, kind)])];
+  const cases: [Ends, string, Counted[]?][] = [
     [ends(4, 4, 0, 0, true), "All 4 records go through without a problem"],
     [ends(1, 1, 0, 0, true), "The record goes through without a problem"],
     [ends(4, 2, 0, 0, true), "2 of 4 records go through"],
-    [ends(4, 4, 0, 0, false), "4 records go through, but priced had problems"],
+    [ends(4, 4, 0, 0, false, true), "4 records go through, but records stopped at priced and found no match at priced"],
+    [ends(4, 3, 1, 0, false, true), "3 of 4 records go through, 1 of them without a match, but records stopped at priced"],
     [ends(4, 4, 1, 0, false), "4 records go through, 1 of them without a match"],
-    [ends(4, 0, 0, 4, false), "4 records were read, and they cannot be followed to the end"],
+    [ends(4, 1, 0, 3, false, true), "4 records were read, and 3 of them cannot be followed to the end. Records stopped at priced and found no match at priced"],
+    [ends(2, 1, 0, 0, false, true), "1 of 2 records goes through, but records were rejected", plain],
+    [ends(2, 1, 0, 0, false, true), "1 of 2 records goes through, but records stopped at priced", only("stopped")],
+    [ends(2, 1, 0, 0, false), "1 of 2 records goes through, but records found no match at priced", only("unmatched")],
+    [ends(2, 2, 0, 0, false), "2 records go through, but it is not certain that nothing went wrong", plain],
+    [ends(4, 0, 0, 4, true), "4 records were read, and they cannot be followed to the end"],
     [ends(4, 1, 0, 3, true), "4 records were read, and 3 of them cannot be followed to the end"],
     [ends(0, 0, 0, 0, true), "No records were read"],
-  ] as const)
-    expect(whole(facts, stages)).toBe(says);
+  ];
+  // Where a problem is only possible beside the numbers, the steps say so.
+  for (const [facts, says, at] of cases) expect(whole(facts, at ?? (facts.clean ? plain : stages))).toBe(says);
   // A way that leaves something open is not called free of problems.
   const [open] = tell([{ ...journeys[0], sure: false }], stages);
   expect(open.says(3)).toBe("3 records go to out");
   const [lost] = tell([way(3, [["orders", "ok"], ["priced", null]])], stages);
-  expect(lost.says(3)).toBe("3 records go to priced, and cannot be followed past it");
+  expect(lost.says(3)).toBe("3 records go to priced, and cannot be followed past priced");
+  // Copies that go on elsewhere are not passed over.
+  const branch = [stages[0], step("few", "transform", ["orders"], [outcome("no", 2, "left_out", true), outcome("bad", 2, "stopped", true)]), step("m", "merge", ["orders"], [])];
+  const [left, stopped] = tell([way(2, [["orders", "ok"], ["few", "no"], ["m", null]]), way(2, [["orders", "ok"], ["few", "bad"], ["m", null]])], branch);
+  expect(left.where).toContain("but also not followed past m");
+  expect(left.says(2)).toBe("2 records are left out at few, but also go to m, and cannot be followed past m");
+  expect(stopped.where).toContain("but also not followed past m");
+  expect(stopped.says(2)).toContain("but also go to m, and cannot be followed past m");
 });
 
 const bar = (page: Page) => page.getByRole("region", { name: "Journeys" });

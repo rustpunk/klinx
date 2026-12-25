@@ -276,6 +276,8 @@ pub(super) struct Ends {
     unmatched: u64,
     /// Did not, as far as is known, but they cannot be followed to the end.
     lost: u64,
+    /// Some record or group anywhere was rejected.
+    stopped: bool,
     /// No record anywhere was rejected or found no match, and that is certain.
     clean: bool,
 }
@@ -329,6 +331,7 @@ impl Ends {
             }
         }
         let mut ends = Self {
+            stopped: !capture.stops.is_empty(),
             clean: capture.stops.is_empty()
                 && levels.iter().all(|l| l.seen)
                 && (levels.iter()).all(|l| {

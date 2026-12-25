@@ -212,7 +212,7 @@ export function Steps({
                         <div className="outcomes quiet">{mark?.idle ?? (empty ? "The run failed before this was finished." : "")}</div>
                       )}
                       {c && record && !on && <Made stage={c} record={record} />}
-                      {c && s.kind === "aggregate" && !!c.out && !filtered && !failed && <p className="hint">{became(c)}</p>}
+                      {c && s.kind === "aggregate" && c.kind === "aggregate" && !!c.out && !filtered && !failed && <p className="hint">{became(c)}</p>}
                       {c && doubt(c) && !empty && <p className="hint">{doubt(c)}</p>}
                       {mark?.problem && <p className="stage-problem">{mark.problem}</p>}
                       {path && passes(path, s) && <Passing path={path} stage={s} />}

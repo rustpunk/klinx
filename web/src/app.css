@@ -348,7 +348,7 @@ dialog::backdrop { background: oklch(0 0 0 / 0.45); }
   .columns > :first-child { padding: 0; }
   .stage-head { grid-template-columns: minmax(0, 1fr); padding-right: 14px; }
   .stage-name { padding: 14px 0 0; }
-  .stage-name small, .out > span:only-child { display: none; }
+  .out > span:only-child { display: none; }
   .happened { padding: 0 0 10px; }
   .counts { gap: 0 14px; }
   .out { padding: 0 0 10px; text-align: left; }

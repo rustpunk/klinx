@@ -124,6 +124,8 @@ export type Ends = {
   unmatched: number;
   /** Not known to have reached one, because they cannot be followed that far. */
   lost: number;
+  /** Some record or group was rejected at some step. */
+  stopped: boolean;
   /** Nothing went wrong with any record at any step, and that is certain. */
   clean: boolean;
 };

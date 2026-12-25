@@ -319,6 +319,8 @@ export function Workbench({
     if (stale || !result?.ends || !stages) return;
     if (!active.length) return whole(result.ends, stages);
     if (!journeys) return "Only the records that fit your conditions";
+    // Records of a journey that is not listed can fit too, unless one was chosen.
+    if (picked === undefined && journeys.all > journeys.list.length) return "Only the records that fit your conditions";
     const fit = journeys.list.map((j, i) => ({ told: told[i], n: j.shown })).filter((j) => j.n !== 0);
     if (fit.length === 1 && fit[0].n !== null) return fit[0].told.says(fit[0].n);
     return "Only the records that fit your conditions";
