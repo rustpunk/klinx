@@ -716,8 +716,17 @@ pub(super) fn list(
 ) -> std::result::Result<serde_json::Value, Error> {
     let page = with(checkout, read, |index, pipeline| {
         Ok(index.page(pipeline, query))
-    })?;
-    Ok(page.unwrap_or_else(|| json!({ "pipeline": null })))
+    });
+    if let Err(Error::InvalidRequest) = page
+        && let Some((root, _)) = find(checkout, &checkout.document.path)?
+    {
+        let text = (checkout.store).text(&format!("{root}clinker.toml"), MAX_SETTINGS)?;
+        if let Err(problem) = toml::from_str::<toml::Value>(&text) {
+            let stopped = format!("clinker.toml has a problem. {problem}");
+            return Ok(json!({ "pipeline": null, "stopped": stopped }));
+        }
+    }
+    Ok(page?.unwrap_or_else(|| json!({ "pipeline": null })))
 }
 
 /// What a channel changes for the open pipeline, by its own files. `shared`
@@ -1931,6 +1940,11 @@ mod tests {
             let stopped = few.page(json!({})).0["stopped"].take();
             assert!(stopped.as_str().unwrap().contains(reason), "{stopped}");
         }
+        few.write("clinker.toml", &format!("{settings}t00000 = \"twice\"\n"));
+        let page = few.page(json!({})).0;
+        let stopped = page["stopped"].as_str().unwrap();
+        assert!(stopped.contains("duplicate key"), "{stopped}");
+        assert!(page["pipeline"].is_null());
         // Klinx does not look at these, so it cannot tell.
         for more in [
             "[catalog.rules]\nr = \"/etc/hostname\"\n",
