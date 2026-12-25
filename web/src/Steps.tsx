@@ -8,7 +8,7 @@ import type { Path } from "./lineage";
 import type { Pipeline, Stage } from "./pipeline";
 import { Strands } from "./Strands";
 import { draw } from "./strands";
-import { LOST, became, count, does, doubled, doubt, isProblem, isQuiet, show, repeated, tally } from "./words";
+import { LOST, absent, became, count, does, doubled, doubt, isProblem, isQuiet, show, repeated, tally } from "./words";
 
 const LANE = 18;
 const x = (lane: number) => 17 + lane * LANE;
@@ -162,7 +162,8 @@ export function Steps({
     const alike = (s: Stage, i: number) => stages[i]?.name === s.name && reads(stages[i].inputs) === reads(s.inputs);
     return journeys?.list.length && counted.size === pipeline.stages.length && pipeline.stages.every(alike) ? draw(stages, journeys.list, narrow) : undefined;
   }, [pipeline, counted, journeys, narrow]);
-  const copies = useMemo(() => repeated([...counted.values()]), [counted]);
+  const copies = useMemo(() => repeated([...counted.values()], failed), [counted, failed]);
+  const nobody = absent([...counted.values()], failed, copies);
   const list = useRef<HTMLOListElement>(null);
   useEffect(() => {
     const row = list.current?.querySelector<HTMLElement>("li[data-on] .stage-head");
@@ -225,7 +226,7 @@ export function Steps({
                       {path && passes(path, s) && <Passing path={path} stage={s} />}
                     </div>
                     <span className="out">
-                      {!c || empty || lost ? "" : none ? <span><span aria-hidden="true">–</span><span className="visually-hidden">None of the chosen records came here</span></span> : <span>{count(c.out)}<span className="visually-hidden"> went on</span></span>}
+                      {!c || empty || lost ? "" : none ? <span><span aria-hidden="true">–</span><span className="visually-hidden">{nobody}</span></span> : <span>{count(c.out)}<span className="visually-hidden"> went on</span></span>}
                       {c && was !== undefined && was !== c.out && <small>was {count(was)}</small>}
                     </span>
                   </div>

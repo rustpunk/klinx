@@ -184,8 +184,9 @@ export function outcome(o: Outcome, kind: string): string {
 }
 
 /** Stages where one record can be counted several times: where it goes several
- * ways, finds several matches or becomes several records, and wherever its copies go from there. */
-export function repeated(stages: Counted[]): Set<string> {
+ * ways, finds several matches or becomes several records, and wherever its copies go from there.
+ * `failed` says that the run ended early. */
+export function repeated(stages: Counted[], failed = false): Set<string> {
   const reads = new Map(stages.map((s) => [s.name, s.inputs.filter((i) => !i.lookup)]));
   const kinds = new Map(stages.map((s) => [s.name, s.kind]));
   const readers = new Map<string, number>();
@@ -201,8 +202,10 @@ export function repeated(stages: Counted[]): Set<string> {
     return met;
   };
   const found = new Set<string>();
-  for (const { name, kind, received, outcomes } of stages) {
-    if (kind !== "source" && kind !== "aggregate" && outcomes.reduce((n, o) => n + o.total, 0) > received) found.add(name);
+  for (const { name, kind, received, outcomes, seen } of stages) {
+    // Records that are not counted can hide copies that are.
+    const hides = (failed || !seen) && !["source", "aggregate", "merge", "sink"].includes(kind);
+    if (hides || (kind !== "source" && kind !== "aggregate" && outcomes.reduce((n, o) => n + o.total, 0) > received)) found.add(name);
     const met = new Set<string>();
     for (const i of reads.get(name)!)
       for (const s of through(i.stage)) {
@@ -238,20 +241,28 @@ export function tally(o: Outcome, { kind }: Counted, filtered: boolean, twice = 
 }
 
 /** How many of the records that were read are chosen, where that is known.
- * `at` names the steps that the conditions are about. */
-export function chosen(stages: Counted[], at: string[] = []): { shown: number; total: number } | undefined {
+ * `at` names the step of each condition, and `copies` those where one record can be counted several times. */
+export function chosen(stages: Counted[], at: string[] = [], copies = new Set<string>()): { shown: number; total: number } | undefined {
   const sum = (of: Counted[], key: "shown" | "total") => of.flatMap((s) => s.outcomes).reduce((n, o) => n + o[key], 0);
   const read = stages.filter((s) => s.kind === "source" && !s.supply);
-  // Nothing fits if nothing does there, also where the way back is not known.
-  if (stages.some((s) => at.includes(s.name) && s.followed !== false && sum([s], "total") && !sum([s], "shown"))) return { shown: 0, total: sum(read, "total") };
-  if (read.some((s) => s.followed === false)) return;
+  const known = read.every((s) => s.followed !== false);
   const shown = sum(read, "shown");
+  if (known && shown) return { shown, total: sum(read, "total") };
+  // Nothing fits if nothing does there, also where the way back is not known.
+  // Several conditions can each fit another copy of one record.
+  if (stages.some((s) => at.includes(s.name) && (at.length === 1 || !copies.has(s.name)) && s.followed !== false && sum([s], "total") && !sum([s], "shown"))) return { shown: 0, total: sum(read, "total") };
+  if (!known) return;
   // Records that are only looked up can be chosen too.
-  if (!shown && sum(stages, "shown")) return;
+  if (sum(stages, "shown")) return;
   return { shown, total: sum(read, "total") };
 }
 
 export const LOST = "Records cannot be followed here from these conditions.";
+
+/** What a step without any chosen record says. One can have come there without
+ * being counted if the run ended early, a step could not count all of its records
+ * or each condition fits another copy of it. */
+export const absent = (stages: Counted[], failed: boolean, copies: Set<string>) => (failed || copies.size || stages.some((s) => !s.seen) ? "None of the chosen records is counted here." : "None of the chosen records came here.");
 
 /** Why the counts of a stage are not the whole story, if they are not. */
 export const doubt = (c: Pick<Counted, "seen" | "varies" | "by_time">) =>

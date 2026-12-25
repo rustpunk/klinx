@@ -5,7 +5,7 @@ import { chosen, count } from "./words";
 
 /** Which records the numbers are about, with the way back to all of them. It
  * keeps its place without a choice, so that it moves nothing when it comes. */
-export function Choice({ filters, stages, failed, hint, onRemove, onClear }: { filters: Filter[]; stages?: Counted[]; failed: boolean; hint: boolean; onRemove: (filter: Filter) => void; onClear: () => void }) {
+export function Choice({ filters, stages, copies, failed, hint, onRemove, onClear }: { filters: Filter[]; stages?: Counted[]; copies: Set<string>; failed: boolean; hint: boolean; onRemove: (filter: Filter) => void; onClear: () => void }) {
   const bar = useRef<HTMLDivElement>(null);
   const all = useRef<HTMLParagraphElement>(null);
   const back = useRef<HTMLButtonElement>(null);
@@ -40,7 +40,7 @@ export function Choice({ filters, stages, failed, hint, onRemove, onClear }: { f
         All records are shown.{hint && " Choose a number to see only those records."}
       </p>
     ) : null;
-  const found = stages && chosen(stages, filters.map((f) => f.clause.stage));
+  const found = stages && chosen(stages, filters.map((f) => f.clause.stage), copies);
   const several = filters.length > 1;
   const unfinished = failed && filters.some((f) => !stages?.find((s) => s.name === f.clause.stage)?.outcomes.some((o) => o.total));
   const says = !stages

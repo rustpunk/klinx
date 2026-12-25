@@ -12,7 +12,7 @@ import type { Pipeline } from "./pipeline";
 import { LOST, doubled, doubt, isProblem, repeated, tally } from "./words";
 
 export type Problem = { from: number; to: number; message: string };
-type Notes = { selected: string; pipeline?: Pipeline; counted: Map<string, Counted>; stale: boolean; problems: Problem[] };
+type Notes = { selected: string; pipeline?: Pipeline; counted: Map<string, Counted>; stale: boolean; failed: boolean; problems: Problem[] };
 
 /** The same counts as in Steps, above each stage of the file. */
 class CountsWidget extends WidgetType {
@@ -65,10 +65,10 @@ const marks = StateField.define<DecorationSet>({
   provide: (f) => EditorView.decorations.from(f),
 });
 
-function decorate(state: EditorState, { selected, pipeline, counted, stale, problems }: Notes) {
+function decorate(state: EditorState, { selected, pipeline, counted, stale, failed, problems }: Notes) {
   const found: { from: number; to: number; deco: Decoration }[] = [];
   const doc = state.doc;
-  const copies = repeated([...counted.values()]);
+  const copies = repeated([...counted.values()], failed);
   for (const s of pipeline?.stages ?? []) {
     // Lines, because the editor counts a Windows line ending as one unit.
     if (s.lastLine > doc.lines) continue;
@@ -202,10 +202,10 @@ export function YamlPane({
     });
   }, [text]);
 
-  const { selected, pipeline, counted, stale, problems } = notes;
+  const { selected, pipeline, counted, stale, failed, problems } = notes;
   useEffect(() => {
-    view.current!.dispatch({ effects: setNotes.of({ selected, pipeline, counted, stale, problems }) });
-  }, [text, selected, pipeline, counted, stale, problems]);
+    view.current!.dispatch({ effects: setNotes.of({ selected, pipeline, counted, stale, failed, problems }) });
+  }, [text, selected, pipeline, counted, stale, failed, problems]);
 
   useEffect(() => {
     const editor = view.current!;

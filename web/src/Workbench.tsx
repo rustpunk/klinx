@@ -309,7 +309,7 @@ export function Workbench({
   );
 
   const journeys = result?.journeys ?? undefined;
-  const copies = useMemo(() => repeated(stages ?? []), [stages]);
+  const copies = useMemo(() => repeated(stages ?? [], !!failure), [stages, failure]);
   const told = useMemo(() => (journeys && stages ? tell(journeys.list, stages) : []), [journeys, stages]);
   const picked = active.length === 1 && "journey" in active[0].clause ? active[0].clause.journey : undefined;
   const follows = active.some((f) => "record" in f.clause);
@@ -322,7 +322,7 @@ export function Workbench({
     // The numbers of another version are no result of this one.
     if (stale || !result?.ends || !stages) return;
     if (!filtered) return whole(result.ends, stages);
-    const some = chosen(stages, active.map((f) => f.clause.stage))?.shown;
+    const some = chosen(stages, active.map((f) => f.clause.stage), copies)?.shown;
     const those = some ? `The ${some === 1 ? "record" : `${count(some)} records`} you chose` : some === 0 ? "No records fit" : "Only the records you chose";
     if (!journeys) return those;
     // Records of a journey that is not listed can fit too, unless one was chosen.
@@ -684,7 +684,7 @@ export function Workbench({
         )}
         {stages && !journeys && !failure && !broken && !withheld && (view === "steps" || view === "graph") && <p className="hint more">The journeys of these records take too much room to list.</p>}
         {listing && shown && (
-          <Choice filters={active} stages={fitting?.stages} failed={!!failure} hint={!broken && (!failure || [...counted.values()].some((c) => c.outcomes.some((o) => o.total))) && !withheld && view !== "yaml"} onRemove={toggle} onClear={() => setFilters([])} />
+          <Choice filters={active} stages={fitting?.stages} copies={copies} failed={!!failure} hint={!broken && (!failure || [...counted.values()].some((c) => c.outcomes.some((o) => o.total))) && !withheld && view !== "yaml"} onRemove={toggle} onClear={() => setFilters([])} />
         )}
         <div className="controls">
           {listing && here && shown && (
@@ -815,6 +815,8 @@ export function Workbench({
                 counted={failure ? new Map([...counted].filter(([, c]) => c.outcomes.some((o) => o.total))) : counted}
                 filtered={filtered}
                 stale={stale && !!shown}
+                failed={!!failure}
+                copies={copies}
                 selected={stage.name}
                 marks={marks}
                 fieldsOf={fieldsOf}
@@ -841,6 +843,7 @@ export function Workbench({
                 pipeline={parsed}
                 counted={finished}
                 stale={stale}
+                failed={!!failure}
                 problems={problems}
               />
             </main>

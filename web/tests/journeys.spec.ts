@@ -1,12 +1,12 @@
 import type { Page } from "@playwright/test";
 import type { Counted, Ends, Journey } from "../src/api";
 import { draw, unitFor } from "../src/strands";
-import { chosen, doubled, repeated, tally, tell, whole } from "../src/words";
+import { absent, chosen, doubled, repeated, tally, tell, whole } from "../src/words";
 import { expect, test } from "./server";
 
 const outcome = (key: string, total: number, kind = "passed", ends = false) => ({ key, kind, total, shown: total, ends });
 const step = (name: string, kind: string, inputs: string[], outcomes: object[], more: object = {}) =>
-  ({ name, kind, inputs: inputs.map((stage) => ({ stage, port: null, lookup: false })), outcomes, out: 0, supply: false, ...more }) as unknown as Counted;
+  ({ name, kind, inputs: inputs.map((stage) => ({ stage, port: null, lookup: false })), outcomes, out: 0, seen: true, supply: false, ...more }) as unknown as Counted;
 const way = (count: number, steps: [string, string | null][], trouble = false) => ({ key: steps.map((s) => s.join()).join(), start: steps[0][0], count, shown: count, trouble, sure: true, way: steps }) as Journey;
 
 const stages = [
@@ -225,6 +225,11 @@ test("copies are known wherever they go", () => {
   // One record can become several in a calculation.
   const lists = [at("a", "source", [], 1), at("each", "transform", [["a", null]], 3, 1), at("out", "sink", [["each", null]], 3)];
   expect([...repeated(lists)]).toEqual(["each", "out"]);
+  // Records that are not counted can hide them.
+  const pairs = [at("a", "source", [], 2), at("found", "combine", [["a", null]], 2), at("all", "merge", [["found", null]], 2), at("sums", "aggregate", [["all", null]], 1, 2)];
+  expect([...repeated(pairs)]).toEqual([]);
+  expect([...repeated(pairs, true)]).toEqual(["found", "all"]);
+  expect([...repeated(pairs.map((s) => ({ ...s, seen: s.name !== "found" })))]).toEqual(["found", "all"]);
 });
 
 test("a group stops copies, but its groups are others", () => {
@@ -243,6 +248,21 @@ test("nothing fits where nothing does at the step of the condition", () => {
   expect(chosen([lost, sums], ["sums"])).toEqual({ shown: 0, total: 4 });
   expect(chosen([lost, sums], ["a"])).toBeUndefined();
   expect(chosen([lost, { ...sums, outcomes: [outcome("groups", 3, "groups") as Counted["outcomes"][number]] }], ["sums"])).toBeUndefined();
+  // Each of two conditions can fit another copy of the same record.
+  const read = step("a", "source", [], [{ ...outcome("ok", 3), shown: 1 }]);
+  const found = step("c", "combine", ["a"], [{ ...outcome("matched", 3), shown: 0 }]);
+  const copies = new Set(["c"]);
+  expect(chosen([read, found], ["c", "c"], copies)).toEqual({ shown: 1, total: 3 });
+  expect(chosen([lost, found], ["c", "c"], copies)).toBeUndefined();
+  expect(chosen([lost, found], ["c"], copies)).toEqual({ shown: 0, total: 4 });
+});
+
+test("a chosen record may have come where none is counted", () => {
+  const a = step("a", "source", [], [outcome("ok", 3)]);
+  expect(absent([a], false, new Set())).toBe("None of the chosen records came here.");
+  expect(absent([a], true, new Set())).toBe("None of the chosen records is counted here.");
+  expect(absent([a, { ...a, seen: false }], false, new Set())).toBe("None of the chosen records is counted here.");
+  expect(absent([a], false, new Set(["c"]))).toBe("None of the chosen records is counted here.");
 });
 
 test("a number of groups is not taken for one of records", () => {
