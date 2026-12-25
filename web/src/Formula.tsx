@@ -22,7 +22,9 @@ export function useTry(run: Try | undefined, text: string | undefined, step: str
         .then((r) => {
           if (stop.signal.aborted) return;
           if ("sample" in r) return setTried({ text, run, sample: r.sample });
-          setTried({ text, run, refused: typeof r.refused === "object" && "invalid" in r.refused ? r.refused.invalid : undefined });
+          const why = typeof r.refused === "object" && "invalid" in r.refused ? r.refused.invalid : undefined;
+          // Data that cannot be prepared says nothing about the draft.
+          setTried({ text, run, refused: why && !why.startsWith("The test ") ? why : undefined });
         })
         // Without an answer the form works as it does without test runs.
         .catch(() => {
@@ -189,7 +191,8 @@ export function Formula({
   const now = live ? value : own;
   const draft = (open || held || now !== value) && now.trim() && name ? next(now) : undefined;
   const tried = useTry(run, draft, step);
-  const wrong = tried?.refused ? fault(tried.refused, () => fields.map((f) => f.name)) : undefined;
+  // Files that cannot be read are no fault of the formula.
+  const wrong = tried?.refused && /^(\[?E\d|YAML)/.test(tried.refused) ? fault(tried.refused, () => fields.map((f) => f.name)) : undefined;
   const here = !!wrong && (wrong.step ?? step) === step;
   // A fault in this step keeps a formula from being applied, unless there was
   // one before: two of them can only be put right one after the other. A later

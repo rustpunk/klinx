@@ -129,6 +129,17 @@ test("only names that the engine reads there are offered", () => {
   const windowed = read(FILE.replace("      cxl: |", "      analytic_window: { group_by: [shop] }\n      cxl: |"))!;
   expect(offers(FILE.slice(0, FILE.indexOf("emit code = ") + 12) + "s", windowed, fieldsOf, false)?.names.map((n) => n.name)).toEqual(["shop", "price", "$vars.limit"]);
   // Several lines of an expression in one of YAML.
+  // A comment is no part of a name or a kind.
+  const noted = FILE.replace("- type: transform\n    name: clean", "- type: transform # tidy\n    name: clean # up").replace("type: aggregate", "type: 'aggregate' # sums");
+  const inNoted = (upTo: string, typed: string, asked = false) => offers(noted.slice(0, noted.indexOf(upTo) + upTo.length) + typed, read(noted)!, fieldsOf, asked)?.names.map((n) => n.name);
+  expect(inNoted("name: clean # up\n", "    input: s")).toEqual(["sales", "shops"]);
+  expect(inNoted("group_by: [shop]\n      cxl: |\n        ", "emit z = n")).toEqual(["shop"]);
+  // Nor is a step offered to itself where its name stands below.
+  expect(after("  - type: transform\n", "    input: s")).toEqual(["sales", "shops"]);
+  // At the start of a statement only a word such as emit can stand.
+  expect(after("emit code = shop", "\n        ", true)).toBeUndefined();
+  expect(after("emit code = shop", "\n        emit each one in shop.split(1) {\n          ", true)).toBeUndefined();
+  expect(after("emit code = shop", "\n        emit a = [\n          ", true)).toContain("shop");
   // The kind of a step can stand below what is typed.
   const below = `nodes:\n  - name: totals\n    input: find\n    config:\n      group_by: [shop]\n      cxl: |\n        emit z = n`;
   expect(offers(below, read(FILE)!, fieldsOf, false)?.names.map((n) => n.name)).toEqual(["shop"]);

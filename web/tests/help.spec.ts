@@ -265,6 +265,19 @@ test("a formula that would fail the whole run says so", async ({ page, demo }) =
   await expect(page.locator(".formula", { has: box }).locator(".says")).toContainText("The run would fail. It divides by zero.");
 });
 
+test("a formula can be changed where the data cannot be tested", async ({ page, demo }) => {
+  await page.goto(`${demo}/?pipeline=invoice_daily_rollup.yaml`);
+  await expect(page.locator(".run")).toContainText("could not be");
+  await row(page, "daily_totals").locator(".stage-name").click();
+  await button(page, "Form").click();
+  const box = page.getByLabel("Value of invoice_count");
+  await box.fill("count(invoice_id) + 1");
+  await page.waitForResponse((r) => r.url().endsWith("trial/start"));
+  await box.press("Enter");
+  await expect(page.locator("header")).toContainText("Unsaved draft");
+  await expect(page.locator(".formula", { has: box }).locator(".says")).toHaveText("");
+});
+
 test("a new field or step waits until its names are known", async ({ page, demo }) => {
   await form(page, demo, "normalize_fields");
   await button(page, "Add a field").click();

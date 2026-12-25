@@ -13,7 +13,7 @@ export type Offer = { name: string; about?: string };
 /** Where the word that is being typed starts, and what could stand there. */
 export type Offers = { from: number; names: Offer[] };
 
-type Place = { step?: string; kind?: string; keys: string[]; /** What stands there so far. */ value: string; /** The lines of a block of text above this one. */ above: string[]; block: boolean };
+type Place = { step?: string; /** Its position among the steps. */ index: number; kind?: string; keys: string[]; /** What stands there so far. */ value: string; /** The lines of a block of text above this one. */ above: string[]; block: boolean };
 
 const KEY = /^([\w$-]+):(?:\s+(.*))?$/;
 /** A line without its dashes, and how far in that starts. */
@@ -54,7 +54,7 @@ function within(text: string): { keys: string[]; value: string } | undefined {
 
 /** The settings that a place in the text is in, from the step inwards. */
 function placed(before: string[]): Place | undefined {
-  const start = last(before, (l) => /^nodes:\s*$/.test(l));
+  const start = last(before, (l) => /^nodes:\s*(#.*)?$/.test(l));
   if (start < 0 || before.slice(start + 1).some((l) => /^[^\s#-]/.test(l))) return;
   const depth = before.slice(start + 1).find((l) => /^\s*-\s/.test(l))?.indexOf("-");
   if (depth === undefined) return;
@@ -91,8 +91,9 @@ function placed(before: string[]): Place | undefined {
     value = inner.value;
   }
   const own = part(item[0]).at;
-  const says = (name: string) => item.map(part).find((p) => p.at === own && KEY.exec(p.rest)?.[1] === name)?.rest.slice(name.length + 1).trim().replace(/^(["'])(.*)\1$/, "$2");
-  return { step: says("name"), kind: says("type"), keys, value, above, block };
+  const says = (name: string) => item.map(part).find((p) => p.at === own && KEY.exec(p.rest)?.[1] === name)?.rest.slice(name.length + 1).trim().replace(/^(?:(["'])(.*?)\1|(.*?))(?:\s+#.*)?$/, "$2$3");
+  const index = before.slice(start + 1, first).filter((l) => l[depth] === "-" && !l.slice(0, depth).trim()).length;
+  return { step: says("name"), index, kind: says("type"), keys, value, above, block };
 }
 
 /** YAML reads some names as something else, such as no, without quotes. */
@@ -126,6 +127,19 @@ function keyed(lead: string) {
   const before = lead.slice(0, Math.max(from, 0)).slice(last.from);
   if (/\bmatch\b[^{]*\{[^{}]*$/.test(before) || /^\s*emit\s+each\b[^{]*\{[^{}]*$/.test(lead.slice(0, from))) return false;
   return !lead.slice(from).includes(":");
+}
+
+/** Whether brackets of a statement are open at its end, apart from the braces
+ * that hold other statements. */
+function continues(statement: string) {
+  let depth = 0;
+  let each = /^\s*emit\s+each\b/.test(statement);
+  for (const c of statement) {
+    if (each && c === "{" && !depth) each = false;
+    else if ("([{".includes(c)) depth++;
+    else if (")]}".includes(c)) depth--;
+  }
+  return depth > 0;
 }
 
 /** Whether the braces around a name given at the start of `lines` are still
@@ -164,8 +178,10 @@ export function offers(before: string, pipeline: Pipeline, fieldsOf: (step: stri
   const whole = /^["']?([\w$.-]*)$/.exec(place.value)?.[1];
   if (keys[0] !== "config") {
     if (whole === undefined || block || !["input", "inputs", "body", "header", "trailer"].includes(keys[0]) || keys.length > 2) return;
-    const after = new Set(step && following(pipeline, step.name).map((s) => s.name));
-    const steps = pipeline.stages.filter((s) => s !== step && s.kind !== "sink" && !after.has(s.name) && plain(s.name));
+    // Its name can stand below the cursor too.
+    const own = step ?? (place.step === undefined ? pipeline.stages.find((s) => s.index === place.index) : undefined);
+    const after = new Set(own && following(pipeline, own.name).map((s) => s.name));
+    const steps = pipeline.stages.filter((s) => s !== own && s.kind !== "sink" && !after.has(s.name) && plain(s.name));
     return answer(whole, steps.flatMap((s) => [...(s.kind === "route" ? [] : [s.name]), ...s.ports.filter(plain).map((p) => `${s.name}.${p}`)].map((name) => ({ name, about: KINDS[s.kind] }))));
   }
   // Files have an order of their own, and a message is told at fixed times.
@@ -192,6 +208,8 @@ export function offers(before: string, pipeline: Pipeline, fieldsOf: (step: stri
     const own = [lead];
     while (!begins(own[0]) && above.length) own.unshift(above.pop()!);
     const now = own.join("\n");
+    // A word such as emit begins a line, unless brackets above are still open.
+    if (key === "cxl" && !lead.trim() && !continues(now)) return;
     // Only a certain word, or a new name, can stand here.
     if (/^\s*distinct\s*$/.test(now) || keyed(now)) return;
     // Outside its totals a group has only the values that make it.
