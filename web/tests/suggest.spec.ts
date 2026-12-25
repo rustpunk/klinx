@@ -1,0 +1,160 @@
+// Names that are offered while the YAML is typed.
+import type { Page } from "@playwright/test";
+import { read } from "../src/pipeline";
+import { offers } from "../src/suggest";
+import { accessible, expect, test } from "./server";
+
+const FILE = `pipeline:
+  name: demo
+  vars:
+    limit: { type: int, default: 3 }
+nodes:
+  - type: source
+    name: sales
+    config:
+      schema:
+        - { name: shop, type: string }
+  - name: shops
+    type: source
+    config:
+      path: x.csv
+  - type: transform
+    name: clean
+    description: |
+      input: s
+    input: sales
+    config:
+      cxl: |
+        emit net = price * 2
+        emit code = shop
+  - type: route
+    name: split
+    input: clean
+    config:
+      conditions:
+        big: "net > 10"
+      default: small
+  - type: combine
+    name: find
+    input:
+      a: split.big
+      b: shops
+    config:
+      where: "a.shop == b.shop"
+  - type: aggregate
+    name: totals
+    input: find
+    config:
+      group_by: [shop]
+      cxl: |
+        emit n = count(*)
+  - type: sink
+    name: out
+    input: totals
+    config:
+      sort_order:
+        - field: shop
+      mapping:
+        - Shop: shop
+`;
+const FIELDS: { [step: string]: { name: string; type?: string }[] } = {
+  sales: [{ name: "shop", type: "string" }, { name: "price", type: "float?" }, { name: "Two words" }],
+  shops: [{ name: "shop", type: "string" }, { name: "town", type: "string" }],
+};
+const fieldsOf = (step: string) => FIELDS[step] ?? [{ name: "shop", type: "string" }, { name: "net", type: "float" }];
+
+/** What is offered after a part of the file and some more text. */
+function after(until: string, typed: string, asked = false, file = FILE) {
+  const end = file.indexOf(until) + until.length;
+  expect(file).toContain(until);
+  return offers(file.slice(0, end) + typed, read(FILE)!, fieldsOf, asked)?.names.map((n) => n.name);
+}
+
+test("a place in the text is offered the names that can stand there", () => {
+  // Fields that arrive, those set above, and settings.
+  expect(after("emit code = ", "s")).toEqual(["shop", "price", "net", "$vars.limit"]);
+  expect(after("emit code = shop", " + $vars.")).toEqual(["$vars.limit"]);
+  expect(after('big: "', "n")).toEqual(["shop", "net", "$vars.limit"]);
+  expect(after('where: "', "a.shop == b.")).toEqual(["b.shop", "b.town"]);
+  expect(after("group_by: [", "shop, n")).toEqual(["shop", "net"]);
+  expect(after("- field: ", "s")).toEqual(["shop", "net"]);
+  expect(after("- Shop: ", "s")).toEqual(["shop", "net"]);
+  // Steps, without those that already read from this one.
+  expect(after("name: clean\n    description: |\n      input: s\n    input: ", "s")).toEqual(["sales", "shops"]);
+  expect(after("a: ", "s")).toEqual(["sales", "shops", "clean", "split.big", "split.small"]);
+});
+
+test("nothing is offered where a name would be wrong", () => {
+  // A new name, a text, a comment, a function, a number, or a whole name.
+  for (const typed of ["\n        emit s", '"s', "shop # s", "shop.s", "1", "shop"]) expect(after("emit code = ", typed), typed).toBeUndefined();
+  expect(after("cxl: |\n        ", "s")).toBeUndefined();
+  expect(after("description: |\n      ", "input: s")).toBeUndefined();
+  expect(after("default: ", "s")).toBeUndefined();
+  expect(after("name: totals\n    ", "in")).toBeUndefined();
+  expect(after("mapping:\n        - ", "Sh")).toEqual(["shop", "net"]);
+  expect(after("mapping:\n        - Shop: shop\n", "other:\n  input: s")).toBeUndefined();
+  // Before the first letter only when it is asked for.
+  expect(after("emit code = ", "")).toBeUndefined();
+  expect(after("emit code = ", "", true)).toContain("price");
+});
+
+async function typing(page: Page, demo: string) {
+  await page.goto(`${demo}/?pipeline=order_fulfillment.yaml`);
+  await expect(page.locator(".headline")).toBeVisible();
+  await page.getByRole("button", { name: "YAML", exact: true }).click();
+  await page.locator(".cm-line", { hasText: "emit line_total = quantity * unit_price" }).first().click();
+  await page.keyboard.press("End");
+}
+const list = (page: Page) => page.getByRole("listbox", { name: "Names" });
+
+test("a name is taken with Enter or Tab, and Enter is a new line after a whole name", async ({ page, demo }) => {
+  await typing(page, demo);
+  const line = page.locator(".cm-activeLine");
+  await page.keyboard.type(" + quan");
+  await expect(list(page).getByRole("option").first()).toContainText("quantity");
+  await expect(list(page).getByRole("option").first()).toContainText("number");
+  await page.waitForTimeout(100);
+  await page.keyboard.press("Enter");
+  await expect(line).toHaveText(/emit line_total = quantity \* unit_price \+ quantity$/);
+  await expect(list(page)).toHaveCount(0);
+  await page.keyboard.type(" * unit_pri");
+  await expect(list(page)).toBeVisible();
+  await page.waitForTimeout(100);
+  await page.keyboard.press("Tab");
+  await expect(line).toHaveText(/\* unit_price$/);
+  await page.keyboard.type(" - quantity");
+  await expect(list(page)).toHaveCount(0);
+  await page.keyboard.press("Enter");
+  await expect(line).toHaveText(/^\s*$/);
+  // Escape closes the list and leaves what was typed.
+  await page.keyboard.type("emit again = uni");
+  await expect(list(page)).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(list(page)).toHaveCount(0);
+  await expect(line).toHaveText(/emit again = uni$/);
+});
+
+for (const colorScheme of ["light", "dark"] as const)
+  for (const width of [1440, 320])
+    test(`the offered names are readable for everyone in ${colorScheme} at ${width}`, async ({ page, demo }) => {
+      await page.setViewportSize({ width, height: 900 });
+      await page.emulateMedia({ colorScheme });
+      await typing(page, demo);
+      await page.keyboard.type(" + ");
+      await page.keyboard.press("Control+Space");
+      await expect(list(page)).toBeVisible();
+      if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/${colorScheme}-${width}-all.png` });
+      // The keys of the editor go through a long list, which the check for
+      // areas that scroll cannot know. A short one does not scroll.
+      await page.waitForTimeout(100);
+      await page.keyboard.press("ArrowUp");
+      await expect(list(page).getByRole("option").last()).toHaveAttribute("aria-selected", "true");
+      await expect(list(page).getByRole("option").last()).toBeInViewport();
+      await page.keyboard.type("q");
+      await expect(list(page).getByRole("option")).toHaveCount(1);
+      await accessible(page, "the offered names");
+      const box = (await list(page).boundingBox())!;
+      expect(box.x).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width).toBeLessThanOrEqual(width);
+      if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/${colorScheme}-${width}.png` });
+    });

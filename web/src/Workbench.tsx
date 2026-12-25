@@ -494,6 +494,12 @@ export function Workbench({
     return (text, step, signal) => host.sample(against, text, data, schemas, step, signal);
   }, [host, against, schemas, mine, runs.slow]);
   const uses = (field: string, of?: string) => usedLater(lines, of ?? stage?.name ?? "", field);
+  /** The fields of a step, also while the pipeline has a problem. */
+  const offered = (name: string) => {
+    const now = fieldsOf(name);
+    if (now.length) return now;
+    return (lines?.stages.find((s) => s.id === name)?.fields ?? []).filter((f) => !f.name.startsWith("$")).map((f) => ({ name: f.name, type: f.ty }));
+  };
   /** What a word of the YAML is, if it is a field there. */
   const about = async (name: string, word: string) => {
     const known = [...(pipeline?.stages.find((s) => s.name === name)?.inputs ?? []).map((i) => i.stage), name].flatMap((s) => fieldsOf(s)).find((f) => f.name === word);
@@ -939,6 +945,7 @@ export function Workbench({
                 failed={!!failure}
                 problems={problems}
                 about={about}
+                fieldsOf={offered}
               />
             </main>
             {details}

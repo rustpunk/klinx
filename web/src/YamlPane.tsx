@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { acceptCompletion, autocompletion } from "@codemirror/autocomplete";
 import { defaultKeymap, indentWithTab } from "@codemirror/commands";
 import { yaml } from "@codemirror/lang-yaml";
 import { HighlightStyle, bracketMatching, indentOnInput, syntaxHighlighting } from "@codemirror/language";
@@ -9,6 +10,8 @@ import type { DecorationSet } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
 import type { Counted } from "./api";
 import type { Pipeline } from "./pipeline";
+import { offers } from "./suggest";
+import type { Field } from "./suggest";
 import { LOST, doubled, doubt, isProblem, repeated, tally } from "./words";
 
 export type Problem = { from: number; to: number; /** As the engine says it. */ message: string; /** In plain words. */ says: string };
@@ -126,6 +129,7 @@ export function YamlPane({
   readOnly,
   jump,
   about,
+  fieldsOf,
   label = "Pipeline YAML",
   ...notes
 }: Notes & {
@@ -139,12 +143,17 @@ export function YamlPane({
   jump: number;
   /** What to say about a word at a step, if it is a field. */
   about?: (stage: string, word: string) => Promise<string | undefined>;
+  /** The fields that a step hands on, to offer while someone types. */
+  fieldsOf?: (stage: string) => Field[];
   label?: string;
 }) {
   const place = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView>(undefined);
-  const latest = useRef({ onChange, onSelect, onUndo, onRedo, notes, text, about });
-  latest.current = { onChange, onSelect, onUndo, onRedo, notes, text, about };
+  const latest = useRef({ onChange, onSelect, onUndo, onRedo, notes, text, about, fieldsOf });
+  latest.current = { onChange, onSelect, onUndo, onRedo, notes, text, about, fieldsOf };
+  // A half typed file has no steps, but the ones before it still help.
+  const known = useRef(notes.pipeline);
+  if (notes.pipeline) known.current = notes.pipeline;
 
   useEffect(() => {
     const now = () => latest.current;
@@ -194,12 +203,28 @@ export function YamlPane({
             },
             { hideOnChange: true },
           ),
+          EditorState.phrases.of({ Completions: "Names" }),
+          readOnly
+            ? []
+            : autocompletion({
+                icons: false,
+                // In the order of the file, which people know.
+                compareCompletions: () => 0,
+                override: [
+                  ({ state, pos, explicit }) => {
+                    const fields = now().fieldsOf;
+                    const found = known.current && fields && offers(state.doc.sliceString(0, pos, "\n"), known.current, fields, explicit);
+                    return found ? { from: found.from, options: found.names.map(({ name, about }) => ({ label: name, detail: about })) } : null;
+                  },
+                ],
+              }),
           // Undo belongs to the whole workspace, so a form change and a typed
           // one are undone in the order they were made.
           keymap.of([
             { key: "Mod-z", run: () => (now().onUndo(), true), preventDefault: true },
             { key: "Mod-Shift-z", run: () => (now().onRedo(), true), preventDefault: true },
             { key: "Mod-y", run: () => (now().onRedo(), true), preventDefault: true },
+            { key: "Tab", run: acceptCompletion },
             indentWithTab,
             ...searchKeymap,
             ...defaultKeymap,
@@ -263,7 +288,7 @@ export function YamlPane({
     <>
       <div ref={place} className="yaml" />
       <p id="yaml-keys" className="yaml-keys">
-        Tab indents. To leave the editor with the keyboard, press Escape and then Tab.
+        {readOnly ? "" : fieldsOf ? "Names are offered as you type, or with Ctrl and Space. Enter or Tab takes one. " : ""}Tab indents. To leave the editor with the keyboard, press Escape and then Tab.
       </p>
     </>
   );

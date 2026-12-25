@@ -61,15 +61,15 @@ export function onlyColumn(text: string, { from, to }: Rename): string | undefin
 }
 
 // Settings that hold an expression, or a group of them by name.
-const CXL = new Set(["cxl", "where", "when", "condition", "drop_group_when", "on"]);
-const GROUPS = new Set(["conditions", "header", "footer"]);
+export const CXL = new Set(["cxl", "where", "when", "condition", "drop_group_when", "on"]);
+export const GROUPS = new Set(["conditions", "header", "footer"]);
 /** Groups of them by the field that each one sets. */
-const BY_FIELD = new Set(["set", "overrides"]);
+export const BY_FIELD = new Set(["set", "overrides"]);
 /** Settings that hold the names of fields. */
-const FIELDS = new Set(["group_by", "partition_by", "order_by", "sort_by", "sort_order", "correlation_key", "field", "fields", "column"]);
+export const FIELDS = new Set(["group_by", "partition_by", "order_by", "sort_by", "sort_order", "correlation_key", "field", "fields", "column"]);
 /** Settings of an input that take a value apart. They name columns as the files
  * do, not as the list does. */
-const APART = new Set(["split_to_rows", "split_values"]);
+export const APART = new Set(["split_to_rows", "split_values"]);
 /** Settings that never do, whatever they say. */
 const OTHER = new Set(["name", "type", "path", "paths", "glob", "regex", "url", "schema", "description", "default", "removed_to", "drive", "source", "message", "strategy", "order", "null_order", "encoding", "delimiter", "format", "match", "on_miss", "copy_from"]);
 
