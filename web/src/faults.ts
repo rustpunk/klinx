@@ -30,7 +30,7 @@ function apart(a: string, b: string) {
 
 /** The name that was probably meant. */
 export function meant(name: string, names: string[]) {
-  const near = names.map((n) => [apart(name.toLowerCase(), n.toLowerCase()), n] as const).sort((a, b) => a[0] - b[0])[0];
+  const near = names.filter((n) => n !== name).map((n) => [apart(name.toLowerCase(), n.toLowerCase()), n] as const).sort((a, b) => a[0] - b[0])[0];
   return near && near[0] <= Math.min(3, name.length / 2) ? near[1] : undefined;
 }
 
@@ -89,7 +89,7 @@ export function namedAt(text: string, stage: Stage, { names, steps, any }: Fault
 export function fault(message: string, arriving: (step: string) => string[] = () => []): Fault {
   const line = message.split("\n")[0];
   const [, code, rest] = /^(?:\[?(E\d+)\]?:? )?(.*)$/.exec(line)!;
-  const step = /"([^"\\]+)"/.exec(rest)?.[1].replace(/ \(branch .*\)$/, "").replace(/:[^:]+:(?:when|drop_group_when|(?:set|override)\..*)$/, "");
+  const step = /"([^"\\]+)"/.exec(rest)?.[1].replace(/ \(branch .*\)$/, "").replace(/:[^:]+:(?:when|drop_group_when|(?:set|override)\..*)$|:(?:header|footer)\.[^:]*$/, "");
   const first = code === "E200" || code === "E202" || code === "E203";
   const raw = { step, first, says: reason(line) };
   if (code === "E203" && step) {

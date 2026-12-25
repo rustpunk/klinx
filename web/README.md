@@ -37,6 +37,7 @@ npm test        # editing rules, then every screen against the real server
 | `StageForm.tsx`, `AddStep.tsx` | Forms for one stage and for a new one |
 | `Formula.tsx` | The box for an expression: fields to insert, ways to begin, and what it gives for the test data before it is applied |
 | `faults.ts` | What a message of the engine means, in plain words |
+| `fields.ts` | The fields of each step while a draft has a problem, from the last version that compiled and what the text changed since |
 | `formats.ts`, `start.ts`, `PickFile.tsx`, `NewPipeline.tsx` | Which format a file has, and a pipeline or an input step from it |
 | `outputs.ts` | The formats an output can write, and the settings each one needs |
 | `ChannelCheck.tsx` | Checking a draft for many channels, a part at a time |

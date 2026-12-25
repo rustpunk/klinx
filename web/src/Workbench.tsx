@@ -10,6 +10,7 @@ import type { Earlier } from "./Versions";
 import type { Filter } from "./Details";
 import { freeName, insertSource } from "./edits";
 import { fault, kindOf, namedAt } from "./faults";
+import { fieldsSince } from "./fields";
 import type { Try } from "./Formula";
 import type { Edit } from "./edits";
 import { Rejected } from "./Rejected";
@@ -257,19 +258,27 @@ export function Workbench({
     pipeline?.stages[0];
   const here = stage && counted.get(stage.name);
 
-  const fieldsOf = useCallback(
-    (name: string): { name: string; type?: string }[] => {
-      const typed = compiled?.result.outcome.view?.stages.find((s) => s.id === name)?.fields;
-      if (typed?.length) return typed.filter((f) => !f.name.startsWith("$")).map((f) => ({ name: f.name, type: f.ty }));
-      const source = pipeline?.stages.find((s) => s.name === name);
-      const schema = at(source?.config, "schema");
+  // A draft that does not compile keeps the lines and fields of the last one
+  // that did.
+  const current = compiled?.result.outcome.view;
+  const known = useRef(current && { text: compiled!.text, view: current });
+  if (current && known.current?.view !== current) known.current = { text: compiled!.text, view: current };
+  const last = known.current;
+  const lines = last?.view;
+  const fieldsOf = useMemo(() => {
+    const plain = (fields: { name: string; ty?: string }[] = []) => fields.filter((f) => !f.name.startsWith("$")).map((f) => ({ name: f.name, type: f.ty }));
+    const listed = (stage: Stage) => {
+      const schema = at(stage.config, "schema");
       if (schema?.kind === "seq") return fieldList(schema);
-      const file = source && source.kind === "source" ? schemaFile(source) : undefined;
-      if (file && schemas?.[file]) return fieldsIn(schemas[file]);
-      return shown?.result.stages.find((s) => s.name === name)?.fields.map((f) => ({ name: f.name })) ?? [];
-    },
-    [compiled, pipeline, shown, schemas],
-  );
+      const file = schemaFile(stage);
+      return file && schemas?.[file] ? fieldsIn(schemas[file]) : undefined;
+    };
+    const viewed = last && { text: last.text, fields: new Map(last.view.stages.flatMap((s) => (s.fields?.length ? [[s.id, plain(s.fields)] as const] : []))) };
+    const ran = shown && { text: shown.text, fields: new Map(shown.result.stages.map((s) => [s.name, plain(s.fields)])) };
+    const { text: now, pipeline: read } = good.current ?? { text: "" };
+    const [first, second] = [fieldsSince(viewed, now, read, listed), ran && fieldsSince(ran, now, read, listed)];
+    return (name: string) => (first.get(name)?.length ? first.get(name) : second?.get(name)) ?? [];
+  }, [last, pipeline, shown, schemas]);
   const arriving = useCallback(
     (name: string) => pipeline?.stages.find((s) => s.name === name)?.inputs.flatMap((i) => fieldsOf(i.stage).map((f) => f.name)) ?? [],
     [pipeline, fieldsOf],
@@ -352,11 +361,6 @@ export function Workbench({
     return those;
   })();
 
-  // A draft that does not compile keeps the lines of the last one that did.
-  const current = compiled?.result.outcome.view;
-  const known = useRef(current);
-  if (current) known.current = current;
-  const lines = current ?? known.current;
   const path = useMemo(() => (pin ? trace(lines, pin, pipeline) : undefined), [lines, pin, pipeline]);
   const follow = (next: Pin) => {
     setPin(pin?.stage === next.stage && pin.field === next.field ? undefined : next);
@@ -499,12 +503,6 @@ export function Workbench({
     return (text, step, signal) => host.sample(against, text, data, schemas, step, signal);
   }, [host, against, schemas, mine, runs.slow]);
   const uses = (field: string, of?: string, next?: string[]) => usedLater(lines, of ?? stage?.name ?? "", field, next);
-  /** The fields of a step, also while the pipeline has a problem. */
-  const offered = (name: string) => {
-    const now = fieldsOf(name);
-    if (now.length) return now;
-    return (lines?.stages.find((s) => s.id === name)?.fields ?? []).filter((f) => !f.name.startsWith("$")).map((f) => ({ name: f.name, type: f.ty }));
-  };
   /** What a word of the YAML is, if it is a field there. */
   const about = async (name: string, word: string, of?: string) => {
     const inputs = pipeline?.stages.find((s) => s.name === name)?.inputs ?? [];
@@ -975,7 +973,7 @@ export function Workbench({
                 failed={!!failure}
                 problems={problems}
                 about={about}
-                fieldsOf={offered}
+                fieldsOf={fieldsOf}
               />
             </main>
             {details}

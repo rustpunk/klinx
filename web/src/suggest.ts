@@ -151,9 +151,11 @@ function reaches(lines: string, each: boolean) {
 export function offers(before: string, pipeline: Pipeline, fieldsOf: (step: string) => Field[], asked: boolean): Offers | undefined {
   const place = placed(before.split("\n"));
   if (!place) return;
-  const { keys, kind, block } = place;
+  const { keys, block } = place;
   const key = keys.at(-1)!;
   const step = pipeline.stages.find((s) => s.name === place.step);
+  // Its kind can stand below the cursor.
+  const kind = place.kind ?? step?.kind;
   const told = ({ name, type }: Field): Offer => ({ name, about: kindOf(type) });
   const answer = (word: string, names: Offer[], known: string[] = []): Offers | undefined =>
     // Enter goes on to the next line once a word is complete.

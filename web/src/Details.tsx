@@ -603,7 +603,7 @@ export function Changes({
                 <ul className="examples">
                   {e.examples.map((x, i) => (
                     <li key={i}>
-                      <strong>{x.group ? (x.group.length ? `Group ${x.group.map(([, v]) => show(v)).join(", ")}` : "The group") : `Record ${count(x.row!)} of ${x.of}`}:</strong>{" "}
+                      <strong>{x.group ? (x.group.length ? `Group ${x.group.map(([field, v]) => `${field} ${show(v)}`).join(", ")}` : "The group") : `Record ${count(x.row!)} of ${x.of}`}:</strong>{" "}
                       {!x.was ? x.group ? "comes here now" : `comes here now, ${outcome(x.now!, "")}` : !x.now ? "no longer comes here" : null}
                       {x.was && x.now && x.was.key !== x.now.key && `${outcome(x.was, "")} → ${outcome(x.now, "")}`}
                       {x.cells?.map(([field, was, now]) => (

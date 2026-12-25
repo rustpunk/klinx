@@ -233,8 +233,9 @@ legend { padding: 0 0 6px; font-weight: 600; }
 .formula .says:empty { display: none; }
 .formula .helps { display: flex; flex-direction: column; gap: 6px; }
 .formula .helps .row { gap: 4px 8px; }
-.formula .chip { min-height: 26px; padding: 2px 8px; border-color: var(--control-line); }
+.formula .chip { max-width: 100%; overflow-wrap: anywhere; text-align: left; min-height: 26px; padding: 2px 8px; border-color: var(--control-line); }
 button.remove { align-self: start; min-height: 32px; color: var(--text-2); }
+:is(.stage-problem, .problem-text, .said-done, .hint, .run) { overflow-wrap: anywhere; }
 .said-done { padding: 6px 10px; border-radius: 4px; background: var(--fill-2); }
 .original { margin-top: 4px; }
 .original summary { cursor: pointer; color: var(--text-2); }
@@ -245,6 +246,7 @@ button.remove { align-self: start; min-height: 32px; color: var(--text-2); }
 .schema { list-style: none; }
 .schema-row > :first-child { flex: 1 1 140px; overflow-wrap: anywhere; }
 .schema-row input.code { width: 100%; }
+.check > span { min-width: 0; overflow-wrap: anywhere; }
 .check { display: inline-flex; gap: 6px; align-items: center; min-height: 24px; color: var(--text-2); }
 label.button { display: inline-flex; align-items: center; position: relative; }
 label.button:focus-within { outline: 2px solid var(--draft-text); outline-offset: 2px; }

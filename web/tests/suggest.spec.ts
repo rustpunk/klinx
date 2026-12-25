@@ -129,6 +129,9 @@ test("only names that the engine reads there are offered", () => {
   const windowed = read(FILE.replace("      cxl: |", "      analytic_window: { group_by: [shop] }\n      cxl: |"))!;
   expect(offers(FILE.slice(0, FILE.indexOf("emit code = ") + 12) + "s", windowed, fieldsOf, false)?.names.map((n) => n.name)).toEqual(["shop", "price", "$vars.limit"]);
   // Several lines of an expression in one of YAML.
+  // The kind of a step can stand below what is typed.
+  const below = `nodes:\n  - name: totals\n    input: find\n    config:\n      group_by: [shop]\n      cxl: |\n        emit z = n`;
+  expect(offers(below, read(FILE)!, fieldsOf, false)?.names.map((n) => n.name)).toEqual(["shop"]);
   const line = (typed: string) => after("input: sales\n    config:", `\n      cxl: "let q = shop\\n${typed}`);
   expect(line("emit s")).toBeUndefined();
   expect(line("emit a = s")).toEqual(["shop", "price", "q", "$vars.limit"]);

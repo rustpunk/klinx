@@ -3,6 +3,7 @@
 import type { Page } from "@playwright/test";
 import { reads } from "../src/Formula";
 import { fault, meant, namedAt, stopped } from "../src/faults";
+import { fieldsSince } from "../src/fields";
 import { usedLater } from "../src/lineage";
 import type { View } from "../src/lineage";
 import { read } from "../src/pipeline";
@@ -43,6 +44,9 @@ test("messages of the engine are said in plain words", () => {
   // A rule inside a step has a name of its own there.
   expect(fault(`E203 CXL name resolution failed in "tidy:big:drop_group_when": unresolved identifier 'nope'`).step).toBe("tidy");
   expect(says(`E202 CXL parse error in "clean": expected ')', got Ident("b")`)).toBe("An expression in clean cannot be read. Something is missing or in the wrong place.");
+  expect(fault(`E203 CXL name resolution failed in "framed:footer.end": unresolved identifier 'qtyy'`, (step) => (step === "framed" ? ["qty"] : []))).toMatchObject({ step: "framed", says: "framed uses qtyy, which no step before it provides. Did you mean qty?" });
+  // A name is never offered in place of itself.
+  expect(says(`E203 CXL name resolution failed in "clean": unresolved identifier 'net'`, ["net"])).toBe("clean uses net, which no step before it provides.");
   // What is not known is left as it is.
   expect(says("E999 something new\nmore")).toBe("E999 something new");
   expect(says(`E200 CXL type error in "clean": window mismatch`)).toContain("window mismatch");
@@ -448,6 +452,109 @@ test("removing a field says what still uses it", async ({ page, demo }) => {
   await expect(row(page, "product_lookup").locator(".stage-problem .code")).toContainText("E308");
   await details(page).getByRole("button", { name: "Undo" }).click();
   await expect(page.locator("header")).toContainText("Saved");
+});
+
+test("the fields of a draft with a problem are those it still has", () => {
+  const old = `nodes:
+  - type: source
+    name: sales
+    config:
+      schema:
+        - { name: shop, type: string }
+        - { name: price, type: int }
+  - type: transform
+    name: clean
+    input: sales
+    config:
+      cxl: |
+        emit net = price * 2
+        emit shop = shop
+  - type: transform
+    name: more
+    input: clean
+    config:
+      cxl: |
+        emit twice = net * 2
+  - type: aggregate
+    name: shops
+    input: more
+    config:
+      group_by: [shop]
+      cxl: |
+        emit total = sum(twice)
+`;
+  const typed = (...all: string[]) => all.map((f) => ({ name: f.split(":")[0], type: f.split(":")[1] }));
+  const known = {
+    text: old,
+    fields: new Map([
+      ["sales", typed("shop:String", "price:Int")],
+      ["clean", typed("shop:String", "price:Int", "net:Int")],
+      ["more", typed("shop:String", "price:Int", "net:Int", "twice:Int")],
+      ["shops", typed("shop:String", "total:Int")],
+    ]),
+  };
+  const since = (text: string) => fieldsSince(known, text, read(text), (s) => typed(...(s.name === "sales" && text.includes("name: cost") ? ["shop:string", "cost:int"] : ["shop:string", "price:int"])));
+  expect(since(old)).toEqual(known.fields);
+  const has = (text: string, step: string) => since(text).get(step)?.map((f) => f.name);
+  const removed = old.replace("        emit net = price * 2\n", "");
+  expect(has(removed, "clean")).toEqual(["shop", "price"]);
+  expect(has(removed, "more")).toEqual(["shop", "price", "twice"]);
+  const renamed = old.replace("emit net", "emit nett");
+  expect(has(renamed, "more")).toEqual(["shop", "price", "twice", "nett"]);
+  // The type of a formula is not known once it can be another.
+  expect(since(renamed).get("more")).toEqual([{ name: "shop" }, ...typed("price:Int"), { name: "twice" }, { name: "nett" }]);
+  expect(has(old.replace("name: price,", "name: cost,"), "more")).toEqual(["shop", "net", "twice", "cost"]);
+  expect(has(old.replace("[shop]", "[price]"), "shops")).toEqual(["total", "price"]);
+  const added = old.replace("input: more", "input: next") + `  - type: transform
+    name: next
+    input: more
+    config:
+      cxl: |
+        emit third = twice
+`;
+  expect(has(added, "next")).toEqual(["shop", "price", "net", "twice", "third"]);
+});
+
+test("a removed field is not offered in its own place", async ({ page, demo }) => {
+  await page.goto(`${demo}/?pipeline=layout_benchmark_order_lifecycle.yaml`);
+  await expect(page.locator(".headline")).toBeVisible();
+  await row(page, "normalize_orders").locator(".stage-name").click();
+  await button(page, "Form").click();
+  await button(page, "Remove line_total").click();
+  await expect(page.locator(".stage-problem").first()).toContainText("uses line_total, which no step before it provides.");
+  await expect(page.locator("body")).not.toContainText("Did you mean line_total?");
+});
+
+test("long names of fields fit a narrow screen", async ({ page, demo }) => {
+  await page.setViewportSize({ width: 320, height: 800 });
+  const long = "customer_shipping_address_postal_code_of_order";
+  await page.route("**/demo/examples", async (route) => {
+    const response = await route.fetch();
+    const all = await response.json();
+    const { document } = all.find((d: { document: { id: { path: string } } }) => d.document.id.path === "order_fulfillment.yaml");
+    document.text = document.text.replaceAll("line_total", long);
+    await route.fulfill({ response, json: all });
+  });
+  const fits = async (where: string) => expect(await page.evaluate(() => document.documentElement.scrollWidth), where).toBeLessThanOrEqual(320);
+  await form(page, demo, "normalize_fields");
+  await page.getByLabel(`Value of ${long}`).focus();
+  await fits("a formula");
+  await button(page, "Add a field").click();
+  await page.getByLabel("Value", { exact: true }).focus();
+  await expect(page.getByRole("group", { name: "Fields to use" }).last()).toBeVisible();
+  await fits("a new field");
+  await button(page, "Cancel").click();
+  await button(page, "Add a step after this one").click();
+  for (const kind of ["Keep some records", "Calculate a field", "Look up", "Group and total", "Write an output"]) {
+    await button(page, kind).click();
+    if (kind === "Calculate a field") await page.getByLabel("How it is worked out").focus();
+    if (kind === "Group and total") await page.getByLabel("One group for each").selectOption(long);
+    await fits(kind);
+  }
+  await button(page, "Cancel").click();
+  await button(page, `Remove ${long}`).click();
+  await expect(page.locator(".stage-problem").first()).toBeVisible();
+  await fits("a problem");
 });
 
 test("a change names some of the records it affects", async ({ page, demo }) => {
