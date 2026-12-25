@@ -330,6 +330,29 @@ fn a_changed_rule_names_some_of_the_records_it_affects() {
     let gone = towns.as_array().unwrap().last().unwrap();
     assert_eq!(gone["group"], json!([["town", "York"]]));
     assert!(gone["now"].is_null(), "{gone}");
+    // Another name for the steps that records start at makes no new records.
+    let renamed = text(3, 1)
+        .replace("sales", "sold")
+        .replace("by_town", "towns");
+    let renamed = renamed.replace("report", "towns_report");
+    let renamed = format!("{renamed}{}", step("next", "towns", "emit twice = total"));
+    let first = format!(
+        "{}{}",
+        text(2, 1),
+        step("next", "by_town", "emit twice = total")
+    );
+    let effects =
+        (self::run(&first, &[("sales", data)])).compare(&self::run(&renamed, &[("sold", data)]));
+    for (stage, field) in [("taxed", "tax"), ("next", "twice")] {
+        let of = effects.as_array().unwrap().iter();
+        let of = of.clone().find(|e| e["stage"] == stage).unwrap();
+        for example in of["examples"].as_array().unwrap() {
+            assert!(example["was"].is_object() && example["now"].is_object());
+            let changed = example["cells"].as_array().unwrap();
+            assert!(changed.iter().any(|c| c[0] == field), "{example}");
+        }
+        assert_ne!(of["examples"], json!([]));
+    }
     // Copies of one record cannot be told apart, so none of them is named.
     let copied = |rate| {
         let text = format!(

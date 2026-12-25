@@ -1,14 +1,56 @@
 //! Which records a change affects, told by a few of them.
 use super::{Capture, Cell, Event, Kind, Level, NONE, UNKNOWN};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// The most records named for one stage.
 const EXAMPLES: usize = 5;
 /// The most fields told of one of them.
 const FIELDS: usize = 4;
 
+/// What the steps that make records are called in the version before a draft.
+#[derive(Default)]
+struct Renamed {
+    was: HashMap<String, String>,
+    /// New or gone, and it is not clear which was which.
+    unclear: HashSet<String>,
+}
+
 impl Capture {
+    /// Sources and groups that only have another name in a draft.
+    fn renamed(&self, draft: &Self) -> Renamed {
+        let only = |here: &'_ Self, there: &Self| {
+            let of = |l: &&Level| matches!(l.stage.kind, Kind::Source | Kind::Aggregate);
+            let new = |l: &&Level| there.find(&l.stage.name).is_none();
+            (here.levels.iter().enumerate())
+                .filter(|(_, l)| of(l) && new(l))
+                .map(|(at, _)| at)
+                .collect::<Vec<_>>()
+        };
+        let alike = |old: usize, new: usize| {
+            let (old, new) = (&self.levels[old], &draft.levels[new]);
+            old.stage.kind == new.stage.kind
+                && old.stage.group_by == new.stage.group_by
+                && (old.stage.kind != Kind::Source || old.fields == new.fields)
+        };
+        let (gone, new) = (only(self, draft), only(draft, self));
+        let mut renamed = Renamed::default();
+        for &at in &new {
+            let was: Vec<_> = gone.iter().filter(|old| alike(**old, at)).collect();
+            let Some(&&old) = was.first() else { continue };
+            let name = draft.levels[at].stage.name.clone();
+            if was.len() == 1 && new.iter().filter(|n| alike(old, **n)).count() == 1 {
+                let old = self.levels[old].stage.name.clone();
+                renamed.was.insert(name, old);
+            } else {
+                renamed.unclear.insert(name);
+                let names = was.iter().map(|old| self.levels[**old].stage.name.clone());
+                renamed.unclear.extend(names);
+            }
+        }
+        renamed
+    }
+
     /// The record of a source, or the group, that a record was made from.
     fn root<'a>(&'a self, level: &'a Level, event: &Event) -> Option<(&'a Level, Event)> {
         let (mut level, mut event) = (level, *event);
@@ -41,10 +83,17 @@ impl Capture {
 
     /// The only record with each name. Where several have it, as after a split
     /// that sends copies, none can be told from the others.
-    fn singles(&self, level: &Level) -> HashMap<u128, u32> {
+    fn singles(&self, level: &Level, renamed: &Renamed) -> HashMap<u128, u32> {
         let mut all = HashMap::new();
         for (at, event) in level.events.iter().enumerate() {
-            if let Some(name) = self.name(level, event) {
+            if let Some(mut name) = self.name(level, event) {
+                let of = name["of"].as_str().unwrap_or_default();
+                if renamed.unclear.contains(of) {
+                    continue;
+                }
+                if let Some(was) = renamed.was.get(of) {
+                    name["of"] = json!(was);
+                }
                 let mut short = [0; 16];
                 let hash = blake3::hash(name.to_string().as_bytes());
                 short.copy_from_slice(&hash.as_bytes()[..16]);
@@ -65,7 +114,10 @@ impl Capture {
         new: &Level,
         fields: &[String],
     ) -> Vec<Value> {
-        let (before, after) = (self.singles(old), draft.singles(new));
+        let renamed = self.renamed(draft);
+        // The old run has none of the new names.
+        let before = self.singles(old, &renamed);
+        let after = draft.singles(new, &renamed);
         let mut pairs: Vec<(Option<u32>, Option<u32>)> = vec![];
         for (name, now) in &after {
             match before.get(name) {

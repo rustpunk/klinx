@@ -1,5 +1,6 @@
 import { count, list, reason, rejection } from "./words";
 import type { Counted } from "./api";
+import type { Stage } from "./pipeline";
 
 const TYPES: { [type: string]: string } = {
   String: "text",
@@ -44,7 +45,28 @@ export type Fault = {
   first?: boolean;
   /** Names that it is about, as they are written in the step. */
   names?: string[];
+  /** They are steps that it reads from, not fields. */
+  steps?: boolean;
 };
+
+/** Where a step uses the name that a fault is about, rather than where it
+ * gives that name to a field, or mentions it in a note. */
+export function namedAt(text: string, stage: Stage, { names, steps }: Fault): number | undefined {
+  if (!names?.length) return;
+  if (steps) return stage.inputs.find((i) => i.stage === names[0])?.at.from;
+  const [from, to] = [stage.config?.from ?? stage.from, stage.to];
+  // Texts and comments keep their length, so that places stay the same.
+  const blank = (part: string) => " ".repeat(part.length);
+  const code = text.slice(from, to).split("\n").map((line) => {
+    // Quotes around a whole setting are those of the YAML.
+    const [lead, quote] = /^[\s-]*[\w$-]+:\s+(["'])/.exec(line) ?? ["", ""];
+    const texts = quote === '"' ? /'[^']*'|\\"(?:[^"\\]|\\[^"])*\\"/g : quote ? /"[^"]*"|''[^']*''/g : /"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g;
+    return lead + line.slice(lead.length).replace(texts, blank).replace(/#\d[^#]*#|(?:^|\s)#.*$/g, blank);
+  }).join("\n");
+  const word = new RegExp(`(?<![\\w.$])${names[0].replace(/[^\w]/g, "\\$&")}(?!\\w)`, "g");
+  const found = [...code.matchAll(word)].find((m) => !(/(^|[\s;{])(emit|let)\s+$/.test(code.slice(0, m.index)) && /^\s*=(?!=)/.test(code.slice(m.index + m[0].length))));
+  return found && from + found.index;
+}
 
 /** What a message of the engine means for the pipeline, or its first line where
  * that is not known. `arriving` lists the fields that a step receives. */
@@ -61,8 +83,13 @@ export function fault(message: string, arriving: (step: string) => string[] = ()
     return { step, first, names, says: `${step} uses ${list(names)}, which no step before it provides.${close ? ` Did you mean ${close}?` : ""}` };
   }
   if (code === "E200" && step) {
+    // Both are numbers in plain words, so the way out has to say more.
+    if (/cannot mix decimal and float/.test(rest)) {
+      const name = /field '([^']+)' is declared as/.exec(rest)?.[1];
+      return { step, first, names: name ? [name] : undefined, says: `${step} mixes an exact decimal number${name ? `, ${name},` : ""} with one that is not exact. Turn one of them into the other, with .to_decimal() or .to_float().` };
+    }
     const used = /field '([^']+)' is declared as ([\w()]+) in schema but used as ([\w()]+) here/.exec(rest);
-    if (used && kindOf(used[2]) && kindOf(used[3])) return { step, first, names: [used[1]], says: `${step} uses ${used[1]} as ${kindOf(used[3])}, but it is ${kindOf(used[2])}.` };
+    if (used && kindOf(used[2]) && kindOf(used[3]) && kindOf(used[2]) !== kindOf(used[3])) return { step, first, names: [used[1]], says: `${step} uses ${used[1]} as ${kindOf(used[3])}, but it is ${kindOf(used[2])}.` };
     const [, how, a, b] = /(compare|combine operands of type) ([\w()]+) and ([\w()]+)/.exec(rest) ?? [];
     if (how && kindOf(a) && kindOf(b)) return { step, first, says: `${step} ${how === "compare" ? "compares" : "calculates with"} ${kindOf(a)} and ${kindOf(b)}, which do not go together.` };
     return raw;
@@ -73,9 +100,11 @@ export function fault(message: string, arriving: (step: string) => string[] = ()
     return field ? { step, names: [field], says: `${step} ${code === "E304" ? "matches records by" : "uses"} ${field}, which does not arrive there.` } : raw;
   }
   if (code === "E319" && step) return { step, says: `A record found no match at ${step}, which is set to fail the whole run then.` };
+  const twice = /^composition node .* duplicate node name: "([^"]+)"/.exec(rest)?.[1];
+  if (code === "E001" && twice) return { step, says: `Two of the shared steps in ${step} are called ${twice}. Give one of them another name.` };
   if (code === "E001" && step) return { step, says: `Two steps are called ${step}. Give one of them another name.` };
   const unread = /^node "([^"]+)" input "([^"]+)" references an undeclared node/.exec(rest);
-  if (code === "E004" && unread) return { step: unread[1], names: [unread[2]], says: `${unread[1]} reads from ${unread[2]}, which is not in this pipeline.` };
+  if (code === "E004" && unread) return { step: unread[1], names: [unread[2]], steps: true, says: `${unread[1]} reads from ${unread[2]}, which is not in this pipeline.` };
   const choice = /line (\d+) column \d+: unknown variant `([^`]*)`, expected (?:one of )?(.+)$/.exec(line);
   if (choice) return { says: `Line ${choice[1]}: ${choice[2] || "nothing"} cannot be used here. Use ${list(choice[3].replaceAll("`", "").split(/, | or /), "or")}.` };
   return raw;

@@ -27,8 +27,9 @@ export type Path = {
 
 const DECIDES = new Set(["filter", "join_key", "conditional", "group_by", "time_window"]);
 
-/** The later steps that use a field of a stage for more than passing it on. */
-export function usedLater(view: View | undefined, stage: string, field: string): string[] {
+/** The later steps that use a field of a stage for more than passing it on.
+ * `next` leaves out the steps that read another branch of the stage. */
+export function usedLater(view: View | undefined, stage: string, field: string, next?: string[]): string[] {
   const start = view?.stages.findIndex((s) => s.id === stage) ?? -1;
   if (!view || start < 0) return [];
   const users = new Set<string>();
@@ -36,6 +37,7 @@ export function usedLater(view: View | undefined, stage: string, field: string):
   for (const at of met)
     for (const e of view.field_edges) {
       if (`${e.from_node} ${e.from_field}` !== at) continue;
+      if (next && e.from_node === start && !next.includes(view.stages[e.to_node].id)) continue;
       if (e.kind !== "passthrough") users.add(view.stages[e.to_node].id);
       else met.add(`${e.to_node} ${e.to_field}`);
     }

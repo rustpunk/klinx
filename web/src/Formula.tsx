@@ -3,12 +3,13 @@ import type { ReactNode } from "react";
 import type { Record_, Refused, Sample } from "./api";
 import type { Field } from "./Conditions";
 import { cause, fault, stopped } from "./faults";
-import { isDate, isNumber } from "./pipeline";
+import { isDate, isNumber, reserved } from "./pipeline";
 import { outcome, count, show } from "./words";
 
 /** Run a draft and look at one of its steps, without keeping anything. */
 export type Try = (text: string, step: string, signal: AbortSignal) => Promise<{ sample: Sample } | Refused>;
-export type Tried = { text: string; sample?: Sample; refused?: string };
+/** Without a sample or a reason, no answer could be had. */
+export type Tried = { text: string; run: Try; sample?: Sample; refused?: string };
 
 /** The answer for a draft that is still being written, once it rests. */
 export function useTry(run: Try | undefined, text: string | undefined, step: string): Tried | undefined {
@@ -20,21 +21,30 @@ export function useTry(run: Try | undefined, text: string | undefined, step: str
       run(text, step, stop.signal)
         .then((r) => {
           if (stop.signal.aborted) return;
-          if ("sample" in r) return setTried({ text, sample: r.sample });
-          setTried({ text, refused: typeof r.refused === "object" && "invalid" in r.refused ? r.refused.invalid : undefined });
+          if ("sample" in r) return setTried({ text, run, sample: r.sample });
+          setTried({ text, run, refused: typeof r.refused === "object" && "invalid" in r.refused ? r.refused.invalid : undefined });
         })
         // Without an answer the form works as it does without test runs.
-        .catch(() => {});
+        .catch(() => {
+          if (!stop.signal.aborted) setTried({ text, run });
+        });
     }, 450);
     return () => {
       clearTimeout(wait);
       stop.abort();
     };
   }, [run, text, step]);
-  return tried && tried.text === text ? tried : undefined;
+  // The same text can give something else with other test data.
+  return tried && tried.text === text && tried.run === run ? tried : undefined;
 }
 
 const names = (source: string) => new Set(source.replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g, " ").match(/[A-Za-z_]\w*/g) ?? []);
+
+/** Whether a formula names something that may not arrive. */
+function strange(source: string, fields: Field[]) {
+  const bare = source.replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|#\d[^#\n]*#|#[^\n]*/g, " ");
+  return [...bare.matchAll(/(?<![\w.$])[A-Za-z_]\w*(?!\w)(?!\s*\()/g)].some(([word]) => !reserved(word) && !fields.some((f) => f.name === word));
+}
 
 /** The first record, with the values that a formula reads and the one it gives. */
 function First({ record, source, name }: { record: Record_; source: string; name: string }) {
@@ -132,7 +142,8 @@ export function Formula({
   const [all, setAll] = useState(false);
   useEffect(() => setOwn(value), [value]);
   const now = live ? value : own;
-  const draft = open && now.trim() && name ? next(now) : undefined;
+  const [held, setHeld] = useState(false);
+  const draft = (open || held || now !== value) && now.trim() && name ? next(now) : undefined;
   const tried = useTry(run, draft, step);
   const wrong = tried?.refused ? fault(tried.refused, () => fields.map((f) => f.name)) : undefined;
   const here = !!wrong && (wrong.step ?? step) === step;
@@ -140,10 +151,23 @@ export function Formula({
   // one before: two of them can only be put right one after the other. A later
   // step may be changed next.
   const bad = !now.trim() ? "Enter a value, or remove the field." : here && fine && !live && now !== value ? `Not applied. ${wrong.says}` : undefined;
-  const change = (text: string) => (live ? onApply(text) : setOwn(text));
-  const apply = () => {
-    if (!live && now !== value && !bad) onApply(now);
+  const change = (text: string) => {
+    setHeld(false);
+    if (live) onApply(text);
+    else setOwn(text);
   };
+  const apply = () => {
+    if (live || now === value || bad) return;
+    // A name that is not known here waits for the answer of the engine.
+    if (run && fine && draft !== undefined && !tried && strange(now, fields)) return setHeld(true);
+    setHeld(false);
+    onApply(now);
+  };
+  useEffect(() => {
+    if (!held || (run && draft !== undefined && !tried)) return;
+    setHeld(false);
+    apply();
+  }, [held, run, draft, tried]);
   const insert = (piece: string) => {
     const at = box.current!;
     const [from, to] = [at.selectionStart, at.selectionEnd];
@@ -185,7 +209,7 @@ export function Formula({
         value={now}
         onChange={(e) => change(e.target.value)}
         onKeyDown={(e) => {
-          if (e.key === "Escape" && !live) setOwn(value);
+          if (e.key === "Escape" && !live) change(value);
           if (e.key === "Enter" && !e.shiftKey) {
             e.preventDefault();
             apply();
@@ -193,7 +217,7 @@ export function Formula({
         }}
       />
       <span id={`${id}-says`} role="status" className="says">
-        {bad && (now.trim() || !live) ? <span className="problem-text">{bad}</span> : told ? <span className="problem-text">{told}</span> : open && first ? <First record={first} source={now} name={name} /> : null}
+        {bad && (now.trim() || !live) ? <span className="problem-text">{bad}</span> : told ? <span className="problem-text">{told}</span> : held ? <span className="hint">Checking this before it is applied…</span> : open && first ? <First record={first} source={now} name={name} /> : null}
       </span>
       {children?.(now)}
       {open && (

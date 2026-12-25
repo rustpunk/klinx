@@ -359,7 +359,9 @@ export function Graph({
               const on = stage.name === selected;
               const onPath = path?.fields.has(stage.name) || !!notes.length || path?.deciders.has(stage.name);
               const wrong = c?.outcomes.filter((o) => isProblem(o) && (!filtered || o.shown)) ?? [];
-              const trouble = stage.name === at ? "failed here" : mark?.problem ? "has a mistake" : wrong.length ? rows.find((r) => r.bad)!.n + " " + rows.find((r) => r.bad)!.says : "";
+              // A step where records cannot be followed has no counts to name.
+              const ill = rows.find((r) => r.bad);
+              const trouble = stage.name === at ? "failed here" : mark?.problem ? "has a mistake" : wrong.length && ill ? `${ill.n} ${ill.says}` : "";
               const before = [...new Set(stage.inputs.map((n) => n.stage))];
               return (
                 <li

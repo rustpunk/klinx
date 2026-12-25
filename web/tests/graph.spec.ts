@@ -37,6 +37,17 @@ test("cards say what happened to the records, whichever is selected", async ({ p
   await expect(wire(page, ".idle")).toHaveCount(0);
 });
 
+test("the graph opens where the chosen records cannot be followed", async ({ page, demo }) => {
+  await page.goto(`${demo}/?pipeline=multi_source_session.yaml`);
+  await expect(page.locator(".run")).toContainText("Nothing was written");
+  await page.locator(".steps").getByRole("button", { name: /5 read/ }).first().click();
+  await expect(page.getByRole("group", { name: "Chosen records" })).toBeVisible();
+  await button(page, "Graph").click();
+  await expect(page.locator(".card").first()).toBeVisible();
+  await page.getByLabel("Fit the whole pipeline").check();
+  await expect(page.locator(".card").first()).toBeVisible();
+});
+
 test("the line of a branch begins at its name", async ({ page, demo }) => {
   await graph(page, demo, "layout_benchmark_order_lifecycle.yaml");
   const ends = await page.locator(".sheet").evaluate((sheet) => {

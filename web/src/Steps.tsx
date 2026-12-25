@@ -6,6 +6,7 @@ import type { Rail } from "./lanes";
 import { decided, how } from "./lineage";
 import type { Path } from "./lineage";
 import type { Pipeline, Stage } from "./pipeline";
+import { Original } from "./parts";
 import { Strands } from "./Strands";
 import { draw } from "./strands";
 import { LOST, absent, became, count, does, doubled, doubt, isProblem, isQuiet, show, repeated, tally } from "./words";
@@ -227,12 +228,7 @@ export function Steps({
                       {mark?.problem && (
                         <div className="stage-problem">
                           {mark.problem}
-                          {mark.raw && (
-                            <details>
-                              <summary>Message from Clinker</summary>
-                              <p className="code wrap">{mark.raw}</p>
-                            </details>
-                          )}
+                          {mark.raw && <Original says={mark.problem} message={mark.raw} />}
                         </div>
                       )}
                       {path && passes(path, s) && <Passing path={path} stage={s} />}

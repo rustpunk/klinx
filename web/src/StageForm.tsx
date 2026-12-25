@@ -37,7 +37,7 @@ export type FormProps = {
   /** The pipeline can be started as it is. */
   fine: boolean;
   /** Later steps that use a field of this step, or of another one. */
-  uses: (field: string, stage?: string) => string[];
+  uses: (field: string, stage?: string, next?: string[]) => string[];
   /** Apply a change, or say that it could not be made. `done` tells what went. */
   onEdit: (next: Edit, select?: string, done?: string) => void;
   onData: (stage: string, file?: { name: string; data: Data }) => void;

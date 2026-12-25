@@ -9,7 +9,7 @@ import { Versions } from "./Versions";
 import type { Earlier } from "./Versions";
 import type { Filter } from "./Details";
 import { freeName, insertSource } from "./edits";
-import { fault, kindOf } from "./faults";
+import { fault, kindOf, namedAt } from "./faults";
 import type { Try } from "./Formula";
 import type { Edit } from "./edits";
 import { Rejected } from "./Rejected";
@@ -21,7 +21,7 @@ import { trace, usedLater } from "./lineage";
 import type { Pin } from "./lineage";
 import { explain } from "./host";
 import type { Data, Host, Opened } from "./host";
-import { Pick, Tabs } from "./parts";
+import { Original, Pick, Tabs } from "./parts";
 import { PickFile } from "./PickFile";
 import { following, read, replaced, sameFile, stepless } from "./pipeline";
 import type { Stage } from "./pipeline";
@@ -288,8 +288,8 @@ export function Workbench({
         const cause = told.names && told.step ? later.get(told.step) : undefined;
         const says = cause ? `${told.step} cannot be checked until ${cause} is put right.` : told.says;
         // The engine marks where the step begins. The name it means says more.
-        const name = !cause && stage && told.names ? new RegExp(`(?<![\\w.])${told.names[0].replace(/[^\w]/g, "\\$&")}(?!\\w)`).exec(text.slice(stage.from, stage.to)) : null;
-        if (name) [from, to] = [stage!.from + name.index, stage!.from + name.index + name[0].length];
+        const name = !cause && stage && told.names ? namedAt(text, stage, told) : undefined;
+        if (name !== undefined) [from, to] = [name, name + told.names![0].length];
         return {
           from: units(text, from),
           to: units(text, to),
@@ -493,7 +493,7 @@ export function Workbench({
     const data = Object.fromEntries(Object.entries(mine).map(([k, v]) => [k, v.data]));
     return (text, step, signal) => host.sample(against, text, data, schemas, step, signal);
   }, [host, against, schemas, mine, runs.slow]);
-  const uses = (field: string, of?: string) => usedLater(lines, of ?? stage?.name ?? "", field);
+  const uses = (field: string, of?: string, next?: string[]) => usedLater(lines, of ?? stage?.name ?? "", field, next);
   /** The fields of a step, also while the pipeline has a problem. */
   const offered = (name: string) => {
     const now = fieldsOf(name);
@@ -537,6 +537,7 @@ export function Workbench({
   const fields = here?.fields.map((f) => f.name) ?? [];
   const field = fields.includes(find.field) ? find.field : (fields[0] ?? "");
 
+  const wrong = stage && marks.get(stage.name);
   const listing = view !== "changes" && view !== "rejected";
   const details = stage && pipeline && (
     <section className="details" aria-label="Details">
@@ -560,6 +561,12 @@ export function Workbench({
       )}
       {part === "records" && here && shown && stale && run.state !== "running" && <p className="hint">These records are from before your latest change.</p>}
       {part === "form" && view !== "steps" && <h2>{stage.name}</h2>}
+      {view !== "steps" && wrong?.problem && (
+        <div className="stage-problem">
+          {wrong.problem}
+          {wrong.raw && <Original says={wrong.problem} message={wrong.raw} />}
+        </div>
+      )}
       {part === "form" ? (
         editable ? (
           <StageForm
@@ -700,6 +707,7 @@ export function Workbench({
                   <strong>{refused[0]}</strong>{" "}
                   {refused[1] && (!problems.some((p) => p.stage) || channel.chosen) && <span className="wrap">{fault(refused[1], arriving).says}</span>}
                   {older && " The counts below are from an earlier version."}
+                  {refused[1] && (!problems.some((p) => p.stage) || channel.chosen) && <Original says={fault(refused[1], arriving).says} message={refused[1]} />}
                 </span>
               ) : run.state === "off" ? (
                 <span>
@@ -721,6 +729,7 @@ export function Workbench({
               ) : failure ? (
                 <span>
                   <strong>{fails(varies)}.</strong> No output would be finished. {fault(failure).says} {again(varies)} {guess} {unlike}
+                  <Original says={fault(failure).says} message={failure} />
                 </span>
               ) : (
                 <span>

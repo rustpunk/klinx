@@ -151,7 +151,8 @@ export function AddStep(props: FormProps) {
     setOpen(false);
   };
   // Only the fields that make a group go on from it.
-  const needed = kind === "total" && by && !before ? fields.filter((f) => f.name !== by).flatMap((f) => { const users = props.uses(f.name, at); return users.length ? [`${list(users)} ${users.length === 1 ? "uses" : "use"} ${f.name}, which will no longer arrive.`] : []; }) : [];
+  const next = pipeline.stages.filter((s) => s.inputs.some((i) => i.stage === at && i.port === (port || undefined))).map((s) => s.name);
+  const needed = kind === "total" && by && !before ? fields.filter((f) => f.name !== by).flatMap((f) => { const users = props.uses(f.name, at, next); return users.length ? [`${list(users)} ${users.length === 1 ? "uses" : "use"} ${f.name}, which will no longer arrive.`] : []; }) : [];
 
   return (
     <section className="panel" aria-label="New step" ref={shown}>

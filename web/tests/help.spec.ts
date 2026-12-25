@@ -1,7 +1,10 @@
 // Help while a pipeline is being changed: what a value gives before it is
 // applied, problems in plain words, and which records a change affects.
 import type { Page } from "@playwright/test";
-import { fault, meant, stopped } from "../src/faults";
+import { fault, meant, namedAt, stopped } from "../src/faults";
+import { usedLater } from "../src/lineage";
+import type { View } from "../src/lineage";
+import { read } from "../src/pipeline";
 import type { Counted } from "../src/api";
 import { accessible, expect, test } from "./server";
 
@@ -22,6 +25,11 @@ test("messages of the engine are said in plain words", () => {
   expect(says(`E203 CXL name resolution failed in "clean": unresolved identifier 'a1'; unresolved identifier 'b1'\nE304 combine "find" where-clause references unknown field \`x.c\``, ["a2"])).toBe("clean uses a1 and b1, which no step before it provides.");
   expect(says(`E200 CXL type error in "clean": arithmetic operator cannot combine operands of type String and Int; field 'code' is declared as String in schema but used as Numeric here`)).toBe("clean uses code as a number, but it is text.");
   expect(says(`E200 CXL type error in "clean": cannot compare String and Int with an ordering operator`)).toBe("clean compares text and a whole number, which do not go together.");
+  expect(says(`E200 CXL type error in "clean": cannot mix decimal and float without an explicit cast; field 'price' is declared as Decimal in schema but used as Float here`)).toBe(
+    "clean mixes an exact decimal number, price, with one that is not exact. Turn one of them into the other, with .to_decimal() or .to_float().",
+  );
+  expect(says(`E001 duplicate node name: "clean"`)).toBe("Two steps are called clean. Give one of them another name.");
+  expect(says(`E001 composition node "tidy": body file ./a.comp.yaml declares duplicate node name: "clean"`)).toBe("Two of the shared steps in tidy are called clean. Give one of them another name.");
   expect(says(`E202 CXL parse error in "clean": expected ')', got Newline`)).toBe("An expression in clean cannot be read. A closing bracket is missing.");
   expect(says("E304 combine \"find\" where-clause references unknown field `orders.nope`")).toBe("find matches records by orders.nope, which does not arrive there.");
   expect(says("E308 combine \"find\" cxl body references unknown field `orders.sum`")).toBe("find uses orders.sum, which does not arrive there.");
@@ -31,6 +39,34 @@ test("messages of the engine are said in plain words", () => {
   expect(says("E999 something new\nmore")).toBe("E999 something new");
   expect(says(`E200 CXL type error in "clean": window mismatch`)).toContain("window mismatch");
   expect(meant("qty", ["quantity", "unit_price"])).toBeUndefined();
+});
+
+test("a problem is placed where the step uses the name", () => {
+  const text = `nodes:
+  - type: transform
+    name: gross
+    description: About gross and tax
+    input: tax
+    config:
+      cxl: |
+        emit gross = price * 2 # needs tax
+        emit note = "tax"
+        emit net = gross - tax
+  - type: route
+    name: split
+    input: gross
+    config:
+      conditions:
+        big: "note == 'tax' and tax > 1"
+      default: small
+`;
+  const { stages } = read(text)!;
+  const line = (stage: number, name: string, steps = false) => text.slice(0, namedAt(text, stages[stage], { says: "", names: [name], steps })).split("\n").at(-1);
+  expect(line(0, "gross")).toBe("        emit net = ");
+  expect(line(0, "tax")).toBe("        emit net = gross - ");
+  expect(line(0, "tax", true)).toBe("    input: ");
+  expect(line(1, "tax")).toBe(`        big: "note == 'tax' and `);
+  expect(namedAt(text, stages[0], { says: "", names: ["nope"] })).toBeUndefined();
 });
 
 test("records that a formula would stop are counted", () => {
@@ -61,6 +97,26 @@ test("a formula says what it gives before it is applied", async ({ page, demo })
   await box.press("Escape");
   await expect(box).toHaveValue("quantity * unit_price");
   await box.fill("quantity * unit_price * 2");
+  await box.press("Enter");
+  await expect(page.locator("header")).toContainText("Unsaved draft");
+});
+
+test("a formula with an unknown name waits for the answer before it is applied", async ({ page, demo }) => {
+  await form(page, demo, "normalize_fields");
+  const box = page.getByLabel("Value of line_total");
+  const says = page.locator(".formula", { has: box }).locator(".says");
+  await box.fill("quantity * unitprice");
+  await box.press("Enter");
+  await expect(says).toContainText(/^(Checking|Not applied)/);
+  await expect(says).toContainText("Not applied. normalize_fields uses unitprice");
+  // Leaving the box says the same, and applies nothing.
+  await box.fill("quantity * unitprize");
+  await page.getByRole("heading", { name: "Fields it sets" }).click();
+  await expect(says).toContainText("Not applied. normalize_fields uses unitprize");
+  await expect(page.locator("header")).toContainText("Saved");
+  // Without an answer it is applied, as where tests are not available.
+  await page.route("**/demo/trial/start", (r) => r.fulfill({ status: 500, json: {} }));
+  await box.fill("quantity * unit_prices");
   await box.press("Enter");
   await expect(page.locator("header")).toContainText("Unsaved draft");
 });
@@ -128,6 +184,22 @@ test("a change names some of the records it affects", async ({ page, demo }) => 
   await expect(page.locator(".run")).toContainText("Your unsaved draft");
   await button(page, /^Review/).click();
   await expect(details(page).locator(".effects > li", { hasText: "normalize_fields" }).locator(".examples li").first()).toContainText("Record 1 of orders: line_total 149.95 → 299.9");
+});
+
+test("only the steps behind a branch count as later ones", () => {
+  const edge = (from_node: number, to_node: number, kind: string) => ({ from_node, from_field: "price", to_node, to_field: "price", kind });
+  const view = { stages: ["split", "cheap", "dear", "sums"].map((id) => ({ id })), field_edges: [edge(0, 1, "passthrough"), edge(1, 3, "computed"), edge(0, 2, "computed")] } as unknown as View;
+  expect(usedLater(view, "split", "price")).toEqual(["dear", "sums"]);
+  expect(usedLater(view, "split", "price", ["cheap"])).toEqual(["sums"]);
+  expect(usedLater(view, "split", "price", ["dear"])).toEqual(["dear"]);
+});
+
+test("a run that fails keeps the message of the engine", async ({ page, demo }) => {
+  await form(page, demo, "product_lookup");
+  await page.getByRole("radio", { name: /Fail the whole run/ }).check();
+  await expect(page.locator(".run")).toContainText("This run would fail.");
+  await page.locator(".run").getByText("Message from Clinker").click();
+  await expect(page.locator(".run .original")).toContainText("E319");
 });
 
 test("records from before a change that cannot be tested say so", async ({ page, demo }) => {

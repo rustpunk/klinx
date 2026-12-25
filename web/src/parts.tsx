@@ -185,3 +185,12 @@ export function Pager({ at, size, total, onPage, children }: { at: number; size:
     </div>
   );
 }
+
+/** The engine's own words, beside plain ones that say the same. */
+export const Original = ({ says, message }: { says: string; message: string }) =>
+  message === says ? null : (
+    <details className="original">
+      <summary>Message from Clinker</summary>
+      <p className="code wrap">{message}</p>
+    </details>
+  );
