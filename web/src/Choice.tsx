@@ -8,7 +8,9 @@ import { chosen, count } from "./words";
 export function Choice({ filters, stages, hint, onRemove, onClear }: { filters: Filter[]; stages?: Counted[]; hint: boolean; onRemove: (filter: Filter) => void; onClear: () => void }) {
   const bar = useRef<HTMLDivElement>(null);
   const all = useRef<HTMLParagraphElement>(null);
+  const back = useRef<HTMLButtonElement>(null);
   const [cleared, setCleared] = useState(false);
+  const fewer = useRef(false);
   const any = filters.length > 0;
   // What is scrolled to must stop below the bar, however high that is.
   useLayoutEffect(() => {
@@ -26,6 +28,11 @@ export function Choice({ filters, stages, hint, onRemove, onClear }: { filters: 
     if (any) setCleared(false);
     else if (cleared) all.current?.focus();
   }, [any]);
+  // The same goes for a condition that was removed.
+  useEffect(() => {
+    if (fewer.current) back.current?.focus();
+    fewer.current = false;
+  }, [filters.length]);
 
   if (!any)
     return hint || cleared ? (
@@ -48,6 +55,7 @@ export function Choice({ filters, stages, hint, onRemove, onClear }: { filters: 
         <strong>{says}:</strong> {!several && filters[0].label}
       </p>
       <button
+        ref={back}
         onClick={() => {
           setCleared(true);
           onClear();
@@ -58,7 +66,15 @@ export function Choice({ filters, stages, hint, onRemove, onClear }: { filters: 
       {several && (
         <div className="chips">
           {filters.map((f) => (
-            <button key={f.id} className="chip" aria-label={`Stop showing only ${f.label}`} onClick={() => onRemove(f)}>
+            <button
+              key={f.id}
+              className="chip"
+              aria-label={`Stop showing only ${f.label}`}
+              onClick={() => {
+                fewer.current = true;
+                onRemove(f);
+              }}
+            >
               {f.label} <span aria-hidden="true">×</span>
             </button>
           ))}

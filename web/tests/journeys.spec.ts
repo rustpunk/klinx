@@ -307,8 +307,37 @@ test("the choice is named and can be undone while the YAML is incomplete", async
   await page.keyboard.type(" [");
   await page.getByRole("button", { name: "Steps", exact: true }).click();
   await expect(choice(page)).toContainText("Showing 1 of 5 records");
-  await choice(page).getByRole("button", { name: "Show all" }).click();
+  await choice(page).getByRole("button", { name: "Show all" }).press("Enter");
+  await expect(page.getByText("All records are shown.")).toBeFocused();
   await expect(row(page, "orders")).toContainText("5 read");
+});
+
+test("a link from Rejected shows its records however often it is used", async ({ page, demo }) => {
+  await page.goto(`${demo}/?pipeline=order_fulfillment.yaml`);
+  for (let i = 0; i < 2; i++) {
+    await page.getByRole("button", { name: "Rejected", exact: true }).click();
+    await page.getByRole("button", { name: "Show 2 records" }).first().click();
+    await expect(choice(page)).toContainText("Showing 2 of 5 records");
+  }
+});
+
+test("the keyboard stays with the choice as conditions are removed", async ({ page, demo }) => {
+  await page.goto(`${demo}/?pipeline=order_fulfillment.yaml`);
+  await number(page, "product_lookup", /4 matched/).click();
+  await page.getByRole("button", { name: /^Follow record/ }).first().click();
+  await choice(page).getByRole("button", { name: /^Stop showing only product_lookup: record/ }).press("Enter");
+  await expect(choice(page)).toContainText("Showing 4 of 5 records");
+  await expect(choice(page).getByRole("button", { name: "Show all" })).toBeFocused();
+});
+
+test("the only source opens its step in a run that fails too", async ({ page, demo }) => {
+  await page.goto(`${demo}/?pipeline=order_fulfillment.yaml`);
+  await page.getByRole("button", { name: "Form", exact: true }).click();
+  await page.getByRole("radio", { name: /Fail the whole run/ }).check();
+  await expect(page.locator(".run")).toContainText("This run would fail.");
+  await number(page, "orders", /5 read/).click();
+  await expect(choice(page)).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "Details" })).toContainText("orders");
 });
 
 test("a line reaches each step as it opens and closes", async ({ page, demo }) => {
