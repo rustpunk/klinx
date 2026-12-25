@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import type { Record_, Refused, Sample } from "./api";
 import type { Field } from "./Conditions";
 import { cause, fault, stopped } from "./faults";
-import { isDate, isNumber, reserved } from "./pipeline";
+import { TOTALS, isDate, isNumber, reserved } from "./pipeline";
 import { outcome, count, show } from "./words";
 
 /** Run a draft and look at one of its steps, without keeping anything. */
@@ -49,14 +49,19 @@ export function reads(source: string): { of?: string; field: string }[] {
   });
 }
 
+type Reading = { /** The inputs of a look-up, by the names its formulas give them. */ inputs?: { name: string; stage: string }[]; /** Names that stand for something else by then. */ taken?: string[]; /** It makes groups, not records. */ group?: boolean };
+
 /** Whether a formula names something that may not arrive. */
-function strange(source: string, fields: Field[], settings: string[]) {
+function strange(source: string, fields: Field[], settings: string[], { inputs = [], taken = [], group }: Reading) {
   const bare = quiet(source);
   if ([...bare.matchAll(/\$vars\.(\w+)/g)].some(([, name]) => !settings.includes(name))) return true;
-  return [...bare.matchAll(/(?<![\w.$])[A-Za-z_]\w*(?!\w)(?!\s*\()/g)].some(([word]) => !reserved(word) && !fields.some((f) => f.name === word));
+  return [...bare.matchAll(/(?<![\w.$])([A-Za-z_]\w*)(?!\w)(?:\s*\.\s*([A-Za-z_]\w*))?(\s*\()?/g)].some(([, word, next, call]) => {
+    if (reserved(word) || taken.includes(word)) return false;
+    // Only a grouping has functions without a value before them.
+    if (call && !next) return !group || !TOTALS.has(word);
+    return !fields.some((f) => f.name === (next && inputs.some((i) => i.name === word) ? `${word}.${next}` : word));
+  });
 }
-
-type Reading = { /** The inputs of a look-up, by the names its formulas give them. */ inputs?: { name: string; stage: string }[]; /** Names that stand for something else by then. */ taken?: string[]; /** It makes groups, not records. */ group?: boolean };
 
 /** One of the first records, with the values that a formula reads, as far as
  * they are known, and the one it gives. */
@@ -167,9 +172,12 @@ export function Formula({
     };
   }, [open]);
   const [all, setAll] = useState(false);
-  useEffect(() => setOwn(value), [value]);
-  const now = live ? value : own;
   const [held, setHeld] = useState(false);
+  useEffect(() => {
+    setOwn(value);
+    setHeld(false);
+  }, [value]);
+  const now = live ? value : own;
   const draft = (open || held || now !== value) && now.trim() && name ? next(now) : undefined;
   const tried = useTry(run, draft, step);
   const wrong = tried?.refused ? fault(tried.refused, () => fields.map((f) => f.name)) : undefined;
@@ -178,6 +186,11 @@ export function Formula({
   // one before: two of them can only be put right one after the other. A later
   // step may be changed next.
   const bad = !now.trim() ? "Enter a value, or remove the field." : here && fine && !live && now !== value ? `Not applied. ${wrong.says}` : undefined;
+  // Someone can move on before the answer is there. Nothing typed is lost then,
+  // and a problem is told where it stands.
+  const waiting = useRef<() => void>(undefined);
+  waiting.current = held ? () => onApply(now) : undefined;
+  useEffect(() => () => waiting.current?.(), []);
   const change = (text: string) => {
     setHeld(false);
     if (live) onApply(text);
@@ -186,7 +199,7 @@ export function Formula({
   const apply = () => {
     if (live || now === value || bad) return;
     // A name that is not known here waits for the answer of the engine.
-    if (run && fine && draft !== undefined && !tried && strange(now, fields, settings)) return setHeld(true);
+    if (run && fine && draft !== undefined && !tried && strange(now, fields, settings, reading)) return setHeld(true);
     setHeld(false);
     onApply(now);
   };

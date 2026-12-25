@@ -202,6 +202,15 @@ function places(text: string, { stage, roles, carries }: Reach, rename: Rename):
       }
       return;
     }
+    // The order in which files are read.
+    if (p.key === "files" && stage.kind === "source") return;
+    // When and how to tell something are fixed words.
+    if (p.key === "log" && stage.kind === "transform" && p.value?.kind === "seq") {
+      for (const { value } of p.value.items)
+        if (value?.kind === "map") value.pairs.filter((q) => q.key !== "when" && q.key !== "level").forEach((q) => settings(q, sort));
+        else walk(value, "unknown");
+      return;
+    }
     if (p.key === "exclude") return walk(p.value, stage.kind === "sink" ? "field" : "unknown");
     if (OTHER.has(p.key)) return p.value?.kind === "scalar" || p.key === "schema" || p.key === "paths" ? undefined : walk(p.value, "unknown");
     walk(p.value, CXL.has(p.key) || GROUPS.has(p.key) ? "cxl" : FIELDS.has(p.key) ? "field" : "unknown");

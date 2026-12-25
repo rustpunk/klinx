@@ -74,6 +74,23 @@ test("texts of the cards fit the room kept for them", async ({ page, demo }) => 
   }
 });
 
+test("the line of what a step keeps is dotted when it keeps nothing", async ({ page, demo }) => {
+  await page.route("**/demo/examples", async (r) => {
+    const reply = await r.fetch();
+    const all = (await reply.json()) as { document: { id: { path: string }; text: string } }[];
+    for (const { document } of all) document.text = document.text.replace('drop_group_when: "count(*) > 2"', 'drop_group_when: "count(*) > 0"');
+    await r.fulfill({ json: all });
+  });
+  await graph(page, demo, "layout_benchmark_order_lifecycle.yaml");
+  await expect(card(page, "cull_manual_review")).toContainText("0 kept");
+  // And so are the lines after it.
+  const kept = wire(page, ".idle");
+  await expect(kept.first()).toBeAttached();
+  const start = await card(page, "cull_manual_review").evaluate((e: HTMLElement) => `M${e.offsetLeft + e.offsetWidth}`);
+  const all = await kept.evaluateAll((e) => e.map((p) => p.getAttribute("d")!.replace(/\s/g, "")));
+  expect(all.some((d) => d.startsWith(start)), `${start} in ${all}`).toBe(true);
+});
+
 test("steps out of view are counted and can be brought in", async ({ page, demo }) => {
   await graph(page, demo, "layout_benchmark_order_lifecycle.yaml");
   const right = page.getByRole("button", { name: /more steps? to the right$/ });

@@ -73,7 +73,7 @@ export function namedAt(text: string, stage: Stage, { names, steps }: Fault): nu
 export function fault(message: string, arriving: (step: string) => string[] = () => []): Fault {
   const line = message.split("\n")[0];
   const [, code, rest] = /^(?:\[?(E\d+)\]?:? )?(.*)$/.exec(line)!;
-  const step = /"([^"\\]+)"/.exec(rest)?.[1].replace(/ \(branch .*\)$/, "");
+  const step = /"([^"\\]+)"/.exec(rest)?.[1].replace(/ \(branch .*\)$/, "").replace(/:[^:]+:(?:when|drop_group_when|(?:set|override)\..*)$/, "");
   const first = code === "E200" || code === "E202" || code === "E203";
   const raw = { step, first, says: reason(line) };
   if (code === "E203" && step) {

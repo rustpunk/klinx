@@ -376,9 +376,14 @@ export function Workbench({
     if (to === "step") (document.querySelector<HTMLElement>(".steps li[data-on] .stage-name") ?? document.querySelector<HTMLElement>(".details .tabs [aria-pressed=true]"))?.focus();
     if (to === "form") document.querySelector<HTMLElement>(".details .form :is(input, select, textarea, button)")?.focus();
   }, [jump]);
+  const latest = useRef(text);
+  latest.current = text;
   const edit = (next: Edit, then?: string, done?: string) => {
     // Never put a change in place that the file could not be read back from.
     if (next === undefined || !read(next)) return void setSaid("That could not be changed here. Edit it in the YAML.");
+    // A form that closes can hand on its last words after something else was
+    // changed, and must not undo that.
+    if (latest.current !== text) return;
     setSaid("");
     draft.put(next);
     setDone(done ? { text: next, says: done } : undefined);
@@ -387,7 +392,7 @@ export function Workbench({
     if (then) {
       landing.current = "step";
       select(then);
-    } else if (stage) setSelected(stage.name);
+    } else if (stage) setSelected((now) => (pipeline?.stages.some((s) => s.name === now) ? now : stage.name));
     return true;
   };
   /** Narrow the records shown further, or no longer by this. */

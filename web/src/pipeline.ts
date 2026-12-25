@@ -325,6 +325,9 @@ export function rename(cxl: string, s: Statement, name: string) {
  * a name with a space or a dot in it, or one of its own words. */
 export const nameable = (name: string) => /^(?!_$)[A-Za-z_]\w*$/.test(name) && !reserved(name);
 
+/** The functions that work out a value for a whole group. */
+export const TOTALS = new Set(["sum", "count", "avg", "min", "max", "collect", "weighted_avg"]);
+
 /** Words that mean something else in an expression. */
 const RESERVED = new Set("let emit if then else and or not match use as fn trace null true false now it filter distinct by for in".split(" "));
 export const reserved = (name: string) => RESERVED.has(name);

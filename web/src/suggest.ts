@@ -2,9 +2,10 @@
 // fields, settings, and steps to read from. It goes by the lines above the
 // cursor, because a file is seldom valid while someone writes in it.
 import { kindOf } from "./faults";
-import { following, reserved } from "./pipeline";
+import { TOTALS, following, nameable, reserved } from "./pipeline";
 import type { Pipeline } from "./pipeline";
 import { APART, BY_FIELD, CXL, FIELDS, GROUPS } from "./renames";
+import { at } from "./yaml";
 import { KINDS } from "./words";
 
 export type Field = { name: string; type?: string };
@@ -95,7 +96,16 @@ function placed(before: string[]): Place | undefined {
 }
 
 const plain = (name: string) => /^[A-Za-z_][\w-]*$/.test(name);
-const readable = (name: string) => /^[A-Za-z_]\w*$/.test(name);
+
+/** Whether something is typed between the brackets of a total. */
+function totalled(lead: string) {
+  const open: boolean[] = [];
+  for (const [part, name] of lead.matchAll(/(?<![\w.$])([A-Za-z_]\w*)\s*\(|[()]/g)) {
+    if (part === ")") open.pop();
+    else open.push(TOTALS.has(name));
+  }
+  return open.includes(true);
+}
 
 /** What could stand where the cursor is. `asked` is false while someone only
  * types, and then nothing is offered before the first letter. */
@@ -106,9 +116,9 @@ export function offers(before: string, pipeline: Pipeline, fieldsOf: (step: stri
   const key = keys.at(-1)!;
   const step = pipeline.stages.find((s) => s.name === place.step);
   const told = ({ name, type }: Field): Offer => ({ name, about: kindOf(type) });
-  const answer = (word: string, names: Offer[]): Offers | undefined =>
+  const answer = (word: string, names: Offer[], known: string[] = []): Offers | undefined =>
     // Enter goes on to the next line once a word is complete.
-    (!asked && reserved(word)) || (!word && !asked) || !names.length || (!asked && names.some((n) => n.name === word)) ? undefined : { from: before.length - word.length, names: [...new Map(names.map((n) => [n.name, n])).values()] };
+    (!asked && (reserved(word) || known.includes(word))) || (!word && !asked) || !names.length || (!asked && names.some((n) => n.name === word)) ? undefined : { from: before.length - word.length, names: [...new Map(names.map((n) => [n.name, n])).values()] };
 
   const whole = /^["']?([\w$.-]*)$/.exec(place.value)?.[1];
   if (keys[0] !== "config") {
@@ -117,7 +127,8 @@ export function offers(before: string, pipeline: Pipeline, fieldsOf: (step: stri
     const steps = pipeline.stages.filter((s) => s !== step && s.kind !== "sink" && !after.has(s.name) && plain(s.name));
     return answer(whole, steps.flatMap((s) => [...(s.kind === "route" ? [] : [s.name]), ...s.ports.filter(plain).map((p) => `${s.name}.${p}`)].map((name) => ({ name, about: KINDS[s.kind] }))));
   }
-  if (!step || (kind === "source" && keys.some((k) => APART.has(k)))) return;
+  // Files have an order of their own, and a message is told at fixed times.
+  if (!step || (kind === "source" && keys.some((k) => APART.has(k) || k === "files")) || (keys.includes("log") && key === "when")) return;
   const arriving = kind === "source" ? fieldsOf(step.name) : step.inputs.flatMap((i) => fieldsOf(i.stage));
 
   const parent = keys.length > 2 ? keys.at(-2)! : "";
@@ -128,25 +139,36 @@ export function offers(before: string, pipeline: Pipeline, fieldsOf: (step: stri
     const word = /[\w$.]*$/.exec(code)![0];
     const lead = code.slice(0, code.length - word.length);
     // In a text, in a comment, in a number, or where a new name is given.
-    if (/["'#]/.test(code) || /^[\d.]/.test(word) || /(^|[\s;{])(emit|let)\s+$/.test(lead)) return;
+    if (/["'#]/.test(code) || /^[\d.]/.test(word) || /(^|[\s;{])(emit|let|each|use|as)\s+$/.test(lead)) return;
     if (!asked && key === "cxl" && !lead.trim()) return;
     const names: Offer[] = [];
-    if (kind === "combine") for (const i of step.inputs) names.push(...fieldsOf(i.stage).filter((f) => readable(f.name)).map((f) => ({ ...told(f), name: `${i.role ?? i.stage}.${f.name}` })));
-    else names.push(...arriving.filter((f) => readable(f.name)).map(told));
-    if (kind === "transform") {
-      const above = place.above.filter((l) => l.trim());
-      // A value that goes on here is not finished.
-      if (!/^\s*(emit|let|filter)\b/.test(lead)) above.pop();
-      for (const line of above) {
-        // The engine knows a field that is set here only in the next steps.
-        const set = /^\s*let\s+([A-Za-z_]\w*)\s*=/.exec(line)?.[1];
-        if (set) names.push({ name: set, about: "set above" });
-      }
-    }
-    names.push(...pipeline.settings.map((s) => ({ name: `$vars.${s.name}`, about: "setting" })));
+    // The statement that is being written, and what stands above it.
+    const above = place.above.filter((l) => l.trim());
+    const begins = (line: string) => /^\s*(emit|let|filter)\b/.test(line);
+    const own = [lead];
+    if (block) while (!begins(own[0]) && above.length) own.unshift(above.pop()!);
+    const now = own.join("\n");
+    // Outside its totals a group has only the values that make it.
+    const by = at(step.config, "group_by");
+    const grouped = kind === "aggregate" && key === "cxl" && !/^\s*(let|filter)\b/.test(now) && !totalled(now);
+    const fits = (f: Field) => nameable(f.name) && (!grouped || (by?.kind === "seq" && by.items.some((i) => i.value?.kind === "scalar" && i.value.value === f.name)));
+    if (kind === "combine") for (const i of step.inputs) names.push(...fieldsOf(i.stage).filter(fits).map((f) => ({ ...told(f), name: `${i.role ?? i.stage}.${f.name}` })));
+    else names.push(...arriving.filter(fits).map(told));
+    // A name may be complete although it cannot be used here.
+    const known = arriving.map((f) => f.name);
+    above.forEach((line, i) => {
+      const [, how, each] = /^\s*(let|emit(?:\s+each)?)\s+([A-Za-z_]\w*)\b/.exec(line) ?? [];
+      if (!how) return;
+      known.push(each);
+      // The engine knows a field that is set here only in the next steps, and
+      // the values of a list only between the braces after it.
+      const inside = how !== "let" && how !== "emit" && [...above.slice(i), lead].join("").replace(/[^{}]/g, "").replace(/\{\}/g, "").includes("{");
+      if (!grouped && (how === "let" || inside)) names.push({ name: each, about: "set above" });
+    });
+    if (!grouped) names.push(...pipeline.settings.map((s) => ({ name: `$vars.${s.name}`, about: "setting" })));
     // After the dot of a value comes a function.
     const dot = word.lastIndexOf(".");
-    return dot < 0 ? answer(word, names) : answer(word, names.filter((n) => n.name.startsWith(word.slice(0, dot + 1))));
+    return dot < 0 ? answer(word, names, known) : answer(word, names.filter((n) => n.name.startsWith(word.slice(0, dot + 1))));
   }
   const mapped = kind === "sink" && (key === "exclude" || key === "mapping" || parent === "mapping");
   if (whole !== undefined && !block && (FIELDS.has(key) || mapped)) return answer(whole, arriving.filter((f) => plain(f.name)).map(told));

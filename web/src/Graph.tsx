@@ -262,7 +262,8 @@ export function Graph({
       const [a, b] = [counted.get(from), counted.get(s.name)];
       const row = card.get(from)!.rows.find((r) => (port ? r.port === port : false));
       const none = (c?: Counted) => filtered && !!c && c.followed !== false && !c.outcomes.some((o) => o.shown);
-      const way = port ? row?.outcome : undefined;
+      // What a step keeps goes on beside its branches.
+      const way = port ? row?.outcome : a?.outcomes.some((o) => o.port) ? a.outcomes.find((o) => !o.port && !o.ends) : undefined;
       // A copy of a chosen record can have gone this way, which is not known here.
       const unsure = filtered && (copies.has(from) || copies.has(s.name));
       const passed = way ? (filtered && !unsure ? way.shown : way.total) : a?.out;

@@ -216,6 +216,8 @@ export function YamlPane({
                 compareCompletions: () => 0,
                 override: [
                   ({ state, pos, explicit }) => {
+                    // Within a word, the rest of it would stay behind the name.
+                    if (/[\w$-]/.test(state.sliceDoc(pos, pos + 1))) return null;
                     const fields = now().fieldsOf;
                     const found = known.current && fields && offers(state.doc.sliceString(0, pos, "\n"), known.current, fields, explicit);
                     return found ? { from: found.from, options: found.names.map(({ name, about }) => ({ label: name, detail: about })) } : null;

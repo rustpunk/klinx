@@ -36,6 +36,8 @@ test("messages of the engine are said in plain words", () => {
   expect(says("E308 combine \"find\" cxl body references unknown field `orders.sum`")).toBe("find uses orders.sum, which does not arrive there.");
   expect(says(`E004 node "a" input "b" references an undeclared node`)).toBe("a reads from b, which is not in this pipeline.");
   expect(says("YAML parse error: error: line 56 column 14: unknown variant `frist`, expected one of `first`, `all`, `collect`")).toBe("Line 56: frist cannot be used here. Use first, all or collect.");
+  // A rule inside a step has a name of its own there.
+  expect(fault(`E203 CXL name resolution failed in "tidy:big:drop_group_when": unresolved identifier 'nope'`).step).toBe("tidy");
   // What is not known is left as it is.
   expect(says("E999 something new\nmore")).toBe("E999 something new");
   expect(says(`E200 CXL type error in "clean": window mismatch`)).toContain("window mismatch");
@@ -127,6 +129,35 @@ test("a formula with an unknown name waits for the answer before it is applied",
   await expect(page.locator("header")).toContainText("Unsaved draft");
 });
 
+test("a word before a bracket is a name too unless it works out a total", async ({ page, demo }) => {
+  await form(page, demo, "normalize_fields");
+  const box = page.getByLabel("Value of line_total");
+  await box.fill("round(quantity)");
+  await box.press("Enter");
+  await expect(page.locator(".formula", { has: box }).locator(".says")).toContainText("Not applied. normalize_fields uses round");
+  await expect(page.locator("header")).toContainText("Saved");
+});
+
+for (const [to, leave] of [
+  ["another step", (page: Page) => row(page, "orders").locator(".stage-name").click()],
+  ["the YAML", (page: Page) => button(page, "YAML").click()],
+  ["the records", (page: Page) => button(page, "Records").click()],
+] as const)
+  test(`a formula is kept when someone goes on to ${to} at once`, async ({ page, demo }) => {
+    await form(page, demo, "product_lookup");
+    await page.getByLabel("Value of is_high_value").fill("orders.line_total >= 100");
+    await leave(page);
+    await expect(page.locator("header")).toContainText("Unsaved draft");
+    if (to === "another step") await expect(row(page, "orders").locator(".stage-name")).toHaveAttribute("aria-pressed", "true");
+    // Also before it is known whether a name in it arrives.
+    await page.reload();
+    await form(page, demo, "product_lookup");
+    await page.getByLabel("Value of is_high_value").fill("orders.line_totl >= 100");
+    await leave(page);
+    await expect(page.locator("header")).toContainText("Unsaved draft");
+    await expect(page.locator("body")).toContainText("orders.line_totl");
+  });
+
 test("a formula can be begun from an example", async ({ page, demo }) => {
   await form(page, demo, "normalize_fields");
   await button(page, "Add a field").click();
@@ -213,6 +244,35 @@ test("a new step is tried before it is added", async ({ page, demo }) => {
   await panel.getByLabel("One group for each").selectOption("product_code");
   await expect(panel).toContainText("Adding this would stop the pipeline from running.");
   await expect(panel).toContainText(/normalize_fields uses .*, which no step before it provides\./);
+});
+
+test("a new total does not warn of a field that it makes again", async ({ page, demo }) => {
+  await page.route("**/demo/examples", async (r) => {
+    const reply = await r.fetch();
+    const all = (await reply.json()) as { document: { id: { path: string }; text: string } }[];
+    for (const { document } of all)
+      document.text = document.text
+        .replace(/^( +)emit total_sales = sum\(line_total\)$/m, "$&\n$1emit record_count = count(*)")
+        .replace("\nerror_handling:", `
+  - type: transform
+    name: some
+    input: category_totals
+    config:
+      cxl: |
+        filter record_count > 0 and total_sales > 0
+
+error_handling:`);
+    await r.fulfill({ json: all });
+  });
+  await page.goto(`${demo}/?pipeline=layout_benchmark_order_lifecycle.yaml`);
+  await row(page, "category_totals").locator(".stage-name").click();
+  await button(page, "Form").click();
+  await button(page, "Add a step after this one").click();
+  await button(page, "Group and total").click();
+  const panel = page.getByRole("region", { name: "New step" });
+  await panel.getByLabel("One group for each").selectOption({ index: 1 });
+  await expect(panel).toContainText("some uses total_sales, which will no longer arrive.");
+  await expect(panel).not.toContainText("record_count, which");
 });
 
 test("a step stays open when its problem is solved, and the keyboard stays with it", async ({ page, demo }) => {

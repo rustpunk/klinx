@@ -107,6 +107,32 @@ test("nothing is offered where a name would be wrong", () => {
   expect(after("emit code = ", "", true)).toContain("price");
 });
 
+test("only names that the engine reads there are offered", () => {
+  const cxl = "group_by: [shop]\n      cxl: |\n        ";
+  // Outside its totals a group has only the values that make it.
+  expect(after(cxl, "emit z = 1 + s")).toEqual(["shop"]);
+  expect(after(cxl, "emit z = sum(n")).toEqual(["shop", "net", "$vars.limit"]);
+  expect(after(cxl, "emit z = sum(net) + s")).toEqual(["shop"]);
+  expect(after(cxl, "emit z = sum(\n          (net + 1) * s")).toEqual(["shop", "net", "$vars.limit"]);
+  expect(after(cxl, "let part = net\nlet more = p".replace("\n", "\n        "))).toEqual(["shop", "net", "part", "$vars.limit"]);
+  expect(after(cxl, "filter n")).toEqual(["shop", "net", "$vars.limit"]);
+  // A complete name is not replaced, also one that cannot be used there.
+  expect(after(cxl, "let ne = net\n        emit z = ne")).toBeUndefined();
+  expect(after(cxl, "emit z = net")).toBeUndefined();
+  // Words of the language, although a field has that name.
+  const own = (step: string) => (step === "sales" ? [...FIELDS.sales, { name: "match" }, { name: "by" }] : fieldsOf(step));
+  expect(offers(FILE.slice(0, FILE.indexOf("emit code = ") + 12) + "s", read(FILE)!, own, false)?.names.map((n) => n.name)).toEqual(["shop", "price", "half", "$vars.limit"]);
+  // Where a module or a new name belongs, and settings with fixed words.
+  for (const typed of ["use s", "emit each s"]) expect(after("emit code = shop", `\n        ${typed}`), typed).toBeUndefined();
+  const each = "\n        emit each one in shop.split(1) {\n          ";
+  expect(after("emit code = shop", `${each}emit a = o`)).toContain("one");
+  expect(after("emit code = shop", `${each}emit a = one\n        }\n        emit b = o`)).not.toContain("one");
+  expect(after("path: x.csv", "\n      files:\n        sort_by: s")).toBeUndefined();
+  expect(after("path: x.csv", "\n      sort_order: [s")).toEqual(["shop", "town"]);
+  expect(after("input: sales\n    config:", "\n      log:\n        - when: s")).toBeUndefined();
+  expect(after("input: sales\n    config:", "\n      log:\n        - condition: s")).toContain("price");
+});
+
 async function typing(page: Page, demo: string) {
   await page.goto(`${demo}/?pipeline=order_fulfillment.yaml`);
   await expect(page.locator(".headline")).toBeVisible();
@@ -135,6 +161,14 @@ test("a name is taken with Enter or Tab, and Enter is a new line after a whole n
   await expect(list(page)).toHaveCount(0);
   await page.keyboard.press("Enter");
   await expect(line).toHaveText(/^\s*$/);
+  // Nothing is offered within a word, where its end would stay behind the name.
+  await page.keyboard.type("emit part = unit_price");
+  for (let i = 0; i < 5; i++) await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("Control+Space");
+  await page.waitForTimeout(300);
+  await expect(list(page)).toHaveCount(0);
+  await page.keyboard.press("End");
+  await page.keyboard.press("Enter");
   // A word of the language is no beginning of a name.
   await page.keyboard.type("filter quantity > 1 or");
   await page.waitForTimeout(300);
