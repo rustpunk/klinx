@@ -370,13 +370,16 @@ export function whole({ records, through, unmatched, lost, stopped, clean }: End
     const steps = stages.filter((s) => s.outcomes.some((o) => o.kind === kind && o.total > 0)).map((s) => s.name);
     return steps.length > 2 ? `${count(steps.length)} steps` : list(steps);
   };
+  // A number of those that went through is enough only if no others missed.
+  const misses = stages.flatMap((s) => s.outcomes).reduce((n, o) => n + (o.kind === "unmatched" ? o.total : 0), 0);
+  const without = !lost && misses === unmatched ? unmatched : 0;
   // What went wrong anywhere, also beside the records that went through.
   const wrong: string[] = [];
   if (stopped) wrong.push(at("stopped") ? `records stopped at ${at("stopped")}` : "records were rejected");
-  if (!unmatched && at("unmatched")) wrong.push(`${stopped ? "" : "records "}found no match at ${at("unmatched")}`);
+  if (!without && at("unmatched")) wrong.push(`${stopped ? "" : "records "}found no match at ${at("unmatched")}`);
   const unsaid = stages.filter((s) => s.unsaid).map((s) => s.name);
   if (unsaid.length) wrong.push(`it is not known whether all found a match at ${unsaid.length > 2 ? `${count(unsaid.length)} steps` : list(unsaid)}`);
-  if (!clean && !unmatched && !wrong.length) wrong.push("it is not certain that nothing went wrong");
+  if (!clean && !without && !wrong.length) wrong.push("it is not certain that nothing went wrong");
   const but = wrong.length ? `, but ${wrong.join(" and ")}` : "";
   // Those that cannot be followed may have reached an output or not.
   if (lost) {
@@ -386,6 +389,6 @@ export function whole({ records, through, unmatched, lost, stopped, clean }: End
   }
   const start = through === records ? count(records) : `${count(through)} of ${count(records)}`;
   const goes = `${start} ${noun} ${through === 1 ? "goes" : "go"} through`;
-  if (unmatched) return `${goes}${unmatched === through ? " without a match" : `, ${count(unmatched)} of them without a match`}${but}`;
+  if (without) return `${goes}${without === through ? " without a match" : `, ${count(without)} of them without a match`}${but}`;
   return goes + but;
 }

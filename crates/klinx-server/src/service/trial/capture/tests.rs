@@ -3566,7 +3566,7 @@ fn records_that_go_the_same_way_make_one_journey() {
         ]
     );
     let told = &all["journeys"];
-    assert_eq!(told["all"], 4);
+    assert_eq!((&told["all"], &told["read"]), (&json!(4), &json!(3)));
     // Two of the five were left out, and none of them had a problem.
     assert_eq!(all["ends"], ends(5, 3, 0, 0, true));
 

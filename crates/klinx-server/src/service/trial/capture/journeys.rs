@@ -262,7 +262,10 @@ impl Journeys {
                 })
             })
             .collect();
-        json!({"all": self.all.len(), "list": list})
+        let read = (self.all.iter())
+            .filter(|j| capture.levels[j.start as usize].stage.kind == Kind::Source)
+            .count();
+        json!({"all": self.all.len(), "read": read, "list": list})
     }
 }
 

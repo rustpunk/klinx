@@ -42,7 +42,7 @@ export function JourneyBar({
             <strong>{count(records)}</strong>
             <span>all records</span>
             <span>
-              in {count(journeys.all)} {journeys.all === 1 ? "journey" : "journeys"}
+              in {count(journeys.read)} {journeys.read === 1 ? "journey" : "journeys"}
             </span>
           </button>
         </li>

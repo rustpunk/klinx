@@ -120,13 +120,16 @@ test("the headline claims no more than is known", () => {
   const ends = (records: number, through: number, unmatched: number, lost: number, clean: boolean, stopped = false): Ends => ({ records, through, unmatched, lost, stopped, clean });
   const plain = [step("orders", "source", [], [outcome("ok", 4)])];
   const only = (kind: string) => [step("priced", "combine", [], [outcome("x", 1, kind)])];
+  const missed = (n: number) => [step("priced", "combine", [], [outcome("miss", n, "unmatched"), outcome("bad", 1, "stopped")])];
   const cases: [Ends, string, Counted[]?][] = [
     [ends(4, 4, 0, 0, true), "All 4 records go through without a problem"],
     [ends(1, 1, 0, 0, true), "The record goes through without a problem"],
     [ends(4, 2, 0, 0, true), "2 of 4 records go through"],
     [ends(4, 4, 0, 0, false, true), "4 records go through, but records stopped at priced and found no match at priced"],
-    [ends(4, 3, 1, 0, false, true), "3 of 4 records go through, 1 of them without a match, but records stopped at priced"],
-    [ends(4, 4, 1, 0, false), "4 records go through, 1 of them without a match"],
+    [ends(4, 3, 1, 0, false, true), "3 of 4 records go through, 1 of them without a match, but records stopped at priced", missed(1)],
+    [ends(4, 4, 1, 0, false), "4 records go through, 1 of them without a match", missed(1)],
+    [ends(5, 2, 1, 0, false), "2 of 5 records go through, but records found no match at priced", missed(3)],
+    [ends(4, 2, 1, 2, false), "4 records were read, and 2 of them cannot be followed to the end. Records found no match at priced", missed(1)],
     [ends(4, 1, 0, 3, false, true), "4 records were read, and 3 of them cannot be followed to the end. Records stopped at priced and found no match at priced"],
     [ends(2, 1, 0, 0, false, true), "1 of 2 records goes through, but records were rejected", plain],
     [ends(2, 1, 0, 0, false, true), "1 of 2 records goes through, but records stopped at priced", only("stopped")],

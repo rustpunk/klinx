@@ -115,6 +115,8 @@ export type Journey = {
 export type Journeys = {
   /** The number of journeys, of which the most telling are listed. */
   all: number;
+  /** Those of records that a source read, and not of groups. */
+  read: number;
   list: Journey[];
 };
 /** What became of the records of the sources, followed through groups too. */
