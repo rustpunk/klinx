@@ -13,6 +13,7 @@ use clinker_plan::resources::WorkspaceCatalog;
 use clinker_plan::yaml::Spanned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -57,11 +58,15 @@ pub(crate) fn read(files: Vec<(bool, String)>) -> io::Result<Vec<Result<Sheet, S
     Ok(sheets)
 }
 
-/// Start with a clipped text, so a long value costs no more than a short one.
+/// The start of a long text, so that it costs no more than a short one. Channels
+/// are grouped and found by this text, so it ends with a mark of the whole one:
+/// two that only start alike stay two.
 fn clip(mut text: String) -> String {
     if text.len() > MAX_TEXT {
+        let mark = Sha256::digest(text.as_bytes());
+        let mark: String = mark.iter().take(6).map(|b| format!("{b:02x}")).collect();
         text.truncate(text.floor_char_boundary(MAX_TEXT));
-        text.push('…');
+        text.push_str(&format!("… (version {mark})"));
     }
     text
 }
@@ -993,7 +998,11 @@ mod tests {
         }
         let read = sheet(true, &text).unwrap();
         assert_eq!((read.changes.len(), read.more), (MAX_CHANGES, 5));
-        assert!(read.changes[0].value.len() <= MAX_TEXT + "…".len());
+        assert!(read.changes[0].value.len() <= MAX_TEXT + 40);
+        // Two that start alike are not the same value.
+        let long = |end: &str| clip(format!("{}{end}", "a".repeat(MAX_TEXT)));
+        assert_eq!(long("b"), long("b"));
+        assert_ne!(long("b"), long("c"));
     }
 
     #[test]

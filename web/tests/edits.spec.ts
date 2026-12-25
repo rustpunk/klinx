@@ -1076,12 +1076,14 @@ test("a field gets its new name wherever a pipeline uses it, and nowhere else", 
     'config: { group_by: [height], cxl: "emit height = height\\nemit n = sum(twice)" }',
     "config: { name: kept, path: ./k.csv, mapping: [level: height, height], exclude: [height] }",
   ]);
-  expect(usedBy(text, undefined, "f.schema.yaml", "level")).toEqual(["rows", "level", "split", "fix", "both", "sums", "kept"]);
+  expect(usedBy(text, undefined, "f.schema.yaml", "level")).toEqual({ sure: ["rows", "level", "split", "fix", "both", "sums", "kept"], unsure: [] });
   // Another list, or another folder, has other fields.
   expect(follow(text, undefined, "g.schema.yaml", [rename])).toEqual({ text });
   expect(follow(text, "jobs", "jobs/f.schema.yaml", [rename])).toEqual({ text: next });
 
   const step = (config: string) => `nodes:\n  - type: source\n    name: rows\n    config: { schema: f.schema.yaml }\n  - type: transform\n    name: work\n    input: rows\n    config: ${config}\n`;
+  // The engine drops a word that is no input and reads the field behind it.
+  expect(usedBy(step('{ cxl: "filter r.level > 5" }'), undefined, "f.schema.yaml", "level")).toEqual({ sure: [], unsure: ["work"] });
   const stuck = (config: string, to = "height") => follow(step(config), undefined, "f.schema.yaml", [{ from: "level", to }]).stuck;
   // The new name is taken, or the old one can mean something else.
   expect(stuck("{ cxl: emit height = level }")).toEqual(["work"]);

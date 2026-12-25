@@ -215,13 +215,20 @@ const from = (folder: string | undefined, path: string) => (stage: Stage) => {
   return !!file && located(folder, file) === path;
 };
 
-/** The steps that name a field of the list in a file. */
-export function usedBy(text: string, folder: string | undefined, path: string, field: string): string[] {
+/** The steps that name a field of the list in a file, and those where a word
+ * may be that field or something else. */
+export function usedBy(text: string, folder: string | undefined, path: string, field: string): { sure: string[]; unsure: string[] } {
+  const used = { sure: [] as string[], unsure: [] as string[] };
   const pipeline = read(text);
-  if (!pipeline) return [];
+  if (!pipeline) return used;
   // No field can have this name, so nothing is mistaken for the new one.
   const rename = { from: field, to: "" };
-  return reached(pipeline, from(folder, path), field).flatMap((r) => (places(text, r, rename).places.length ? [r.stage.name] : []));
+  for (const r of reached(pipeline, from(folder, path), field)) {
+    const found = places(text, r, rename);
+    if (found.places.length) used.sure.push(r.stage.name);
+    else if (found.unsure) used.unsure.push(r.stage.name);
+  }
+  return used;
 }
 
 /** Give fields of the list in a file another name wherever a pipeline uses

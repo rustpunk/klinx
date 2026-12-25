@@ -64,6 +64,8 @@ type Effect = {
   along?: string;
   /** It works now, and would not after the list is saved. */
   stops: boolean;
+  /** It runs before and after, but its fields or results may differ. */
+  differs: boolean;
   /** Why it could not be changed along with the list. */
   left?: string;
   /** Steps to look at. */
@@ -71,10 +73,16 @@ type Effect = {
   reasons: string[];
 };
 
-function Verdict({ effect: { use, along, stops, left, reasons }, dirty, following }: { effect: Effect; dirty: boolean; following: boolean }) {
+function Verdict({ effect: { use, along, stops, differs, left, reasons }, dirty }: { effect: Effect; dirty: boolean }) {
   if (along !== undefined) return <span>Changes with the list, and works the same.</span>;
   if (use.unchecked) return <span className="hint">Not checked, because it needs more than this file. Open it to test it.</span>;
-  if (!stops && !use.now) return <span>{use.was ? "Has a problem now, and your draft solves it" : !dirty ? "Works" : following && use.kept === false ? "Still works, but not with the same fields" : "Still works"}</span>;
+  if (differs) return (
+    <span className="problem-text wrap">
+      Still runs, but its results may change{reasons.length ? `: ${list(reasons)}.` : ", because its fields are not the same."}
+      {left && ` ${left}`}
+    </span>
+  );
+  if (!stops && !use.now) return <span>{use.was ? "Has a problem now, and your draft solves it" : dirty ? "Still works" : "Works"}</span>;
   return (
     <span className="problem-text wrap">
       {!use.was ? "Would stop working" : dirty ? "Has a problem with the saved list too" : "Has a problem"}: {reasons.length ? `${list(reasons)}.` : use.now?.split("\n")[0]}
@@ -204,18 +212,21 @@ export function SchemaBench({
       const draft = drafts[use.pipeline];
       const change = renamed.get(use.pipeline);
       const works = !use.was && !use.now && !use.unchecked;
-      if (draft !== undefined && works && use.kept) return { use, along: draft, stops: false, steps: [], reasons: [] };
+      if (draft !== undefined && works && use.kept) return { use, along: draft, stops: false, differs: false, steps: [], reasons: [] };
       const why = other.flatMap(({ name, why }) => {
-        const steps = usedBy(use.text, folder, path, name);
-        return steps.length ? [{ steps, reason: `${list(steps)} ${steps.length === 1 ? "uses" : "use"} ${name}, which ${why}` }] : [];
+        const { sure, unsure } = usedBy(use.text, folder, path, name);
+        const told = [sure.length && `${list(sure)} ${sure.length === 1 ? "uses" : "use"} ${name}`, unsure.length && `${list(unsure)} may use ${sure.length ? "it" : name}`].filter(Boolean);
+        return told.length ? [{ steps: [...sure, ...unsure], reason: `${told.join(" and ")}, which ${why}` }] : [];
       });
       const stops = !use.unchecked && !use.was && (!!use.now || draft !== undefined);
-      const left = !following || !stops || !change || !check.current ? undefined : change.text === undefined ? `Klinx cannot tell every place where ${change.stuck.length ? list(change.stuck) : "it"} uses the name, so change this one yourself.` : "With the new name it would not do the same, so change this one yourself.";
+      const differs = works && !stops && use.kept === false;
+      const left = !following || !(stops || differs) || !change || !check.current ? undefined : change.text === undefined ? `Klinx cannot tell every place where ${change.stuck.length ? list(change.stuck) : "it"} uses the name, so change this one yourself.` : "With the new name it would not do the same, so change this one yourself.";
       const steps = change?.stuck?.length ? change.stuck : why.flatMap((w) => w.steps);
-      return { use, stops, left, steps: stops || use.now ? [...new Set(steps)] : [], reasons: why.map((w) => w.reason) };
+      return { use, stops, differs, left, steps: stops || differs || use.now ? [...new Set(steps)] : [], reasons: why.map((w) => w.reason) };
     });
   }, [found, drafts, renamed, following, saved, text, changed, folder, path, check.current]);
   const broken = effects.filter((e) => e.stops);
+  const differing = effects.filter((e) => e.differs);
   const along: Along[] = effects.flatMap(({ use, along }) => (along === undefined ? [] : [{ path: use.pipeline, expected: use.hash, text: along }]));
   const files = along.length === 1 ? along[0].path : `${count(along.length)} pipelines`;
   const edit = (next?: string) => {
@@ -281,13 +292,17 @@ export function SchemaBench({
         ) : broken.length ? (
           <span>
             <strong>
-              {total}. {count(broken.length)} would stop working.
+              {total}. {count(broken.length)} would stop working{differing.length > 0 && `, and ${count(differing.length)} may give other results`}.
             </strong>{" "}
             {editable && changed.length > 0 && !following ? "Klinx can rename the field there too." : "See the details before you save."}
           </span>
         ) : (
           <span>
-            <strong>{uses.length ? `${total}.` : "No pipeline uses this list yet."}</strong> {dirty && uses.length > 0 && (along.length ? `${along.length === 1 ? `${files} changes` : `${files} change`} with your draft, and none stops working.` : "None of them stops working with your draft.")}
+            <strong>
+              {uses.length ? `${total}.` : "No pipeline uses this list yet."}
+              {differing.length > 0 && ` ${count(differing.length)} may give other results.`}
+            </strong>{" "}
+            {dirty && uses.length > 0 && (along.length ? `${along.length === 1 ? `${files} changes` : `${files} change`} with your draft, and none stops working.` : "None of them stops working with your draft.")}
           </span>
         )}
       </div>
@@ -382,14 +397,14 @@ export function SchemaBench({
             {uses.length > 0 && (
               <ul className="effects">
                 {[...effects]
-                  .sort((a, b) => Number(b.stops) - Number(a.stops))
+                  .sort((a, b) => Number(b.stops) - Number(a.stops) || Number(b.differs) - Number(a.differs))
                   .map((e) => (
                     <li key={e.use.pipeline}>
                       <button className="link" onClick={() => onOpen(e.use.pipeline)}>
                         {e.use.pipeline}
                       </button>
                       <span>
-                        {list(e.use.steps)}. <Verdict effect={e} dirty={dirty} following={following} />
+                        {list(e.use.steps)}. <Verdict effect={e} dirty={dirty} />
                       </span>
                       {e.steps.length > 0 && (
                         <span className="row">

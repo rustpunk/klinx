@@ -375,9 +375,13 @@ test("a new name in a shared list says what it does where no step uses the name"
   const list = "- { name: id, type: int }\n- { name: qty, type: int }\n";
   writeFileSync(join(local, "s.schema.yaml"), list);
   writeFileSync(join(local, "plain.yaml"), `pipeline:\n  name: plain\nnodes:\n${shared}${sink("a")}`);
+  // Neither of these is a mistake to the engine, which finds nothing there.
+  const work = (name: string, work: string) => writeFileSync(join(local, `${name}.yaml`), `pipeline:\n  name: ${name}\nnodes:\n${shared}  - type: transform\n    name: work\n    input: a\n    config: { cxl: "${work}" }\n${sink("work")}`);
+  work("behind", "filter r.qty > 5");
+  work("once", "distinct by qty");
   writeFileSync(join(local, "merged.yaml"), `pipeline:\n  name: merged\nnodes:\n${shared}${own}  - type: merge\n    name: both\n    inputs: [a, b]\n${sink("both")}`);
   const host = await provider(join(root, "remote"));
-  const account = { subject: "someone", root: local, pipelines: ["merged.yaml", "s.schema.yaml"] };
+  const account = { subject: "someone", root: local, pipelines: ["merged.yaml", "behind.yaml", "once.yaml", "s.schema.yaml"] };
   writeFileSync(join(root, "config.json"), JSON.stringify({ issuer: host.origin, client_id: "klinx", port: 0, path: "plain.yaml", accounts: [account] }), { mode: 0o600 });
   const server = await serve(["--oidc", "dist", join(root, "config.json")]);
   const press = (name: string) => page.getByRole("button", { name, exact: true }).click();
@@ -386,22 +390,27 @@ test("a new name in a shared list says what it does where no step uses the name"
     await page.goto(server.url);
     await press("Continue with your account");
     await page.getByLabel("Pipeline", { exact: true }).selectOption("s.schema.yaml");
-    await expect(run).toContainText("2 pipelines use this list.");
+    await expect(run).toContainText("4 pipelines use this list.");
     const name = page.getByLabel("Name of qty", { exact: true });
     await name.fill("amount");
     await name.press("Enter");
-    await expect(run).toContainText("2 pipelines use this list. 1 would stop working.");
+    await expect(run).toContainText("4 pipelines use this list. 1 would stop working, and 3 may give other results.");
     const effect = (path: string) => page.locator(".effects li").filter({ hasText: path });
     const differ = "Would stop working: The merge both needs the same fields in the same order from each input, and a and b now differ.";
     await expect(effect("merged.yaml")).toContainText(differ);
-    await expect(effect("plain.yaml")).toContainText("Still works");
+    await expect(effect("plain.yaml")).toContainText("Still runs, but its results may change, because its fields are not the same.");
+    await expect(effect("behind.yaml")).toContainText("Still runs, but its results may change: work may use qty, which has another name now.");
+    await expect(effect("once.yaml")).toContainText("Still runs, but its results may change: work uses qty, which has another name now.");
+    await expect(effect("once.yaml").getByRole("button", { name: "Open work" })).toBeVisible();
     // No step names the field, so there is nothing to rename along.
-    await press("Rename it in the 2 pipelines too");
+    await press("Rename it in the 4 pipelines too");
     await expect(effect("merged.yaml")).toContainText(`${differ} With the new name it would not do the same, so change this one yourself.`);
     await expect(effect("plain.yaml")).toContainText("Still works");
-    await expect(effect("plain.yaml")).not.toContainText("same fields");
+    await expect(effect("once.yaml")).toContainText("Changes with the list, and works the same.");
+    await expect(effect("behind.yaml")).toContainText("Still runs, but its results may change: work may use qty, which has another name now. Klinx cannot tell every place where work uses the name, so change this one yourself.");
+    await expect(run).toContainText("4 pipelines use this list. 1 would stop working, and 1 may give other results.");
     await page.getByLabel("Type of id").selectOption("string");
-    await expect(effect("plain.yaml")).toContainText("Still works, but not with the same fields");
+    await expect(effect("plain.yaml")).toContainText("Still runs, but its results may change, because its fields are not the same.");
     expect(host.failures).toEqual([]);
   } finally {
     server.stop();
