@@ -3,8 +3,8 @@ import type { Counted } from "./api";
 import type { Filter } from "./Details";
 import { chosen, count } from "./words";
 
-/** Which records the numbers are about, with the way back to all of them. It
- * keeps its place without a choice, so that it moves nothing when it comes. */
+/** Which records the numbers are about, with the way back to all of them. With
+ * `hint` it keeps its place without a choice, so that it moves nothing when it comes. */
 export function Choice({ filters, stages, copies, failed, hint, onRemove, onClear }: { filters: Filter[]; stages?: Counted[]; copies: Set<string>; failed: boolean; hint: boolean; onRemove: (filter: Filter) => void; onClear: () => void }) {
   const bar = useRef<HTMLDivElement>(null);
   const all = useRef<HTMLParagraphElement>(null);

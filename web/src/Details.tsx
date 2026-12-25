@@ -51,7 +51,7 @@ function headline(counted: Counted, rows: Rows | undefined, filtered: boolean, f
 const says = (o: Outcome, kind: string) => (o.kind === "unmatched" ? "found no match" : outcome(o, kind));
 
 /** What a real run would do with these records. `row` is given for a single one. */
-function consequence(o: Outcome, stage: Stage, { failure, varies }: Totals, row?: Row) {
+export function consequence(o: Outcome, stage: Stage, { failure, varies }: Totals, row?: Row) {
   const one = !!row;
   const they = one ? "It" : "They";
   const them = one ? "it" : "them";
@@ -63,6 +63,8 @@ function consequence(o: Outcome, stage: Stage, { failure, varies }: Totals, row?
     const would = varies ? "If it goes as this test did, a real run would" : "A real run would";
     if (!listed) return `${would} carry on without ${them}. This pipeline names no file for ${one ? "this error" : "these errors"}, so nothing would list ${them}.`;
     if (listed === total) return `${would} list ${them} in an errors file and carry on without ${them}.`;
+    // Which of the chosen ones those are is not known.
+    if (o.shown < total) return `${would} carry on without ${them}. Of all ${count(total)} stopped here in this way, it would list ${count(listed)} in an errors file. The pipeline names no file for the others.`;
     return `${would} carry on without ${them}. It would list ${count(listed)} of the ${count(total)} in an errors file. The pipeline names no file for the others.`;
   }
   if (o.reason === "unsorted") return `${stage.name} sorts by a field that has no value in ${one ? "this record" : "these records"}, and leaves ${them} out.`;

@@ -1,5 +1,7 @@
 import type { Page } from "@playwright/test";
-import type { Counted, Ends, Journey } from "../src/api";
+import type { Counted, Ends, Journey, Totals } from "../src/api";
+import { consequence } from "../src/Details";
+import type { Stage } from "../src/pipeline";
 import { draw, unitFor } from "../src/strands";
 import { chosen, doubled, repeated, sure, tally, tell, whole } from "../src/words";
 import { expect, test } from "./server";
@@ -263,6 +265,12 @@ test("nothing fits where nothing does at the step of the condition", () => {
   const none = { ...read, outcomes: [{ ...read.outcomes[0], shown: 0 }] };
   const group = step("sums", "aggregate", ["a"], [{ ...outcome("groups", 2, "groups"), shown: 1 }]);
   expect(chosen([none, group], ["a", "a"])).toBeUndefined();
+});
+
+test("an errors file is not said to list chosen records when others may be the listed ones", () => {
+  const says = (shown: number) => consequence({ ...outcome("bad", 3, "stopped", true), shown, listed: 1 } as Counted["outcomes"][number], { name: "n" } as Stage, {} as Totals);
+  expect(says(3)).toContain("It would list 1 of the 3 in an errors file.");
+  expect(says(2)).toContain("Of all 3 stopped here in this way, it would list 1 in an errors file.");
 });
 
 test("a chosen record may have come where none is counted", () => {
