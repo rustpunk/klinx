@@ -135,6 +135,25 @@ for (const [width, scheme] of [[1440, "dark"], [320, "light"]] as const)
     await accessible(page, "whole");
   });
 
+for (const [width, colorScheme] of [[1440, "light"], [320, "light"], [1440, "dark"]] as const)
+  test(`counts from before a change are readable, ${width} ${colorScheme}`, async ({ page, demo }) => {
+    await page.emulateMedia({ colorScheme });
+    await page.setViewportSize({ width, height: 800 });
+    // Only a long pipeline is made small on a wide screen.
+    await graph(page, demo, width > 1000 ? "layout_benchmark_order_lifecycle.yaml" : undefined);
+    await button(page, "YAML").click();
+    await page.locator(".cm-line", { hasText: /^\s*emit \w+ =/ }).first().click();
+    await page.keyboard.press("End");
+    await page.keyboard.type(" + missing_field");
+    await button(page, "Graph").click();
+    await page.getByLabel("Fit the whole pipeline").check();
+    await expect(page.locator(".number.stale").first()).toBeVisible();
+    await accessible(page, "graph");
+    await page.getByRole("button", { name: /^Rejected/ }).first().click();
+    await expect(page.locator(".rules.stale")).toBeVisible();
+    await accessible(page, "rejected");
+  });
+
 test("a field that only decides is told from one whose value goes on", async ({ page, demo }) => {
   const edge = (from_field: string, to_field: string, kind: string, to_node = 1) => ({ from_node: 0, from_field, to_node, to_field, kind });
   const view = {

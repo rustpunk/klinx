@@ -144,6 +144,13 @@ test("only names that the engine reads there are offered", () => {
   const each = "\n        emit each one in shop.split(1) {\n          ";
   expect(after("emit code = shop", `${each}emit a = o`)).toContain("one");
   expect(after("emit code = shop", `${each}emit a = one\n        }\n        emit b = o`)).not.toContain("one");
+  // A name given between the braces is known only there too.
+  const twice = `${each}let part = one\n          emit each two in part.split(2) {\n            let piece = two\n            emit c = piece\n`;
+  expect(after("emit code = shop", `${twice}            emit d = p`)).toEqual(expect.arrayContaining(["part", "piece", "price"]));
+  expect(after("emit code = shop", `${twice}          }\n          emit d = p`)).toEqual(["shop", "price", "half", "one", "part", "$vars.limit"]);
+  expect(after("emit code = shop", `${twice}          }\n        }\n        emit d = p`)).toEqual(["shop", "price", "half", "$vars.limit"]);
+  expect(after("emit code = shop", `${each}emit a = one\n        }\n        emit each two in shop.split(1) {\n          emit b = o`)).not.toContain("one");
+  expect(after("emit code = shop", `\n        let kind = match shop {\n          "a" => 1,\n        }\n        emit b = k`)).toContain("kind");
   expect(after("path: x.csv", "\n      files:\n        sort_by: s")).toBeUndefined();
   expect(after("path: x.csv", "\n      sort_order: [s")).toEqual(["shop", "town"]);
   expect(after("input: sales\n    config:", "\n      log:\n        - when: s")).toBeUndefined();

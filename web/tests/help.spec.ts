@@ -229,6 +229,24 @@ test("a formula for a field that is set again later claims no result", async ({ 
   await expect(box(0).locator(".says")).toHaveText("");
 });
 
+test("a sample answers for one step, keeps nothing and refuses an unknown one", async ({ page, demo }) => {
+  await page.goto(`${demo}/?pipeline=order_fulfillment.yaml`);
+  await expect(page.locator(".headline")).toBeVisible();
+  const answers = await page.evaluate(async () => {
+    const post = (path: string, body: unknown) => fetch(path, { method: "POST", headers: { "content-type": "application/json", "x-klinx": "1" }, body: JSON.stringify(body) });
+    const { document } = (await (await post("/api/v1/demo/examples", {})).json()).find((d: { document: { id: { path: string } } }) => d.document.id.path === "order_fulfillment.yaml");
+    const start = async (sample: string) => {
+      const response = await post("/api/v1/demo/trial/start", { document: document.id, text: document.text, sample });
+      return { status: response.status, body: response.ok ? await response.json() : undefined };
+    };
+    return [await start("normalize_fields"), await start("nope")];
+  });
+  expect(answers[0].status).toBe(200);
+  expect(Object.keys(answers[0].body)).toEqual(["sample"]);
+  expect(answers[0].body.sample.stage.name).toBe("normalize_fields");
+  expect(answers[1].status).toBe(400);
+});
+
 test("a formula that would fail the whole run says so", async ({ page, demo }) => {
   await page.route("**/demo/examples", async (route) => {
     const response = await route.fetch();
@@ -406,7 +424,7 @@ error_handling:`);
   await button(page, "Group and total").click();
   const panel = page.getByRole("region", { name: "New step" });
   await panel.getByLabel("One group for each").selectOption({ index: 1 });
-  await expect(panel).toContainText("some uses total_sales, which will no longer arrive.");
+  await expect(panel).toContainText("some uses total_sales, which will no longer arrive from here.");
   await expect(panel).not.toContainText("record_count, which");
 });
 

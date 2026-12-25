@@ -128,6 +128,24 @@ function keyed(lead: string) {
   return !lead.slice(from).includes(":");
 }
 
+/** Whether the braces around a name given at the start of `lines` are still
+ * open at the end: those of an `emit each` for its own value, and for others
+ * the ones they stand in. */
+function reaches(lines: string, each: boolean) {
+  let from = 0;
+  if (each) {
+    // A list or a call before them can have braces of its own.
+    for (let depth = 0; from < lines.length && (depth || lines[from] !== "{"); from++) depth += "([".includes(lines[from]) ? 1 : ")]".includes(lines[from]) ? -1 : 0;
+    if (from++ >= lines.length) return false;
+  }
+  let depth = 0;
+  for (const c of lines.slice(from)) {
+    if (c === "{") depth++;
+    else if (c === "}" && --depth < 0) return false;
+  }
+  return true;
+}
+
 /** What could stand where the cursor is. `asked` is false while someone only
  * types, and then nothing is offered before the first letter. */
 export function offers(before: string, pipeline: Pipeline, fieldsOf: (step: string) => Field[], asked: boolean): Offers | undefined {
@@ -157,7 +175,8 @@ export function offers(before: string, pipeline: Pipeline, fieldsOf: (step: stri
     const quote = !block && /^["']/.exec(place.value)?.[0];
     const typed = quote === '"' ? place.value.slice(1).replace(/\\(.)/g, (_, c) => (c === "n" ? "\n" : c === "t" ? " " : c)) : quote ? place.value.slice(1).replaceAll("''", "'") : place.value;
     // One line of YAML can hold several of the expression.
-    const lines = typed.replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|#\d[^#]*#/g, " ").split("\n");
+    const bare = (text: string) => text.replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|#\d[^#]*#/g, " ");
+    const lines = bare(typed).split("\n");
     const code = lines.pop()!;
     const word = /[\w$.]*$/.exec(code)![0];
     const lead = code.slice(0, code.length - word.length);
@@ -166,7 +185,7 @@ export function offers(before: string, pipeline: Pipeline, fieldsOf: (step: stri
     if (!asked && key === "cxl" && !lead.trim()) return;
     const names: Offer[] = [];
     // The statement that is being written, and what stands above it.
-    const above = [...place.above, ...lines].filter((l) => l.trim());
+    const above = [...place.above.map((l) => bare(l).replace(/#.*$/, "")), ...lines].filter((l) => l.trim());
     const begins = (line: string) => /^\s*(emit|let|filter|distinct)\b/.test(line);
     const own = [lead];
     while (!begins(own[0]) && above.length) own.unshift(above.pop()!);
@@ -189,9 +208,8 @@ export function offers(before: string, pipeline: Pipeline, fieldsOf: (step: stri
       if (!how) return;
       known.push(each);
       // The engine knows a field that is set here only in the next steps, and
-      // the values of a list only between the braces after it.
-      const inside = how !== "let" && how !== "emit" && [...above.slice(i), lead].join("").replace(/[^{}]/g, "").replace(/\{\}/g, "").includes("{");
-      if (!grouped && !windowed && (how === "let" || inside)) names.push({ name: each, about: "set above" });
+      // what is named between the braces of a list only there.
+      if (!grouped && !windowed && how !== "emit" && reaches([...above.slice(i), now].join("\n"), how !== "let")) names.push({ name: each, about: "set above" });
     });
     if (!grouped && !repeats) names.push(...pipeline.settings.map((s) => ({ name: `$vars.${s.name}`, about: "setting" })));
     // After the dot of a value comes a function.
