@@ -1,6 +1,6 @@
 // Changes to a pipeline, each returning the whole new text. A change that
 // cannot be made without guessing returns undefined.
-import { at, insertItem, insertPair, pair, removeItem, scalar, setKey, setScalar, string } from "./yaml";
+import { at, insertItem, insertPair, pair, removeItem, scalar, setKey, setScalar, setTyped, string } from "./yaml";
 import type { Mapping, Scalar } from "./yaml";
 import { driver, read } from "./pipeline";
 import type { Input, Pipeline, Setting, Stage } from "./pipeline";
@@ -9,10 +9,12 @@ export type Edit = string | undefined;
 
 /** Set one option of a stage, creating the step's settings if needed. */
 export function option(text: string, stage: Stage, key: string, value: string): Edit {
-  if (stage.config) return setKey(text, stage.config, key, value);
+  // A file can be called `true` or `2024`.
+  const isText = /^(path|glob|regex)$/.test(key);
+  if (stage.config) return setKey(text, stage.config, key, value, isText);
   // The settings are there, but written in a way this cannot add to.
   if (pair(stage.node, "config")) return;
-  return insertPair(text, stage.node, `config:\n  ${key}: ${scalar(value)}`);
+  return insertPair(text, stage.node, `config:\n  ${key}: ${scalar(value, isText)}`);
 }
 
 export function note(text: string, stage: Stage, value: string): Edit {
@@ -20,19 +22,19 @@ export function note(text: string, stage: Stage, value: string): Edit {
 }
 
 export function setting(text: string, target: Setting, value: string): Edit {
-  return setKey(text, target.node, "default", target.type === "string" ? value : value.trim(), target.type === "string");
+  return setTyped(text, target.node, "default", target.type === "string" ? value : value.trim(), target.type);
 }
 
 /** Say what happens to a record that fails, or which file lists it. */
 export function onError(text: string, root: Mapping, key: "strategy" | "path", value: string): Edit {
   const settings = pair(root, "error_handling");
-  if (!settings) return insertPair(text, root, `\nerror_handling:\n  strategy: continue${key === "path" ? `\n  dlq:\n    path: ${scalar(value)}` : ""}`);
+  if (!settings) return insertPair(text, root, `\nerror_handling:\n  strategy: continue${key === "path" ? `\n  dlq:\n    path: ${scalar(value, true)}` : ""}`);
   const map = settings.value;
   if (map?.kind !== "map") return;
   if (key === "strategy") return setKey(text, map, key, value);
   const dlq = pair(map, "dlq");
-  if (!dlq) return insertPair(text, map, map.flow ? `dlq: { path: ${scalar(value)} }` : `dlq:\n  path: ${scalar(value)}`);
-  return dlq.value?.kind === "map" ? setKey(text, dlq.value, "path", value) : undefined;
+  if (!dlq) return insertPair(text, map, map.flow ? `dlq: { path: ${scalar(value, true)} }` : `dlq:\n  path: ${scalar(value, true)}`);
+  return dlq.value?.kind === "map" ? setKey(text, dlq.value, "path", value, true) : undefined;
 }
 
 /** Apply several replacements of references at once. */

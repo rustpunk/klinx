@@ -1,25 +1,18 @@
-//! Project the sibling engine's accepted static origins into a browser report.
-//! Use only after compilation and application of the selected overlay.
-use clinker_channel::ChannelOverlayResult;
-use clinker_core_types::Severity;
+//! Where the variables of a pipeline come from in a run for a channel. Use only
+//! after compilation, with an overlay that was accepted.
+use clinker_channel::{ChannelOverlayResult, OverlayResolution};
 use clinker_plan::{config::composition::LayerKind, plan::CompiledPlan};
 use klinx_api::{ChannelProvenance, OverrideLayer, VariableOverride};
 
 /// Require an exact channel and complete evidence for every overridden
-/// declaration. Never surface an earlier winner from a rejected layer stack.
+/// declaration.
 pub fn project(
     plan: &CompiledPlan,
     overlay: &ChannelOverlayResult,
-    selected: &str,
+    resolution: &OverlayResolution,
+    unknown: Vec<String>,
 ) -> Option<ChannelProvenance> {
-    if plan.channel_identity()?.channel.as_deref() != Some(selected)
-        || overlay
-            .diagnostics
-            .iter()
-            .any(|d| d.severity == Severity::Error)
-    {
-        return None;
-    }
+    let selected = resolution.channel_id()?;
     let mut overrides = Vec::new();
     for (key, _) in plan.config().pipeline.vars.iter().flatten() {
         if !overlay.static_vars.contains_key(key) {
@@ -40,6 +33,10 @@ pub fn project(
     }
     Some(ChannelProvenance {
         channel: selected.to_owned(),
+        groups: (resolution.applied_groups().iter())
+            .map(|group| group.name.clone())
+            .collect(),
         overrides,
+        unknown,
     })
 }

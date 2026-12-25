@@ -98,6 +98,7 @@ export function YamlPane({
   onRedo,
   readOnly,
   jump,
+  label = "Pipeline YAML",
   ...notes
 }: Notes & {
   text: string;
@@ -108,6 +109,7 @@ export function YamlPane({
   readOnly: boolean;
   /** Changes when the selection was made elsewhere and should come into view. */
   jump: number;
+  label?: string;
 }) {
   const place = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView>(undefined);
@@ -124,7 +126,7 @@ export function YamlPane({
           endings.of(EditorState.lineSeparator.of(ending(now().text))),
           EditorView.clipboardInputFilter.of((pasted, state) => pasted.replace(/\r\n?|\n/g, state.lineBreak)),
           EditorState.readOnly.of(readOnly),
-          EditorView.contentAttributes.of({ tabindex: "0", "aria-label": "Pipeline YAML", "aria-describedby": "yaml-keys" }),
+          EditorView.contentAttributes.of({ tabindex: "0", "aria-label": label, "aria-describedby": "yaml-keys" }),
           lineNumbers(),
           drawSelection(),
           highlightActiveLine(),

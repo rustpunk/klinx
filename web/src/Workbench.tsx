@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { Failed } from "./api";
-import type { Clause, Refused, Unfit } from "./api";
+import type { Along, Clause, Refused, Unfit } from "./api";
+import { ChannelCheck, useChannelCheck } from "./ChannelCheck";
+import { ChooseChannel, ForChannel, useChannel } from "./Channels";
 import { Changes, FieldsLens, Records } from "./Details";
 import { Versions } from "./Versions";
 import type { Earlier } from "./Versions";
@@ -16,18 +18,21 @@ import type { Pin } from "./lineage";
 import { explain } from "./host";
 import type { Data, Host, Opened } from "./host";
 import { Pick, Tabs } from "./parts";
-import { PickCsv } from "./PickCsv";
+import { PickFile } from "./PickFile";
 import { read, replaced, sameFile, stepless } from "./pipeline";
 import type { Stage } from "./pipeline";
+import { fieldList, fieldsIn, schemaFile, useSchemas } from "./schemas";
+import type { Shared } from "./schemas";
 import { source, stepName } from "./start";
 import { Steps } from "./Steps";
 import type { Mark } from "./Steps";
+import { useDraft } from "./useDraft";
 import { useCompiled, useRuns } from "./useRuns";
 import type { Inputs } from "./useRuns";
 import { again, count, does, fails, hasProblem, list, outcome, place, reason, rejection } from "./words";
 import { YamlPane, units } from "./YamlPane";
 import type { Problem } from "./YamlPane";
-import { at, string } from "./yaml";
+import { at } from "./yaml";
 
 type Depth = "steps" | "graph" | "form" | "yaml";
 type Lens = "records" | "fields" | "rejected" | "changes";
@@ -39,28 +44,6 @@ const FIND = [
   ["below", "is less than"],
   ["empty", "is empty"],
 ] as const;
-
-/** One history for typed and form changes. Quick typing is one step. */
-function useDraft(saved: string) {
-  const [state, setState] = useState({ past: [] as string[], now: saved, future: [] as string[] });
-  const typed = useRef(0);
-  const put = useCallback((next: string, typing = false) => {
-    const join = typing && Date.now() - typed.current < 900;
-    typed.current = typing ? Date.now() : 0;
-    setState((s) =>
-      next === s.now ? s : { past: join && s.past.length ? s.past : [...s.past.slice(-199), s.now], now: next, future: [] },
-    );
-  }, []);
-  const undo = useCallback(() => {
-    typed.current = 0;
-    setState((s) => (s.past.length ? { past: s.past.slice(0, -1), now: s.past.at(-1)!, future: [s.now, ...s.future] } : s));
-  }, []);
-  const redo = useCallback(() => {
-    typed.current = 0;
-    setState((s) => (s.future.length ? { past: [...s.past, s.now], now: s.future[0], future: s.future.slice(1) } : s));
-  }, []);
-  return { ...state, put, undo, redo };
-}
 
 const encoder = new TextEncoder();
 
@@ -82,6 +65,7 @@ function unfit(stage: string, why: Unfit) {
   if (why === "age") return `${stage} goes by the age of its files, which is not known for data kept on the server. Choose a file to test it with.`;
   if (why === "created") return `${stage} puts its files in order by when they were made, which a browser does not tell. Test it with one file.`;
   if (why === "none") return `${stage} would not read any of these files. Their names, sizes or dates do not fit its settings.`;
+  if (why === "outside") return `${stage} would find no files. Its regular expression names a folder on a drive, but Clinker holds one only against files in the pipeline’s folder and the folders in it. For files on a drive, use a wildcard such as Z:/orders/*.csv.`;
   if (why === "folder") return `No folder could be worked out in which ${stage} reads any of these files. Check its pattern, and the names, sizes and dates of the files. If they are right, a real run can still find them.`;
   if ("alike" in why) return `${stage} reads files named ${why.alike} from more than one folder. A test cannot tell those apart.`;
   return `${stage} also reads ${list(why.missing)}. Choose all of its files to test it with.`;
@@ -110,9 +94,9 @@ function whyRefused(why: Refused["refused"]): [string, string?] {
         : needs === "other_data"
           ? `${who} reads from somewhere other than files. Test runs cannot do that yet, so records are not shown.`
           : needs === "path"
-            ? `${who} uses a path that a test cannot. Use one that starts at the pipeline's folder, stays inside it, and has no colon or backslash.`
+            ? `${who} uses a path that a test cannot. Write it from the pipeline's folder or from the top of the disk, without .. in it.`
             : needs === "schema"
-              ? `${who} describes its fields in another file or in an old form. A test needs them in the pipeline itself.`
+              ? `${who} describes its fields in a form that a test cannot use.`
               : needs === "rules"
                 ? `${who} takes rules from another file. Test runs cannot include those yet, so records are not shown.`
                 : "This pipeline takes values from the machine it runs on, written as ${NAME}. A test does not have those, so records are not shown.",
@@ -120,6 +104,11 @@ function whyRefused(why: Refused["refused"]): [string, string?] {
   }
   if ("source_count" in why)
     return [`${why.source_count} uses $source.count. A test cannot tell what a real run gives for it, so records are not shown.`];
+  if ("channel" in why) return ["This pipeline cannot run for this channel, so records are not shown.", why.channel];
+  if ("schema" in why) {
+    const { stage, path, detail } = why.schema;
+    return [`${stage} takes its fields from ${path}, which ${detail ? "is not a list of fields" : "could not be opened"}.`, detail ?? undefined];
+  }
   if ("names" in why)
     return [`${why.names} has another name in its config. Give it the same name in both places. Otherwise a real run can write an empty file or mix up records, so records are not shown.`];
   if ("files" in why) return [unfit(why.files.stage, why.files.why)];
@@ -127,7 +116,7 @@ function whyRefused(why: Refused["refused"]): [string, string?] {
   return ["The draft has a problem, so it could not be tested.", why.invalid];
 }
 
-export type SaveState = { label: string; busy?: boolean; act: (text: string, inputs: Inputs) => void; note?: ReactNode };
+export type SaveState = { label: string; busy?: boolean; act: (text: string, inputs: Inputs, along?: Along[]) => void; note?: ReactNode };
 
 export function Workbench({
   host,
@@ -140,6 +129,8 @@ export function Workbench({
   onDirty,
   inputs = {},
   fresh = false,
+  step = "",
+  shared,
 }: {
   host: Host;
   opened: Opened;
@@ -156,14 +147,16 @@ export function Workbench({
   inputs?: Inputs;
   /** The pipeline is in no file yet. */
   fresh?: boolean;
+  /** The step to show first. */
+  step?: string;
+  /** Lists of fields that pipelines share. */
+  shared?: Shared;
 }) {
   const saved = opened.document.text;
   const draft = useDraft(saved);
   const text = draft.now;
   const dirty = text !== saved;
-  const unsaved = dirty || fresh;
   const editable = opened.role === "editor";
-  useEffect(() => onDirty(unsaved), [unsaved, onDirty]);
 
   // While YAML is half typed, keep showing the last version that made sense.
   const parsed = useMemo(() => read(text), [text]);
@@ -174,15 +167,31 @@ export function Workbench({
 
   const [mine, setMine] = useState<Inputs>(inputs);
   const [earlier, setEarlier] = useState<Earlier>();
-  const runs = useRuns(host, opened, text, mine, earlier?.text);
-  const compiled = useCompiled(host, opened, text);
+  const versions = useMemo(() => [saved, text, ...(earlier ? [earlier.text] : [])], [saved, text, earlier]);
+  const schemas = useSchemas(host, opened, versions);
+  const channel = useChannel(host, opened);
+  const across = useChannelCheck(host, opened);
+  // The button that leaves a channel goes with it, and must not take the
+  // place of someone on the keyboard along.
+  const toChannels = useRef<HTMLButtonElement>(null);
+  const withChannel = useRef(false);
+  useEffect(() => {
+    if (withChannel.current && !channel.chosen && document.activeElement === document.body) toChannels.current?.focus();
+    withChannel.current = !!channel.chosen;
+  }, [channel.chosen]);
+  const unsaved = dirty || fresh;
+  const changing = !!channel.draft;
+  useEffect(() => onDirty(unsaved || changing), [unsaved, changing, onDirty]);
+  const [finding, setFinding] = useState(false);
+  const runs = useRuns(host, channel.run, text, mine, schemas, earlier?.text);
+  const compiled = useCompiled(host, channel.run, text, schemas, channel.again);
   const { run, shown, stale } = runs;
 
-  const [selected, setSelected] = useState("");
+  const [selected, setSelected] = useState(step);
   const [jump, setJump] = useState(0);
   const [depth, setDepth] = useState<Depth>("steps");
   const [lens, setLens] = useState<Lens>("records");
-  const [pane, setPane] = useState<"stages" | "details">("stages");
+  const [pane, setPane] = useState<"stages" | "details">(step ? "details" : "stages");
   const [wide, setWide] = useState(false);
   const [filters, setFilters] = useState<Filter[]>([]);
   const [find, setFind] = useState({ field: "", op: "is", value: "" });
@@ -250,7 +259,7 @@ export function Workbench({
   const here = stage && counted.get(stage.name);
 
   const problems = useMemo((): (Problem & { stage?: Stage })[] => {
-    if (compiled?.text !== text) return [];
+    if (compiled?.text !== text || compiled.channel !== channel.run.channel) return [];
     return compiled.result.diagnostics
       .filter((d) => d.severity === "error")
       .map((d) => {
@@ -263,7 +272,16 @@ export function Workbench({
           stage: d.range ? pipeline?.stages.find((s) => from >= s.from && from <= s.to) : undefined,
         };
       });
-  }, [compiled, text, pipeline]);
+  }, [compiled, text, pipeline, channel.run.channel]);
+
+  // Its files can add and leave out steps, which only a test of it tells.
+  const forIt = channel.chosen && !stale ? shown : undefined;
+  const [left, extra] = useMemo(() => {
+    if (!forIt || !pipeline) return [[], []];
+    const [here, run] = [pipeline.stages.map((s) => s.name), forIt.result.stages.map((s) => s.name)];
+    return [here.filter((n) => !run.includes(n)), run.filter((n) => !here.includes(n))];
+  }, [forIt, pipeline]);
+  const provenance = compiled?.channel === channel.run.channel ? compiled?.result.outcome.view?.channel_provenance : undefined;
 
   const marks = useMemo(() => {
     const all = new Map<string, Mark>();
@@ -273,10 +291,11 @@ export function Workbench({
       const old = base?.stages.find((b) => b.name === s.name);
       const changed = fresh ? undefined : !old ? "new" : saved.slice(old.from, old.to) !== now.slice(s.from, s.to) ? "changed" : undefined;
       const problem = problems.find((p) => p.stage?.name === s.name)?.message.split("\n")[0];
-      if (changed || problem) all.set(s.name, { changed, problem });
+      const idle = left.includes(s.name) ? `Does not run for ${channel.chosen!.id}` : undefined;
+      if (changed || problem || idle) all.set(s.name, { changed, problem, idle });
     }
     return all;
-  }, [pipeline, base, saved, problems, fresh]);
+  }, [pipeline, base, saved, problems, fresh, left]);
 
   const fieldsOf = useCallback(
     (name: string) => {
@@ -284,14 +303,12 @@ export function Workbench({
       if (typed?.length) return typed.filter((f) => !f.name.startsWith("$")).map((f) => ({ name: f.name, type: f.ty }));
       const source = pipeline?.stages.find((s) => s.name === name);
       const schema = at(source?.config, "schema");
-      if (schema?.kind === "seq")
-        return schema.items.flatMap((i) => {
-          const field = string(i.value, "name");
-          return field ? [{ name: field, type: string(i.value, "type") }] : [];
-        });
+      if (schema?.kind === "seq") return fieldList(schema);
+      const file = source && source.kind === "source" ? schemaFile(source) : undefined;
+      if (file && schemas?.[file]) return fieldsIn(schemas[file]);
       return shown?.result.stages.find((s) => s.name === name)?.fields.map((f) => ({ name: f.name })) ?? [];
     },
-    [compiled, pipeline, shown],
+    [compiled, pipeline, shown, schemas],
   );
 
   // A draft that does not compile keeps the lines of the last one that did.
@@ -379,7 +396,7 @@ export function Workbench({
   const other = shown?.result.inputs.filter((u) => u.by_start || u.tied).map((u) => u.stage) ?? [];
   const unlike = other.length > 0 && `A real run can read other files for ${list(other)}. The form of that step says why.`;
   const guess = guessed.length > 0 && `The folder of the files of ${list(guessed)} is a guess. A real run can read other ones of them or in another order, and rules that read their path can give another result.`;
-  const which = fresh ? "Your new pipeline." : dirty ? "Your unsaved draft." : "The saved version.";
+  const which = `${fresh ? "Your new pipeline" : dirty ? "Your unsaved draft" : "The saved version"}${channel.chosen ? `${channel.draft ? " with unsaved changes" : ""} for ${channel.chosen.id}` : ""}.`;
   const refused = run.state === "refused" ? whyRefused(run.why) : undefined;
   const missing = run.state === "refused" && typeof run.why === "object" && "missing_input" in run.why ? run.why.missing_input : undefined;
   // The errors of a run can be listed even when its stages cannot be counted.
@@ -402,6 +419,7 @@ export function Workbench({
         {file}
         <span className={unsaved ? "status draft" : "status"}>{fresh ? "Not saved yet" : dirty ? "Unsaved draft" : "Saved"}</span>
         <span className="grow" />
+        {opened.channels && !fresh && !channel.chosen && <button ref={toChannels} onClick={() => setFinding(true)}>Choose a channel</button>}
         {draft.past.length > 0 && <button onClick={undo}>Undo</button>}
         {draft.future.length > 0 && <button onClick={redo}>Redo</button>}
         <button className={unsaved ? "primary" : ""} onClick={review}>
@@ -410,6 +428,54 @@ export function Workbench({
         {account}
       </header>
 
+      {finding && (
+        <ChooseChannel
+          host={host}
+          opened={opened}
+          chosen={channel.chosen?.id}
+          onChoose={(id) => {
+            setFilters([]);
+            channel.choose(id);
+          }}
+          onCheck={schemas && ((query) => across.start(text, schemas, query))}
+          onClose={() => setFinding(false)}
+        />
+      )}
+      {schemas && (
+        <ChannelCheck
+          check={across}
+          text={text}
+          schemas={schemas}
+          onChoose={(id) => {
+            setFilters([]);
+            channel.choose(id);
+          }}
+        />
+      )}
+      {channel.chosen && (
+        <ForChannel
+          channel={channel.chosen}
+          groups={provenance?.groups ?? []}
+          byGroup={provenance?.overrides.filter((o) => o.layer === "group") ?? []}
+          unknown={provenance?.unknown ?? []}
+          added={extra}
+          gone={left}
+          problem={channel.chosen.problem ?? (run.state === "off" ? problems.find((p) => !p.stage)?.message : undefined)}
+          editable={editable}
+          settings={pipeline?.settings ?? []}
+          edit={channel}
+          onAnother={() => setFinding(true)}
+          onLeave={() => {
+            setFilters([]);
+            channel.choose();
+          }}
+        />
+      )}
+      {channel.problem && (
+        <p role="alert" className="said">
+          {channel.problem}
+        </p>
+      )}
       <div className="run" role="status">
         {broken && pipeline && (
           <span>
@@ -424,7 +490,7 @@ export function Workbench({
         ) : refused ? (
           <span>
             <strong>{refused[0]}</strong>{" "}
-            {refused[1] && !problems.length && <span className="wrap">{refused[1].split("\n")[0]}</span>}
+            {refused[1] && (!problems.length || channel.chosen) && <span className="wrap">{refused[1].split("\n")[0]}</span>}
           </span>
         ) : run.state === "off" ? (
           <span>
@@ -661,6 +727,9 @@ export function Workbench({
                     used={stale ? undefined : shown?.result.inputs.find((u) => u.stage === stage.name)}
                     onEdit={(next, then) => (broken ? setSaid(elsewhere) : edit(next, then))}
                     onData={onData}
+                    schemas={schemas}
+                    folder={opened.workspace_folder}
+                    shared={shared}
                     onYaml={() => {
                       setDepth("yaml");
                       setJump((n) => n + 1);
@@ -672,14 +741,14 @@ export function Workbench({
             </Steps>
             {editable && !wide && (
               <div className="row add-input">
-                <PickCsv
+                <PickFile
                   label="Add an input file"
-                  onPick={(file, csv, given) => {
+                  onPick={(file, layout, given) => {
                     if (broken) return setSaid(elsewhere);
                     if (replaced(pipeline).some((path) => sameFile(path, file)))
                       return setSaid(`This pipeline writes a file named ${file} itself, so a run would replace the one you add. Give one of them another name.`);
                     const name = freeName(pipeline, stepName(file));
-                    if (!edit(insertSource(text, pipeline, name, source(name, file, csv)), name)) return;
+                    if (!edit(insertSource(text, pipeline, name, source(name, file, layout)), name)) return;
                     onData(name, given);
                     setDepth("form");
                   }}

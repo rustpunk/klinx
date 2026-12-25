@@ -11,16 +11,18 @@ pub(crate) mod stages;
 pub(crate) mod trial;
 mod variable_projection;
 
-pub(crate) mod channel_fixture;
 mod channel_projection;
+pub(crate) mod channels;
+mod elsewhere;
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
-use std::io::{self, Read, Seek};
+use std::io::{self, Read, Seek, Write};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
+use clinker_channel::OverlayResolution;
 use clinker_plan::config::{CompileContext, PipelineConfig, PipelineNode};
 use klinx_api::{
     AuthoringView, CompileOutcome, CompileRequest, CompileResponse, CompileSchema, ContentHash,
@@ -89,23 +91,29 @@ pub(crate) fn engine_revision() -> Result<String, WorkspaceError> {
         .ok_or(WorkspaceError::Unavailable)
 }
 
-fn validate(request: &CompileRequest) -> Result<(), WorkspaceError> {
+fn validate(
+    request: &CompileRequest,
+    channel: Option<&channels::Selection>,
+) -> Result<(), WorkspaceError> {
     let id = &request.identity;
     if id.draft_revision.trim().is_empty()
         || id.target.trim().is_empty()
-        || request.text.len() > MIB as usize
+        || request.text.len() > MAX_DRAFT
     {
         return Err(WorkspaceError::InvalidRequest);
     }
-    let expected = match &id.channel {
-        Some(id) => channel_fixture::revision(id).ok_or(WorkspaceError::InvalidRequest)?,
-        None => INPUTS.into(),
-    };
+    if id.channel.as_deref() != channel.map(|channel| channel.id.as_str()) {
+        return Err(WorkspaceError::InvalidRequest);
+    }
+    let expected = channel.map_or(INPUTS.into(), channels::Selection::revision);
     if id.inputs_revision != expected {
         return Err(WorkspaceError::StaleInputs);
     }
     Ok(())
 }
+
+/// The longest pipeline that is compiled.
+pub(crate) const MAX_DRAFT: usize = MIB as usize;
 
 struct Scratch(PathBuf);
 
@@ -117,7 +125,7 @@ impl Drop for Scratch {
 
 /// Compile a request after the caller authorizes its document. Blocking.
 pub(crate) fn compile(request: CompileRequest) -> Response {
-    project(request, Projection::Default)
+    project(request, Schemas::new(), Projection::Default, None)
 }
 
 #[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -127,17 +135,39 @@ pub(crate) enum Projection {
 }
 
 impl Projection {
-    fn check(self, request: &CompileRequest) -> Result<(), WorkspaceError> {
+    fn check(
+        self,
+        request: &CompileRequest,
+        channel: Option<&channels::Selection>,
+    ) -> Result<(), WorkspaceError> {
         if self == Self::Raw && request.identity.channel.is_some() {
             return Err(WorkspaceError::InvalidRequest);
         }
-        validate(request)
+        validate(request, channel)
     }
 }
 
-pub(crate) fn project(request: CompileRequest, projection: Projection) -> Response {
+/// The text of schema files, by the path that a pipeline names them with.
+pub(crate) type Schemas = std::collections::BTreeMap<String, String>;
+
+/// Whether these can be sent to a worker along with a pipeline.
+pub(crate) fn schemas_fit(schemas: &Schemas) -> bool {
+    schemas.len() <= 16
+        && schemas.keys().all(|path| path.len() <= 4096)
+        && schemas.values().map(String::len).sum::<usize>() <= 512 * 1024
+}
+
+pub(crate) fn project(
+    request: CompileRequest,
+    schemas: Schemas,
+    projection: Projection,
+    channel: Option<channels::Selection>,
+) -> Response {
+    if !schemas_fit(&schemas) {
+        return Err(WorkspaceError::InvalidRequest);
+    }
     let key = rule_expressions::document_key(&request.identity.document)?;
-    project_with_key(request, projection, key)
+    project_with_key(request, schemas, projection, key, channel)
 }
 
 /// A single CLI export compares one path across independently identified revisions.
@@ -147,15 +177,23 @@ pub(crate) fn export(request: CompileRequest, scope: &klinx_api::DocumentId) -> 
     }
     project_with_key(
         request,
+        Schemas::new(),
         Projection::Default,
         rule_expressions::document_key(scope)?,
+        None,
     )
 }
 
-fn project_with_key(request: CompileRequest, projection: Projection, key: [u8; 32]) -> Response {
-    projection.check(&request)?;
-    let bytes = launch(&Job::Compile(Box::new(request), projection, Some(key)))
-        .map_err(|_| WorkspaceError::Unavailable)?;
+fn project_with_key(
+    request: CompileRequest,
+    schemas: Schemas,
+    projection: Projection,
+    key: [u8; 32],
+    channel: Option<channels::Selection>,
+) -> Response {
+    projection.check(&request, channel.as_ref())?;
+    let job = Job::Compile(Box::new(request), projection, Some(key), schemas, channel);
+    let bytes = launch(&job).map_err(|_| WorkspaceError::Unavailable)?;
     decode_worker(&bytes).map_err(|_| WorkspaceError::Unavailable)?
 }
 
@@ -187,12 +225,17 @@ enum Job {
         Box<CompileRequest>,
         Projection,
         #[serde(default)] Option<[u8; 32]>,
+        #[serde(default)] Schemas,
+        #[serde(default)] Option<channels::Selection>,
     ),
     Templates(Vec<String>),
     SchemaUses {
         targets: Vec<String>,
         sources: Vec<String>,
     },
+    SchemaCheck(Box<stages::SchemaCheck>),
+    Channels(Vec<(bool, String)>),
+    ChannelChecks(Box<channels::Checks>),
     Stages {
         query: String,
         sources: Vec<String>,
@@ -399,14 +442,17 @@ fn run_worker() -> io::Result<()> {
             let result = bindings::evaluate(*request, &std::env::current_dir()?);
             serde_json::to_writer(io::stdout().lock(), &result)?;
         }
-        Job::Compile(request, projection, key) => {
-            let result = evaluate(
+        Job::Compile(request, projection, key, schemas, channel) => {
+            let result = evaluate_with(
                 *request,
+                &schemas,
                 &std::env::current_dir()?,
                 projection,
                 key.as_ref(),
+                channel.as_ref(),
             );
-            serde_json::to_writer(io::stdout().lock(), &result)?;
+            let result = elsewhere::outside_json(&serde_json::to_string(&result)?);
+            io::stdout().lock().write_all(result.as_bytes())?;
         }
         Job::Stages { query, sources } => {
             serde_json::to_writer(io::stdout().lock(), &stages::scan(&query, &sources))?;
@@ -417,6 +463,22 @@ fn run_worker() -> io::Result<()> {
                 &stages::schema_uses(&targets, &sources),
             )?;
         }
+        Job::SchemaCheck(check) => {
+            let result = check.run(&std::env::current_dir()?);
+            let result = elsewhere::outside_json(&serde_json::to_string(&result)?);
+            io::stdout().lock().write_all(result.as_bytes())?;
+        }
+        Job::Channels(files) => {
+            let result: Vec<_> = (files.iter())
+                .map(|(manifest, text)| channels::sheet(*manifest, text))
+                .collect();
+            serde_json::to_writer(io::stdout().lock(), &result)?;
+        }
+        Job::ChannelChecks(checks) => {
+            let result = checks.run(&std::env::current_dir()?);
+            let result = elsewhere::outside_json(&serde_json::to_string(&result)?);
+            io::stdout().lock().write_all(result.as_bytes())?;
+        }
         Job::Templates(sources) => {
             let result: Vec<_> = sources.iter().map(|s| describe(s)).collect();
             serde_json::to_writer(io::stdout().lock(), &result)?;
@@ -425,11 +487,37 @@ fn run_worker() -> io::Result<()> {
     Ok(())
 }
 
+fn schema_message(problem: &klinx_core::snapshot::SchemaProblem) -> String {
+    let klinx_core::snapshot::SchemaProblem {
+        stage,
+        path,
+        detail,
+    } = problem;
+    match detail {
+        Some(detail) => format!("The schema file {path} of {stage} has a problem. {detail}"),
+        None => format!("Klinx could not open the schema file {path} of {stage}."),
+    }
+}
+
 fn error(message: impl Into<String>) -> Diagnostic {
     Diagnostic {
         message: message.into(),
         severity: Severity::Error,
         range: None,
+    }
+}
+
+/// Why a pipeline cannot be checked with only its own text.
+fn cannot_check(stage: Option<&str>, needs: klinx_core::snapshot::Needs) -> String {
+    use klinx_core::snapshot::Needs;
+    let who = stage.unwrap_or("This pipeline");
+    match needs {
+        Needs::SharedSteps => "The single-file canvas cannot bind composition calls. Check open composition drafts separately.".into(),
+        Needs::OtherData => format!("{who} reads from somewhere other than files, which cannot be checked here."),
+        Needs::Path => format!("{who} uses a path that cannot be checked here. Write it from the pipeline's folder or from the top of a drive, without .. in it."),
+        Needs::Schema => format!("{who} describes its fields in a form that cannot be checked here."),
+        Needs::Rules => format!("{who} takes rules from another file, which cannot be checked here."),
+        Needs::Environment => format!("{who} takes values from the machine it runs on, which cannot be checked here."),
     }
 }
 
@@ -457,13 +545,117 @@ fn node_lines(
     lines
 }
 
+#[cfg(test)]
 fn evaluate(
     request: CompileRequest,
     root: &Path,
     projection: Projection,
     key: Option<&[u8; 32]>,
 ) -> WorkerResponse {
-    projection.check(&request)?;
+    evaluate_with(request, &Schemas::new(), root, projection, key, None)
+}
+
+/// Why a draft cannot be compiled.
+enum Stop {
+    /// A run would fail as well.
+    Wrong(Vec<String>),
+    /// It needs what is not here, so a run could still succeed.
+    Unable(String),
+}
+
+/// Reads a draft as a run does, for the channel that is given.
+fn prepare(
+    text: &str,
+    schemas: &Schemas,
+    root: &Path,
+    channel: Option<&channels::Selection>,
+) -> Result<(PipelineConfig, Option<OverlayResolution>), Stop> {
+    let (mut config, resolution) =
+        channels::open_draft(text, schemas, root, channel).map_err(|problem| match problem {
+            channels::Unread::Draft(message) => {
+                Stop::Wrong(klinx_core::parse_diagnostics::refine(text, vec![message]))
+            }
+            // The client could not get the file. A run may still find it.
+            channels::Unread::Schema(problem) if problem.detail.is_none() => {
+                Stop::Unable(schema_message(&problem))
+            }
+            channels::Unread::Schema(problem) => Stop::Wrong(vec![schema_message(&problem)]),
+            channels::Unread::Channel(flaw) if flaw.sure => Stop::Wrong(vec![flaw.message]),
+            channels::Unread::Channel(flaw) => Stop::Unable(flaw.message),
+        })?;
+    // The engine looks for the files a pipeline names. It must not find those of
+    // this machine.
+    elsewhere::move_in(&mut config);
+    match klinx_core::snapshot::needs_beside_files(text, &config) {
+        Some((stage, needs)) => Err(Stop::Unable(cannot_check(stage, needs))),
+        None => Ok((config, resolution)),
+    }
+}
+
+/// Fill in the names that an output path is made of, as the command line does
+/// before it compiles, or say why it cannot. Two outputs of one name are only
+/// found then.
+fn name_outputs(config: &mut PipelineConfig, channel: Option<&str>) -> Result<(), String> {
+    use clinker_plan::config::path_template::{
+        TemplateContext, resolve_output_path_templates_in_place,
+    };
+    let context = TemplateContext {
+        channel,
+        pipeline_hash: config.source_hash,
+        timestamp: Some("2000-01-01T00-00-00Z"),
+        execution_id: Some("test-run"),
+        batch_id: Some("test-run"),
+        ..Default::default()
+    };
+    resolve_output_path_templates_in_place(config, &context).map_err(|e| e.to_string())
+}
+
+/// Why the command line would not start a pipeline that compiles, which it only
+/// checks once the names of its outputs are filled in.
+fn outputs(config: &mut PipelineConfig, channel: Option<&str>) -> Result<(), String> {
+    if config.sink_configs().next().is_none() {
+        return Err("The pipeline has no output. A real run needs at least one.".into());
+    }
+    name_outputs(config, channel)?;
+    match (config.sink_configs()).find(|output| elsewhere::names_folder(&output.path)) {
+        Some(output) => Err(format!(
+            "The path of output {:?} names a folder and not a file.",
+            output.name
+        )),
+        None => Ok(()),
+    }
+}
+
+/// What only shows once the outputs of a pipeline that compiles have their full
+/// names. The names are for this alone, because a run makes others.
+fn unwritable(config: &PipelineConfig, root: &Path, channel: Option<&str>) -> Vec<String> {
+    let mut named = config.clone();
+    if let Err(problem) = outputs(&mut named, channel) {
+        return vec![problem];
+    }
+    let paths = |config: &PipelineConfig| -> Vec<_> {
+        config.sink_configs().map(|o| o.path.clone()).collect()
+    };
+    if paths(&named) == paths(config) {
+        return vec![];
+    }
+    let compiled = named.compile_with_diagnostics(&CompileContext::new(root));
+    let found = compiled.map_or_else(|found| found, |(_, found)| found);
+    (found.into_iter())
+        .filter(|one| one.severity == clinker_core_types::Severity::Error)
+        .map(|one| format!("{} {}", one.code, one.message))
+        .collect()
+}
+
+fn evaluate_with(
+    request: CompileRequest,
+    schemas: &Schemas,
+    root: &Path,
+    projection: Projection,
+    key: Option<&[u8; 32]>,
+    channel: Option<&channels::Selection>,
+) -> WorkerResponse {
+    projection.check(&request, channel)?;
     let mut response = CompileResponse {
         schema_version: CompileSchema::V1,
         identity: request.identity,
@@ -554,9 +746,13 @@ fn evaluate(
         }
         return Ok(response);
     }
-    let config = match klinx_core::sync::parse_yaml(&request.text) {
-        Ok(config) => config,
-        Err(messages) => {
+    let (config, resolution) = match prepare(&request.text, schemas, root, channel) {
+        Ok(ready) => ready,
+        Err(stop) => {
+            let messages = match stop {
+                Stop::Wrong(messages) => messages,
+                Stop::Unable(message) => vec![message],
+            };
             response.diagnostics.extend(messages.into_iter().map(error));
             return Ok(response);
         }
@@ -564,20 +760,6 @@ fn evaluate(
     if response.identity.target != "$document" && response.identity.target != config.pipeline.name {
         return Err(WorkspaceError::InvalidRequest);
     }
-    if !klinx_core::snapshot::independent(&request.text, &config) {
-        let message = if config
-            .nodes
-            .iter()
-            .any(|n| matches!(n.value, PipelineNode::Composition { .. }))
-        {
-            "The single-file canvas cannot bind composition calls. Check open composition drafts separately."
-        } else {
-            "Use a self-contained pipeline with relative file paths and inline schemas. Discovery, remote sources and external rules are unavailable."
-        };
-        response.diagnostics.push(error(message));
-        return Ok(response);
-    }
-
     if projection == Projection::Raw {
         let view = klinx_core::pipeline_view::derive_pipeline_view(&config);
         response.outcome = CompileOutcome::Partial(WorkerView {
@@ -622,16 +804,18 @@ fn evaluate(
             .iter()
             .any(|d| d.severity == Severity::Error)
     {
-        let provenance = if let Some(id) = &response.identity.channel {
-            let Some(report) = channel_fixture::apply(root, id, &config, &mut plan) else {
-                response
-                    .diagnostics
-                    .push(error("Channel override rejected."));
+        let settled = (resolution.as_ref())
+            .map(|resolution| (resolution, channels::settle(resolution, &mut plan, &config)));
+        let provenance = match settled {
+            Some((_, Err(problem))) => {
+                response.diagnostics.push(error(problem));
                 return Ok(response);
-            };
-            Some(report)
-        } else {
-            None
+            }
+            Some((resolution, Ok(settled))) => {
+                let unknown = channel.map_or(vec![], |channel| channel.unknown(&config));
+                channel_projection::project(&plan, &settled, resolution, unknown)
+            }
+            None => None,
         };
         let mut view = derive_resolved_pipeline_view(&plan);
         #[cfg(feature = "debugger")]
@@ -663,6 +847,9 @@ fn evaluate(
             channel_provenance: provenance,
             variable_lineage: variable_projection::project(&plan),
         });
+        // The graph is as useful all the same, such as while a pipeline is built.
+        let id = channel.map(|channel| channel.id.as_str());
+        (response.diagnostics).extend(unwritable(&config, root, id).into_iter().map(error));
     }
     Ok(response)
 }
@@ -700,7 +887,61 @@ mod tests {
         let scratch = Scratch(root);
         let result = evaluate(input, &scratch.0, projection, Some(&[7; 32]));
         assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 0);
-        decode_worker(&serde_json::to_vec(&result).unwrap()).unwrap()
+        let result = elsewhere::outside_json(&serde_json::to_string(&result).unwrap());
+        decode_worker(result.as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn inputs_found_by_a_pattern_or_on_a_drive_are_compiled() {
+        let text = |reads: &str| {
+            format!(
+                "pipeline: {{ name: p }}\nnodes:\n  - type: source\n    name: a\n    config: {{ name: a, type: csv, {reads}, schema: [{{ name: id, type: string }}] }}\n  - type: sink\n    name: out\n    input: a\n    config: {{ name: out, type: csv, path: /mnt/out/x.csv }}\n"
+            )
+        };
+        for reads in [
+            "glob: ./in/a_*.csv",
+            "glob: /mnt/share/in/a_*.csv",
+            "glob: ../in/a_*.csv",
+            "regex: 'a_\\d+\\.csv$'",
+            "path: /mnt/share/in/a.csv",
+        ] {
+            let result = run(request(&text(reads))).unwrap();
+            assert!(
+                matches!(result.outcome, CompileOutcome::Resolved(_)),
+                "{reads}: {:?}",
+                result.diagnostics
+            );
+            assert!(
+                !serde_json::to_string(&result.outcome)
+                    .unwrap()
+                    .contains("klinx_tap")
+            );
+        }
+        for up in [
+            "../in/a.csv",
+            r"..\in\a.csv",
+            r"..\in/a.csv",
+            r"in\..\a.csv",
+        ] {
+            let refused = |text: &str, who: &str| {
+                let result = run(request(text)).unwrap();
+                let message = &result.diagnostics[0].message;
+                assert!(
+                    message.starts_with(&format!("{who} uses a path")),
+                    "{message}"
+                );
+            };
+            refused(&text(&format!("path: '{up}'")), "a");
+            let written = text("path: a.csv").replace("/mnt/out/x.csv", &format!("'{up}'"));
+            refused(&written, "out");
+            let errors = format!(
+                "error_handling: {{ strategy: continue, dlq: {{ path: '{up}' }} }}\nnodes:"
+            );
+            refused(
+                &text("path: a.csv").replace("nodes:", &errors),
+                "This pipeline",
+            );
+        }
     }
 
     #[test]
@@ -708,7 +949,7 @@ mod tests {
         let input = serde_json::json!({"Compile": [request(BASE), "Default"]});
         assert!(matches!(
             serde_json::from_value::<Job>(input).unwrap(),
-            Job::Compile(_, Projection::Default, None)
+            Job::Compile(_, Projection::Default, None, _, None)
         ));
     }
 
@@ -784,13 +1025,13 @@ mod tests {
         let mut input = request(BASE);
         input.identity.channel = Some("express".into());
         assert_eq!(
-            project(input, Projection::Raw),
+            project(input, Schemas::new(), Projection::Raw, None),
             Err(WorkspaceError::InvalidRequest)
         );
         let mut input = request(BASE);
         input.identity.inputs_revision = "stale".into();
         assert_eq!(
-            project(input, Projection::Raw),
+            project(input, Schemas::new(), Projection::Raw, None),
             Err(WorkspaceError::StaleInputs)
         );
         let mut input = request(BASE);
@@ -1122,13 +1363,11 @@ nodes:
             BASE.replace("input: orders", "input: nowhere"),
             include_str!("../../../examples/pipelines/customer_clean.yaml").to_owned(),
             BASE.replace("./data/orders.csv", "../other/orders.csv"),
-            BASE.replace("./data/orders.csv", "/orders.csv"),
             BASE.replace("./output/errors.csv", "../other/errors.csv"),
             BASE.replace(
                 "./output/priority_report.json",
                 "./output/priority_report.json\n      schema: output.schema.yaml",
             ),
-            BASE.replace("path: ./data/orders.csv", "glob: '*.csv'"),
             BASE.replace(
                 "name: order_fulfillment",
                 "name: order_fulfillment\n  rules_path: rules.yaml",

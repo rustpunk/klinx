@@ -250,7 +250,7 @@ export function Graph({
                     </span>
                     <small>
                       {mark?.changed && <em>{mark.changed} </em>}
-                      {does(stage, pipeline)}
+                      {mark?.idle ?? does(stage, pipeline)}
                     </small>
                     {(mark?.problem || hasProblem(c)) && <span className="visually-hidden">. Has a problem</span>}
                     {before.length > 0 && <span className="visually-hidden">. After {list(before)}</span>}

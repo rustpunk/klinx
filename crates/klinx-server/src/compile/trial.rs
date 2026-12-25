@@ -15,6 +15,8 @@
 //! written decides it. A third run lists every rejected record where the others
 //! cannot. The engine measures the memory of its whole process, so each run has
 //! a worker of its own and starts from the same place.
+use super::channels::Unread;
+use super::elsewhere::{at_top, for_rules, inside, names_folder, outside, outside_json, shown};
 use super::*;
 use clinker_exec::{
     dlq::{DlqArtifact, DlqBucketTarget, DlqRowWriter, DlqSink},
@@ -34,7 +36,6 @@ use clinker_plan::{
     config::{
         ConfigError, DlqConfig, DlqGranularity, IfExistsPolicy, MergeMode, NodeInput, NullOrder,
         Phase, SinkConfig, SortFieldSpec, SplitOversizeGroupPolicy,
-        path_template::{TemplateContext, resolve_output_path_templates_in_place},
         pipeline_node::{MatchMode, OnMiss},
     },
     error::PipelineError,
@@ -47,6 +48,7 @@ use klinx_core::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, HashMap, HashSet},
     fs::File,
     io::{BufWriter, Cursor, Write},
@@ -86,6 +88,12 @@ pub(crate) struct Request {
     pub text: String,
     /// The files given for each source stage.
     pub inputs: BTreeMap<String, Vec<Upload>>,
+    /// The text of schema files, by the path that the draft names them with.
+    #[serde(default)]
+    pub schemas: super::Schemas,
+    /// The channel to run it for.
+    #[serde(default)]
+    pub channel: Option<super::channels::Selection>,
 }
 
 /// A file as the person testing has it.
@@ -99,6 +107,30 @@ pub(crate) struct Upload {
     pub modified: Option<u64>,
     /// Its exact content.
     pub text: String,
+    /// The file is not UTF-8, and each character of `text` stands for the byte
+    /// of the same number.
+    #[serde(default)]
+    pub latin1: bool,
+}
+
+impl Upload {
+    /// The bytes of the file, unless `text` has a character that is no byte.
+    pub(crate) fn bytes(&self) -> Option<Cow<'_, [u8]>> {
+        if !self.latin1 {
+            return Some(Cow::Borrowed(self.text.as_bytes()));
+        }
+        let bytes = self.text.chars().map(|c| u8::try_from(c).ok());
+        bytes.collect::<Option<Vec<u8>>>().map(Cow::Owned)
+    }
+
+    fn size(&self) -> u64 {
+        let size = if self.latin1 {
+            self.text.chars().count()
+        } else {
+            self.text.len()
+        };
+        size as u64
+    }
 }
 
 /// What one worker runs the draft for.
@@ -258,6 +290,11 @@ pub(crate) struct Report {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Refusal {
     Invalid(String),
+    /// The fields of this stage are in a file that was not given or that is not
+    /// a schema.
+    Schema(klinx_core::snapshot::SchemaProblem),
+    /// The channel does not fit the draft, or its files have a problem.
+    Channel(String),
     /// The pipeline needs more than its own text and the files of the test.
     /// The stage that does is absent when a setting of the pipeline does.
     External {
@@ -391,7 +428,7 @@ pub(crate) fn evaluate_within(
     // Messages can name files in the private directory. Show them as a real
     // run would, relative to the pipeline.
     let place = format!("{}/", root.display());
-    let relative = |text: String| text.replace(&place, "./");
+    let relative = |text: String| outside(&text.replace(&place, "./"));
     // Release builds abort on a panic, so it cannot be caught. Nothing has been
     // written yet, because the engine runs before the answer starts.
     let fault = out.try_clone()?;
@@ -412,13 +449,20 @@ pub(crate) fn evaluate_within(
     let mut out = BufWriter::new(out);
     match outcome {
         Ok((answer, tables)) => {
-            serde_json::to_writer(&mut out, &Ok::<_, Refusal>(answer))?;
+            let inputs = answer.report.inputs.iter();
+            let places: Vec<_> = inputs.flat_map(|i| i.files.clone()).collect();
+            let answer = serde_json::to_string(&Ok::<_, Refusal>(answer))?;
+            let answer = outside_json(&answer).into_bytes();
+            out.write_all(&shown(answer, &places))?;
             out.write_all(b"\n")?;
             for table in tables {
                 out.write_all(&table)?;
             }
         }
-        Err(refusal) => serde_json::to_writer(&mut out, &Err::<Answer, _>(refusal))?,
+        Err(refusal) => {
+            let refusal = serde_json::to_string(&Err::<Answer, _>(refusal))?;
+            out.write_all(outside_json(&refusal).as_bytes())?;
+        }
     }
     out.flush()
 }
@@ -461,8 +505,16 @@ fn run(most: u64, pass: Pass, request: &Request, root: &Path) -> Outcome {
             needs: Needs::Environment,
         });
     }
-    let mut config = clinker_plan::config::parse_config_without_env(&request.text)
-        .map_err(|e| Refusal::Invalid(e.to_string()))?;
+    let channel = request.channel.as_ref();
+    let (mut config, resolution) =
+        super::channels::open_draft(&request.text, &request.schemas, root, channel).map_err(
+            |problem| match problem {
+                Unread::Draft(message) => Refusal::Invalid(message),
+                Unread::Schema(problem) => Refusal::Schema(problem),
+                Unread::Channel(flaw) => Refusal::Channel(flaw.message),
+            },
+        )?;
+    super::elsewhere::move_in(&mut config);
     if let Some((stage, needs)) = klinx_core::snapshot::needs_beside_files(&request.text, &config) {
         return Err(Refusal::External {
             stage: stage.map(str::to_owned),
@@ -475,14 +527,20 @@ fn run(most: u64, pass: Pass, request: &Request, root: &Path) -> Outcome {
         )));
     }
     let context = CompileContext::new(root);
-    ready(&mut config).map_err(Refusal::Invalid)?;
+    let channel = request.channel.as_ref().map(|channel| channel.id.as_str());
+    ready(&mut config, channel).map_err(Refusal::Invalid)?;
     let compile = |config: &PipelineConfig| {
         config
             .compile(&context)
             .map_err(|all| Refusal::Invalid(messages(&all)))
     };
     // Checked with the paths it names, which the stand-ins then replace.
-    compile(&config)?;
+    let mut plan = compile(&config)?;
+    let vars = (resolution.as_ref())
+        .map(|resolution| super::channels::settle(resolution, &mut plan, &config))
+        .transpose()
+        .map_err(Refusal::Channel)?
+        .unwrap_or_default();
     if let Some(node) = config.nodes.iter().find(|n| reads_source_count(n)) {
         return Err(Refusal::SourceCount(node.value.name().to_owned()));
     }
@@ -504,6 +562,7 @@ fn run(most: u64, pass: Pass, request: &Request, root: &Path) -> Outcome {
         most,
         per_file: per_file(&written),
         texts,
+        vars,
         root,
     };
     let mut tables: Vec<Shared> = vec![];
@@ -526,13 +585,12 @@ fn run(most: u64, pass: Pass, request: &Request, root: &Path) -> Outcome {
                 tap.decimals = decimals(&written, &stages[tap.stage].name);
                 tap.fields = fields(&written, &stages[tap.stage].name);
             }
-            if attach(&request.text, &config, &stages, &taps)
+            if attach(&config, &stages, &taps)
                 .and_then(|c| c.compile(&context).ok())
                 .is_none()
             {
                 let fits = |taps: &[Tap]| {
-                    attach(&request.text, &config, &stages, taps)
-                        .is_some_and(|c| c.compile(&context).is_ok())
+                    attach(&config, &stages, taps).is_some_and(|c| c.compile(&context).is_ok())
                 };
                 taps.retain_mut(|tap| {
                     fits(std::slice::from_ref(tap)) || {
@@ -549,7 +607,7 @@ fn run(most: u64, pass: Pass, request: &Request, root: &Path) -> Outcome {
                     stage.outputs[tap.output].table = Some(index);
                 }
             }
-            let tapped = attach(&request.text, &config, &stages, &taps).ok_or_else(|| {
+            let tapped = attach(&config, &stages, &taps).ok_or_else(|| {
                 Refusal::Invalid("The test outputs could not be attached.".into())
             })?;
             tables = taps.iter().map(|_| Shared::default()).collect();
@@ -565,7 +623,9 @@ fn run(most: u64, pass: Pass, request: &Request, root: &Path) -> Outcome {
         }
         _ => false,
     });
-    let tables: Vec<Vec<u8>> = tables.iter().map(take).collect();
+    let places: Vec<_> = inputs.iter().flat_map(|i| i.files.clone()).collect();
+    let tables = tables.iter().map(|t| shown(take(t), &places));
+    let tables: Vec<Vec<u8>> = tables.collect();
     let lines = |t: &Vec<u8>| t.iter().filter(|b| **b == b'\n').count() as u64;
     let attached: u64 = tables.iter().map(lines).sum();
     let written = wrote.as_ref().ok().and_then(|n| n.checked_sub(attached));
@@ -633,6 +693,8 @@ struct Data<'a> {
     /// Outputs with a file for each source file, and the source that has them.
     per_file: HashMap<String, Option<String>>,
     texts: Texts<'a>,
+    /// What a channel sets.
+    vars: clinker_channel::ChannelOverlayResult,
     root: &'a Path,
 }
 
@@ -647,8 +709,8 @@ impl Data<'_> {
     ) -> Result<(Result<u64, String>, Found), Refusal> {
         let mut readers: clinker_exec::executor::SourceReaders = HashMap::new();
         for (source, texts) in &self.texts {
-            let slot = |(path, text): &(String, &str)| {
-                let text = Cursor::new(text.as_bytes().to_vec());
+            let slot = |(path, bytes): &(String, Cow<'_, [u8]>)| {
+                let text = Cursor::new(bytes.to_vec());
                 // Rules can read the name of the file, as `$source.file`.
                 FileSlot::new(PathBuf::from(path), Box::new(text))
             };
@@ -688,6 +750,10 @@ impl Data<'_> {
             &PipelineRunParams {
                 execution_id: "test-run".into(),
                 batch_id: "test-run".into(),
+                static_vars: self.vars.static_vars.clone(),
+                pipeline_vars: self.vars.pipeline_vars.clone(),
+                source_vars: self.vars.source_vars.clone(),
+                record_vars: self.vars.record_vars.clone(),
                 memory_test: MemoryTestOverrides::process(),
                 // The service removes this directory even if it has to stop
                 // the worker, which could not then clean up after itself.
@@ -722,14 +788,15 @@ impl Data<'_> {
         };
         for (source, _) in self.texts.values().flatten() {
             // They exist where the pipeline runs, so an output can meet them.
-            Files::inside(Path::new(source))?;
-            let folder = Path::new(source).parent().unwrap_or(Path::new(""));
-            let _ = std::fs::create_dir_all(folder);
+            let source = inside(source);
+            let source = Path::new(&*source);
+            Files::inside(source)?;
+            let _ = std::fs::create_dir_all(source.parent().unwrap_or(Path::new("")));
             let _ = File::create_new(source);
         }
         for path in errors_files(config) {
             Files::folder(Path::new(path))?;
-            if names_folder(Path::new(path)) {
+            if names_folder(path) {
                 let _ = std::fs::create_dir_all(path);
             }
         }
@@ -745,6 +812,12 @@ impl Data<'_> {
                 for (named, _) in named.into_iter().flatten() {
                     let stem = Path::new(named).file_stem().and_then(|s| s.to_str());
                     let path = output.render_runtime_path(stem.unwrap_or("source"), named)?;
+                    // One that leads above is refused below, as in a real run.
+                    let path = if at_top(&path) {
+                        inside(&path).into_owned()
+                    } else {
+                        path
+                    };
                     if paths.contains(&path) {
                         return Err(PipelineError::Config(ConfigError::Validation(format!(
                             "Output {:?} has the same path, {path}, for two source files.",
@@ -1473,26 +1546,9 @@ fn misnamed(node: &PipelineNode) -> Option<&str> {
 
 /// What the command line does and checks before it runs a pipeline, and the
 /// engine leaves to its caller. The attached outputs would hide some of it.
-fn ready(config: &mut PipelineConfig) -> Result<(), String> {
-    if config.sink_configs().next().is_none() {
-        return Err("The pipeline has no output. A real run needs at least one.".into());
-    }
-    // Fills in the names an output path is made of, or says why it cannot.
-    let context = TemplateContext {
-        pipeline_hash: config.source_hash,
-        timestamp: Some("2000-01-01T00-00-00Z"),
-        execution_id: Some("test-run"),
-        batch_id: Some("test-run"),
-        ..Default::default()
-    };
-    resolve_output_path_templates_in_place(config, &context).map_err(|e| e.to_string())?;
+fn ready(config: &mut PipelineConfig, channel: Option<&str>) -> Result<(), String> {
+    super::outputs(config, channel)?;
     for output in config.sink_configs() {
-        if names_folder(Path::new(&output.path)) {
-            return Err(format!(
-                "The path of output {:?} names a folder and not a file.",
-                output.name
-            ));
-        }
         let name = Path::new(&output.path).file_name().map_or(0, |n| n.len());
         let parts = output.split.as_ref().map_or(0, |s| s.naming.len());
         if name + parts > MAX_NAME {
@@ -1520,16 +1576,7 @@ fn errors_files(config: &PipelineConfig) -> impl Iterator<Item = &String> {
     })
 }
 
-fn names_folder(path: &Path) -> bool {
-    path.as_os_str().as_encoded_bytes().ends_with(b"/") || path.file_name().is_none()
-}
-
-fn attach(
-    text: &str,
-    original: &PipelineConfig,
-    stages: &[Stage],
-    taps: &[Tap],
-) -> Option<PipelineConfig> {
+fn attach(original: &PipelineConfig, stages: &[Stage], taps: &[Tap]) -> Option<PipelineConfig> {
     // Names come from the parsed draft. Serialize them as JSON strings, which
     // YAML also accepts, so no name can add syntax of its own.
     let mut extra = String::from("pipeline: { name: t }\nnodes:\n");
@@ -1563,19 +1610,7 @@ fn attach(
         ));
     }
     let extra: PipelineConfig = clinker_plan::yaml::from_str(&extra).ok()?;
-    let mut config: PipelineConfig = clinker_plan::yaml::from_str(text).ok()?;
-    ready(&mut config).ok()?;
-    for (node, prepared) in config.nodes.iter_mut().zip(&original.nodes) {
-        if let (
-            PipelineNode::Source { config, .. },
-            PipelineNode::Source {
-                config: prepared, ..
-            },
-        ) = (&mut node.value, &prepared.value)
-        {
-            config.source.clone_from(&prepared.source);
-        }
-    }
+    let mut config = original.clone();
     for tap in taps.iter().filter(|t| t.matched) {
         let mut copy = original.nodes[tap.stage].clone();
         if let PipelineNode::Combine { header, config } = &mut copy.value {
@@ -1610,7 +1645,7 @@ fn attach(
 }
 
 /// The files each source reads in this test, by its name.
-type Texts<'a> = HashMap<String, Vec<(String, &'a str)>>;
+type Texts<'a> = HashMap<String, Vec<(String, Cow<'a, [u8]>)>>;
 
 /// Find the files every source reads, and point it at stand-ins for them.
 ///
@@ -1638,7 +1673,7 @@ fn use_own_files<'a>(
         for (place, (_, upload)) in chosen.iter().enumerate() {
             let name = format!("./{TAP}size_{index}_{place}");
             File::create(root.join(&name))
-                .and_then(|file| file.set_len(uploads[*upload].text.len() as u64))
+                .and_then(|file| file.set_len(uploads[*upload].size()))
                 .map_err(|e| Refusal::Invalid(format!("The test could not be prepared: {e}")))?;
             stand_ins.push(name);
         }
@@ -1657,8 +1692,14 @@ fn use_own_files<'a>(
         source.min_size = None;
         source.max_size = None;
         source.files = None;
-        let text = |(path, upload): (String, usize)| (path, uploads[upload].text.as_str());
-        texts.insert(source.name.clone(), chosen.into_iter().map(text).collect());
+        // The server refuses a file whose text cannot stand for bytes.
+        let bytes = |(path, upload): (String, usize)| {
+            (
+                for_rules(&path),
+                uploads[upload].bytes().unwrap_or_default(),
+            )
+        };
+        texts.insert(source.name.clone(), chosen.into_iter().map(bytes).collect());
         reads.push(read);
     }
     Ok((texts, reads))
@@ -1770,7 +1811,7 @@ impl DlqRowWriter for Rejected {
             // The file is made for its first record, so it is checked then.
             None => {
                 if target.path != Path::new(UNLISTED) {
-                    if names_folder(target.path) {
+                    if names_folder(&target.path.to_string_lossy()) {
                         return Err(PipelineError::Config(ConfigError::Validation(format!(
                             "The errors file {:?} names a folder and not a file.",
                             target.path

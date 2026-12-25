@@ -1,21 +1,47 @@
-// Turns a CSV file into the first lines of a pipeline.
-import type { Data } from "./host";
+// Turns a file into the first lines of a pipeline.
+import type { Data, Sent } from "./host";
 import { count } from "./words";
 import { DATE, nameable } from "./pipeline";
 import { double, scalar } from "./yaml";
 
 export const MOST_BYTES = 24 * 1024 * 1024;
 
-export type Column = { name: string; source_name?: string; type: string; empty: boolean };
-export type Csv = { delimiter: string; columns: Column[] };
+export type Column = {
+  name: string;
+  source_name?: string;
+  type: string;
+  empty: boolean;
+  /** Holds any number of values. */
+  list?: boolean;
+  /** The bytes of a line without separators that it takes up. */
+  start?: number;
+  width?: number;
+  /** What to know about its values. */
+  note?: string;
+};
+/** How a step reads a file. */
+export type Layout = {
+  format: "csv" | "json" | "xml" | "fixed_width" | "x12" | "edifact" | "hl7" | "swift";
+  options: [string, string][];
+  /** A list in each record, whose entries become records of their own. */
+  split?: string;
+  columns: Column[];
+};
 export type Given = { name: string; data: Data };
 
-/** Read the file as text, or say why that is not possible. */
-export async function textOf(file: File): Promise<string> {
+/** A file as a test takes it, and its text. In a file that is not UTF-8, each
+ * byte is one character of ISO-8859-1. */
+export async function contentOf(file: File): Promise<Sent> {
+  const bytes = await file.arrayBuffer();
+  const sent = { name: file.name, modified: Math.max(0, file.lastModified) };
   try {
-    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(await file.arrayBuffer());
+    return { ...sent, text: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes) };
   } catch {
-    throw new Error(`${file.name} is not UTF-8 text.`);
+    // The browser reads "iso-8859-1" as another encoding, which differs from
+    // it in these bytes only.
+    const text = new TextDecoder("iso-8859-1").decode(bytes);
+    const all = new Uint8Array(bytes);
+    return { ...sent, text: text.replace(/[^\0-\x7f\xa0-\xff]/g, (_, at: number) => String.fromCharCode(all[at])), latin1: true };
   }
 }
 
@@ -96,8 +122,10 @@ function isDay(text: string) {
   return !!at && !Number.isNaN(at.getTime()) && at.toISOString().startsWith(text);
 }
 
+export const inVariable = (name: string) => `${name} has \${ in it, which Clinker takes for a value of the machine it runs on. Use another name.`;
+
 /** Only what the engine reads as the same value. A code such as 007 is text. */
-const FORMS: [string, (cell: string) => boolean][] = [
+export const FORMS: [string, (cell: string) => boolean][] = [
   ["int", (c) => /^(0|-?[1-9]\d{0,14})$/.test(c)],
   // A float keeps 15 digits in all.
   ["float", (c) => /^-?(0|[1-9]\d*)(\.\d+)?$/.test(c) && c.replace(/\D/g, "").replace(/^0+/, "").length <= 15],
@@ -116,7 +144,22 @@ export function plainName(text: string, other: string) {
   return !name ? other : /^\d/.test(name) ? `_${name}` : nameable(name) ? name : `${name}_`;
 }
 
-export function readCsv(file: string, text: string): Csv {
+/** A name for each field that is not taken twice. Expressions can use a name of
+ * one word only. The file keeps its own. `others` are in the file as well, and
+ * `wished` has another name for some. */
+export function unlike(own: string[], others: Iterable<string> = [], wished = own) {
+  const taken = new Set<string>();
+  const known = new Set([...own, ...others]);
+  return wished.map((h, c) => {
+    const base = nameable(h) ? h : plainName(h, `column_${c + 1}`);
+    let name = base;
+    for (let i = 2; taken.has(name) || (name !== own[c] && known.has(name)); i++) name = `${base}_${i}`;
+    taken.add(name);
+    return name;
+  });
+}
+
+export function readCsv(file: string, text: string): Layout {
   const delimiter = separator(text);
   const all = records(text, delimiter);
   const head: string[] = all.next().value ?? [];
@@ -129,7 +172,7 @@ export function readCsv(file: string, text: string): Csv {
   if (twice !== undefined) throw new Error(`${file} has two columns named ${twice}. Every column needs a name of its own.`);
   // Clinker puts a value of the machine in place of such a name.
   const named = [file, ...head].find((name) => name.includes("${"));
-  if (named !== undefined) throw new Error(`${named} has \${ in it, which Clinker takes for a value of the machine it runs on. Use another name in the file.`);
+  if (named !== undefined) throw new Error(inVariable(named));
   const fits = head.map(() => FORMS.map(() => true));
   const seen = head.map(() => ({ empty: false, filled: false }));
   for (const row of all)
@@ -142,57 +185,66 @@ export function readCsv(file: string, text: string): Csv {
       seen[c].filled = true;
       FORMS.forEach(([, is], f) => (fits[c][f] &&= is(cell)));
     }
-  const taken = new Set<string>();
+  const names = unlike(head);
   const columns = head.map((h, c): Column => {
-    // Expressions can use a name of one word only. The file keeps its own.
-    const base = nameable(h) ? h : plainName(h, `column_${c + 1}`);
-    let name = base;
-    for (let i = 2; taken.has(name) || (name !== h && head.includes(name)); i++) name = `${base}_${i}`;
-    taken.add(name);
+    const name = names[c];
     const type = (seen[c].filled && FORMS.find((_, f) => fits[c][f])?.[0]) || "string";
     return { name, source_name: name === h ? undefined : h, type, empty: seen[c].empty && type !== "string" };
   });
-  return { delimiter, columns };
+  return { format: "csv", options: [["has_header", "true"], ...(delimiter === "," ? [] : [["delimiter", delimiter] as [string, string]])], columns };
 }
 
 const stem = (file: string) => file.replace(/\.[^.]*$/, "");
 export const stepName = (file: string) => plainName(stem(file), "input");
 
+const fieldLines = (layout: Layout) =>
+  layout.columns.map((c) => {
+    const parts = [`name: ${scalar(c.name, true)}`];
+    if (c.source_name !== undefined) parts.push(`source_name: ${double(c.source_name)}`);
+    parts.push(`type: ${c.empty ? `{ nullable: ${c.type} }` : c.type}`);
+    if (c.list) parts.push("multiple: true");
+    if (c.width) parts.push(`start: ${c.start}`, `width: ${c.width}`);
+    return `- { ${parts.join(", ")} }${c.note ? ` # ${c.note}` : ""}`;
+  });
+
+/** A list of the fields of the file, for pipelines to share. */
+export const sharedFields = (layout: Layout) => `${fieldLines(layout).join("\n")}\n`;
+
+const PLAIN = /^(true|\d+)$/;
+
 /** A step that reads the file. Lines after the first are not indented. */
-export function source(name: string, file: string, csv: Csv) {
+export function source(name: string, file: string, layout: Layout) {
   return [
     "- type: source",
     `  name: ${scalar(name, true)}`,
     "  config:",
     `    name: ${scalar(name, true)}`,
-    "    type: csv",
+    `    type: ${layout.format}`,
     `    path: ${scalar(`./${file}`, true)}`,
-    "    options:",
-    "      has_header: true",
-    ...(csv.delimiter === "," ? [] : [`      delimiter: ${double(csv.delimiter)}`]),
+    ...(layout.options.length ? ["    options:", ...layout.options.map(([k, v]) => `      ${k}: ${PLAIN.test(v) ? v : k === "delimiter" ? double(v) : scalar(v, true)}`)] : []),
+    ...(layout.split === undefined ? [] : ["    split_to_rows:", `      - { field: ${scalar(layout.split, true)}, mode: split }`]),
     "    schema:",
-    ...csv.columns.map(
-      (c) =>
-        `      - { name: ${scalar(c.name, true)}${c.source_name === undefined ? "" : `, source_name: ${double(c.source_name)}`}, type: ${c.empty ? `{ nullable: ${c.type} }` : c.type} }`,
-    ),
+    ...fieldLines(layout).map((l) => `      ${l}`),
   ].join("\n");
 }
 
 /** A whole pipeline that reads the file and writes every record of it. */
-export function starter(file: string, csv: Csv) {
+export function starter(file: string, layout: Layout) {
   const name = stepName(file);
   const result = name === "result" ? "result_out" : "result";
   // A run replaces its error file, so it must not be the one it reads.
   const errors = file.toLowerCase() === "errors.csv" ? "rejected" : "errors";
-  const steps = `${source(name, file, csv)}
+  // Lists and nested values only fit a format that has them.
+  const type = layout.format === "json" || layout.format === "xml" ? layout.format : "csv";
+  const steps = `${source(name, file, layout)}
 
 - type: sink
   name: ${result}
   input: ${scalar(name, true)}
   config:
     name: ${result}
-    type: csv
-    path: ./${result}.csv
+    type: ${type}
+    path: ./${result}.${type}
 `;
   return `pipeline:
   name: ${scalar(name, true)}

@@ -56,7 +56,7 @@ impl Retained {
         deadline: Instant,
         owner: Weak<()>,
     ) -> Result<Pause, WorkspaceError> {
-        super::super::validate(&request.draft)?;
+        super::super::validate(&request.draft, None)?;
         if request.mode != Mode::Output
             || request.input.is_some()
             || request.input_source.is_some()
@@ -153,7 +153,7 @@ impl Retained {
         advance: Option<Step>,
         contracts: Vec<String>,
     ) -> Result<serde_json::Value, WorkspaceError> {
-        super::super::validate(draft)?;
+        super::super::validate(draft, None)?;
         if draft.identity.target != "$document" || draft.identity.draft_revision.len() > 128 {
             return Err(WorkspaceError::InvalidRequest);
         }

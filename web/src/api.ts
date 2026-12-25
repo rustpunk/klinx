@@ -10,6 +10,20 @@ export class Failed extends Error {
   }
 }
 
+export const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
+
+/** Ask again while the server is busy with other work, for some seconds. */
+export async function patient<T>(ask: () => Promise<T>): Promise<T> {
+  for (let tries = 1; ; tries++) {
+    try {
+      return await ask();
+    } catch (e) {
+      if (!(e instanceof Failed && e.status === 503) || tries === 40) throw e;
+    }
+    await sleep(500);
+  }
+}
+
 export async function post<T>(path: string, body: unknown = {}, signal?: AbortSignal): Promise<T> {
   const response = await fetch(`/api/v1/${path}`, {
     method: "POST",
@@ -120,10 +134,10 @@ export type Errors = {
  * the way a run is started. Files
  * that are `tied` are ordered by an age that is the same for a browser. */
 export type Used = { stage: string; kind: "yours" | "assigned"; name?: string; files: string[]; left_out: string[]; guessed?: boolean; by_start?: boolean; tied?: boolean };
-export type Unfit = "several" | "none" | "folder" | "created" | "age" | { missing: string[] } | { alike: string };
+export type Unfit = "several" | "none" | "folder" | "outside" | "created" | "age" | { missing: string[] } | { alike: string };
 export type Trial = Totals & { trial: string; inputs: Used[] };
 export type Refused = {
-  refused: "limit" | "engine" | "unwritable" | "varies" | "too_large" | { source_count: string } | { names: string } | { invalid: string } | { missing_input: string } | { files: { stage: string; why: Unfit } } | { external: { stage: string | null; needs: "shared_steps" | "other_data" | "path" | "schema" | "rules" | "environment" } } | { together: { first: Stop; rejected: number; failure: string | null; varies: Varies } };
+  refused: "limit" | "engine" | "unwritable" | "varies" | "too_large" | { source_count: string } | { names: string } | { invalid: string } | { channel: string } | { schema: { stage: string; path: string; detail: string | null } } | { missing_input: string } | { files: { stage: string; why: Unfit } } | { external: { stage: string | null; needs: "shared_steps" | "other_data" | "path" | "schema" | "rules" | "environment" } } | { together: { first: Stop; rejected: number; failure: string | null; varies: Varies } };
   /** Kept when the rejected records can still be listed. */
   trial?: string;
 };
@@ -156,6 +170,63 @@ export type Effect = {
   differ?: number;
 };
 
+/** What a draft of a shared list of fields does to a pipeline that uses it. */
+export type SchemaUse = {
+  pipeline: string;
+  steps: string[];
+  /** What is wrong with the pipeline when it uses the saved list, or the draft. */
+  was: string | null;
+  now: string | null;
+  /** It needs other files too, so neither was found out. */
+  unchecked: boolean;
+  /** As saved. */
+  text: string;
+  hash: string;
+  /** The draft of it does the same, apart from the new names of fields. */
+  kept: boolean | null;
+};
+/** A pipeline that is to be saved along with the list. */
+export type Along = { path: string; expected: string; text: string };
+export type SchemaCheck = { problem: string | null; uses: SchemaUse[]; partial: boolean };
+
+export type Change = {
+  place: string;
+  value: string;
+  /** Nothing that applies later can change it. */
+  fixed?: boolean;
+  /** It is set for all pipelines of the channel. */
+  shared?: boolean;
+};
+/** One customer, site or account that runs pipelines with its own settings. */
+export type Channel = { id: string; labels: [string, string][]; changes: Change[]; more: number; problem: string | null; inputs_revision: string;
+  /** Its file for this pipeline, if it may be edited here. A null text means
+   * that there is none yet. */
+  file?: { path: string; target: string; text: string | null; hash: string | null } | null;
+};
+export type ChannelPage = {
+  /** Null if the workspace file does not list the pipeline. */
+  pipeline: string | null;
+  total?: number;
+  matched?: number;
+  problems?: number;
+  more?: boolean;
+  channels?: { id: string; labels: [string, string][]; changes: Change[]; total: number; problem?: string }[];
+  /** What the matching channels change, with their number. */
+  places?: [string, number][];
+  /** The values they have at the place asked for, with their number, and how
+   * many other values there are. */
+  values?: [string, number][];
+  hidden_values?: number;
+  /** Why no run starts in the whole workspace. */
+  stopped?: string | null;
+  /** How many entries Clinker accepts, if the workspace file has as many. */
+  full?: number | null;
+};
+/** What is wrong for these channels, or worth knowing. The key is the same for
+ * messages that differ only in the name of the channel. */
+export type ChannelFinding = { kind: "fails" | "unsure" | "unused"; key: string; message: string; channels: string[] };
+export type ChannelTurn = { total: number; checked: number; failed: number; unsure: number; findings: ChannelFinding[]; after: string | null; more: boolean };
+
 export type Diagnostic = {
   message: string;
   severity: string;
@@ -174,7 +245,9 @@ export type Compiled = {
     state: string;
     view?: {
       stages: { id: string; label: string; kind: string; fields?: { name: string; ty: string; lineage_precision?: FieldEdge["precision"] }[] }[];
-      field_edges: FieldEdge[] };
+      field_edges: FieldEdge[];
+      channel_provenance?: { channel: string; groups?: string[]; overrides: { key: string; layer: "group" | "channel" | "target"; source: string }[]; unknown?: string[] };
+    };
   };
   diagnostics: Diagnostic[];
 };

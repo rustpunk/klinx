@@ -211,6 +211,9 @@ export function strings(node: Yaml | null | undefined, ...path: Path) {
 /** In double quotes. YAML breaks a line at two characters that JSON leaves be. */
 export const double = (value: string) => JSON.stringify(value).replace(/[\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16)}`);
 
+/** What YAML reads as a number or a yes or no unless it is in quotes. */
+const TYPED = /^(-?(\d+(\.\d+)?|\.\d+)|true|false)$/;
+
 /** Write a value so that YAML reads back the same text or number. */
 export function scalar(value: string, text = false): string {
   const plain =
@@ -218,13 +221,14 @@ export function scalar(value: string, text = false): string {
     !value.endsWith(" ") &&
     // The engine reads "_2024" as the number 2024.
     !/^[._]*\d/.test(value) &&
-    !/^\.(inf|nan)$/i.test(value) &&
+    // It also reads these as numbers without the dot that YAML asks for.
+    !/^\.?(inf|infinity|nan)$/i.test(value) &&
     !/^(true|false|null|yes|no|on|off|y|n|~)$/i.test(value);
   if (plain) return value;
-  const typed = /^-?(\d+(\.\d+)?|\.\d+)$/.test(value) || /^(true|false)$/.test(value);
-  if (typed && !text) return value;
-  // Expressions are full of double quotes. Single quotes keep them readable.
-  if (value.includes('"') && !/['\\]|[^\x20-\x7e]/.test(value))
+  if (TYPED.test(value) && !text) return value;
+  // Expressions are full of double quotes, and Windows paths of backslashes.
+  // Single quotes keep them readable.
+  if (/["\\]/.test(value) && !/'|[^\x20-\x7e]/.test(value))
     return `'${value}'`;
   return double(value);
 }
@@ -262,6 +266,13 @@ export function setScalar(text: string, node: Scalar, value: string, asText = fa
   return replace(text, node, next);
 }
 
+/** Write a value on the line of its key, in place of a block below it. */
+export function onOneLine(text: string, node: Scalar, value: string) {
+  const { mark } = node.block!;
+  const last = text.slice(node.from, node.to).endsWith("\r") ? "\r" : "";
+  return text.slice(0, mark.from) + value + text.slice(mark.to, node.from).trimEnd() + last + text.slice(node.to);
+}
+
 /** To YAML only spaces make a line blank, not every character that looks so. */
 const filled = (line: string) => /[^ ]/.test(line);
 
@@ -279,7 +290,7 @@ export function setLiteral(text: string, node: Scalar, value: string) {
   const old = node.value.split("\n");
   const next = value.split("\n");
   // A comment below a block without any text would become its text.
-  if (!next.some(filled)) return text.slice(0, mark.from) + '""' + text.slice(mark.to, node.from).trimEnd() + last + text.slice(node.to);
+  if (!next.some(filled)) return onOneLine(text, node, '""');
   let head = 0;
   while (head < old.length && head < next.length && old[head] === next[head]) head++;
   let tail = 0;
@@ -321,6 +332,15 @@ export function setKey(
   return insertPair(text, map, `${key}: ${scalar(value, asText)}`);
 }
 
+/** Change the value of a variable of this type. The engine refuses a number in
+ * quotes for one that is not text, so quotes around the old value go. */
+export function setTyped(text: string, map: Mapping, key: string, value: string, type: string) {
+  const old = at(map, key);
+  const bare = !/^(string|date|datetime)$/.test(type) && TYPED.test(value);
+  if (bare && old?.kind === "scalar" && old.style === "quoted") return replace(text, old, value);
+  return setKey(text, map, key, value, type === "string");
+}
+
 /** Add a "key: value" entry, which may span lines, at the end of a mapping. */
 export function insertPair(text: string, map: Mapping, entry: string) {
   const last = map.pairs.at(-1);
@@ -329,7 +349,8 @@ export function insertPair(text: string, map: Mapping, entry: string) {
     const end = last?.to ?? map.from + 1;
     return text.slice(0, end) + (last ? ", " : " ") + entry + (last ? "" : " ") + text.slice(end);
   }
-  if (!last) return;
+  // Beside a key that is written as `? key`, another would need the same.
+  if (!last || /(^|[\r\n])[ \t-]*\?[ \t]*$/.test(text.slice(0, last.from)) || /^\?\s/.test(text.slice(last.from))) return;
   const eol = newline(text);
   const pad = indentAt(text, last.from);
   const block = entry
@@ -354,7 +375,7 @@ function append(text: string, node: Pair | Item, lines: string) {
 
 /** Whether the rest of the file repeats a value that this part defines. It
  * would then lose that value, or take another one of the same name. */
-function repeated(text: string, { from, to }: Span) {
+export function repeated(text: string, { from, to }: Span) {
   const rest = text.slice(0, from) + text.slice(to);
   return [...text.slice(from, to).matchAll(/&([^\s,[\]{}]+)/g)].some(([, name]) => rest.includes(`*${name}`));
 }
@@ -411,6 +432,17 @@ export function removeItem(text: string, list: Sequence, index: number) {
     : removeLines(text, list.items[index], lastValue(list.items[index - 1]));
 }
 
+/** Take out one of several entries of a mapping. */
+export function removePair(text: string, map: Mapping, key: string) {
+  const index = map.pairs.findIndex((p) => p.key === key);
+  const entry = map.pairs[index];
+  if (!entry || map.pairs.length < 2 || repeated(text, entry)) return;
+  if (map.flow) return removeFlow(text, map.pairs, index);
+  // The first entry can share its line with what the mapping is in.
+  if (text.slice(lineStart(text, entry.from), entry.from).trim()) return;
+  return removeLines(text, entry, lastValue(map.pairs[index - 1]));
+}
+
 function removeFlow(text: string, all: Span[], index: number) {
   const { from, to } = all[index];
   const next = all[index + 1];
@@ -433,7 +465,7 @@ function removeFlow(text: string, all: Span[], index: number) {
   return replace(text, { from, to: to + rest[0].length }, rest[1].includes("#") ? rest[1] : "");
 }
 
-function removeLines(text: string, node: Item, before?: Yaml) {
+function removeLines(text: string, node: Pair | Item, before?: Yaml) {
   let end = lineEnd(text, contentEnd(text, node));
   const start = lineStart(text, node.from);
   // Take one separating blank line along, but never a comment.
@@ -507,4 +539,28 @@ export function lineOf(text: string, at: number) {
   for (let i = text.indexOf("\n"); i >= 0 && i < at; i = text.indexOf("\n", i + 1))
     line++;
   return line;
+}
+
+/**
+ * What a text becomes when it is edited in a text box, which shows every line
+ * ending as `\n`. Only the part that was edited changes.
+ */
+export function retyped(before: string, shown: string) {
+  // Where each character that is shown begins in the text.
+  const at: number[] = [];
+  let old = "";
+  for (let i = 0; i < before.length; i++) {
+    at.push(i);
+    if (before[i] === "\r") {
+      old += "\n";
+      if (before[i + 1] === "\n") i++;
+    } else old += before[i];
+  }
+  at.push(before.length);
+  let start = 0;
+  while (start < old.length && start < shown.length && old[start] === shown[start]) start++;
+  let end = 0;
+  while (end < old.length - start && end < shown.length - start && old[old.length - 1 - end] === shown[shown.length - 1 - end]) end++;
+  const typed = shown.slice(start, shown.length - end).replace(/\n/g, newline(before));
+  return before.slice(0, at[start]) + typed + before.slice(at[old.length - end]);
 }

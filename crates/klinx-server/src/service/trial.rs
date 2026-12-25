@@ -2,6 +2,7 @@
 //! for a short time and are answered a page at a time. Nothing is written to
 //! the checkout, and no authored output is produced.
 use super::*;
+use crate::compile::channels::{Selection, read};
 use crate::compile::trial::{MAX_INPUT, Refusal, Request as Run, Upload};
 use axum::extract::{FromRequest, Request};
 use futures_core::Stream;
@@ -122,6 +123,15 @@ struct Start {
     /// Test data by source stage. A source left out uses its default.
     #[serde(default)]
     inputs: BTreeMap<String, Data>,
+    /// The schema files that the draft names, as in a compile request.
+    #[serde(default)]
+    schemas: compile::Schemas,
+    /// The channel to run it for.
+    #[serde(default)]
+    channel: Option<String>,
+    /// A draft of the file in which that channel changes this pipeline.
+    #[serde(default)]
+    channel_text: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -248,10 +258,21 @@ async fn start(
         document: input.document.clone(),
     };
     let app = host.clone();
-    execute(host, owner, input, place, move |stage, chosen| {
-        assigned(&app, &checkout, stage, chosen)
-    })
-    .await
+    let active = checkout.clone();
+    // Without a channel, only what the client sent is used of a linked one.
+    let access = {
+        let (host, checkout) = (host.clone(), checkout.clone());
+        let channel = input.channel.is_some();
+        async move {
+            match channel {
+                true => github::checkout::still(&host, &headers, &checkout).await,
+                false => Ok(()),
+            }
+        }
+    };
+    let data = move |stage: &str, chosen: Option<&str>| assigned(&app, &checkout, stage, chosen);
+    let channel = move |id: &str| channels::select(&active, id, &read);
+    execute(host, owner, input, place, access, data, channel).await
 }
 
 /// Data the operator assigned to a source, or its default when none is chosen.
@@ -308,8 +329,12 @@ async fn demo_start(State(host): State<App>, request: Request) -> Result<Json<se
     let (input, place) = receive(&host, request).await?;
     let owner = demo_owner(&input.document)?;
     let path = input.document.path.as_str().to_owned();
-    execute(host, owner, input, place, move |stage, _| {
+    let data = move |stage: &str, _: Option<&str>| {
         Ok(demo::data(&path, stage).map(|(name, text)| (name.to_owned(), text.to_owned())))
+    };
+    let access = async { Ok(()) };
+    execute(host, owner, input, place, access, data, |_| {
+        Err(Error::Forbidden)
     })
     .await
 }
@@ -337,16 +362,22 @@ async fn execute(
     owner: Owner,
     input: Start,
     waiting: OwnedSemaphorePermit,
+    access: impl Future<Output = Result<()>>,
     data: impl Fn(&str, Option<&str>) -> std::result::Result<Option<(String, String)>, Error>
     + Send
     + 'static,
+    channel: impl Fn(&str) -> std::result::Result<Selection, Error> + Send + 'static,
 ) -> Result<Json<serde_json::Value>> {
     let sent = input.inputs.values().map(|data| match data {
         Data::Files(files) => files.len(),
         Data::Assigned(_) => 1,
     });
     let sent: usize = sent.sum();
-    if input.text.len() > 1024 * 1024 || input.inputs.len() > 64 || sent > MAX_FILES {
+    if input.text.len() > 1024 * 1024
+        || input.inputs.len() > 64
+        || sent > MAX_FILES
+        || !compile::schemas_fit(&input.schemas)
+    {
         return Err(Error::InvalidRequest.into());
     }
     // Runs take far longer than a compile, so they never use its slots.
@@ -356,6 +387,8 @@ async fn execute(
         .acquire_owned()
         .await
         .map_err(|_| Error::Unavailable)?;
+    // It may have waited long, so ask only now.
+    access.await?;
     blocking(move || {
         let _permit = (permit, waiting);
         let mut files = BTreeMap::new();
@@ -363,11 +396,18 @@ async fn execute(
         let mut run = Run {
             text: input.text,
             inputs: BTreeMap::new(),
+            schemas: input.schemas,
+            channel: input.channel.as_deref().map(&channel).transpose()?,
         };
+        if let Some(draft) = input.channel_text {
+            let redrafted = run.channel.as_mut().and_then(|one| one.redraft(draft));
+            redrafted.ok_or(Error::InvalidRequest)?;
+        }
         for (stage, chosen) in input.inputs {
             match chosen {
                 Data::Files(files) => {
-                    if !files.iter().all(|f| plain(&f.name)) || alike(&files) {
+                    let fits = |f: &Upload| plain(&f.name) && f.bytes().is_some();
+                    if !files.iter().all(fits) || alike(&files) {
                         return Err(Error::InvalidRequest);
                     }
                     used.push((stage.clone(), json!({"kind": "yours"})));
@@ -391,6 +431,7 @@ async fn execute(
                     name,
                     modified: None,
                     text,
+                    latin1: false,
                 };
                 run.inputs.insert(stage, vec![file]);
             }

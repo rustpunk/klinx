@@ -12,7 +12,8 @@ use klinx_api::{
     WriteRequest,
 };
 use rustix::fs::{
-    AtFlags, CWD, Mode, OFlags, RenameFlags, ResolveFlags, fchmod, openat2, renameat_with, unlinkat,
+    AtFlags, CWD, Dir, FileType, Mode, OFlags, RenameFlags, ResolveFlags, fchmod, mkdirat, openat2,
+    renameat_with, statat, unlinkat,
 };
 use rustix::io::Errno;
 use uuid::Uuid;
@@ -34,12 +35,37 @@ fn directory_lock(parent: &File) -> Result<&'static RwLock<()>, WorkspaceError> 
     Ok(&LOCKS[(dir.dev() ^ dir.ino()) as usize % LOCKS.len()])
 }
 
+/// What tells whether a file changed since it was read.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Stamp {
+    file: u64,
+    size: i64,
+    changed: (i64, i64),
+}
+
+/// What a folder holds.
+#[derive(Default)]
+pub(crate) struct Listing {
+    pub files: Vec<(String, Stamp)>,
+    /// What the engine refuses a folder of channels or groups for having: the
+    /// first link in it, or a file whose name is not in UTF-8.
+    pub refused: Option<String>,
+}
+
+const NOT_UTF8: &str = "a file whose name is not in UTF-8";
+
+/// Whether a file with an unreadable name is one that the engine looks at.
+fn is_file(dir: impl std::os::fd::AsFd, name: &std::ffi::CStr) -> bool {
+    statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)
+        .is_ok_and(|meta| FileType::from_raw_mode(meta.st_mode) == FileType::RegularFile)
+}
+
 pub(crate) struct Storage {
     root: File,
     id: WorkspaceId,
 }
 
-fn hash(text: &str) -> ContentHash {
+pub(crate) fn hash(text: &str) -> ContentHash {
     ContentHash(blake3::hash(text.as_bytes()).to_hex().to_string())
 }
 
@@ -120,24 +146,206 @@ impl Storage {
         })
     }
 
+    /// The files directly in a folder whose name ends in one of these, with
+    /// what tells whether they changed. A device is left out.
+    pub(crate) fn files(&self, folder: &str, endings: &[&str]) -> Result<Listing, WorkspaceError> {
+        let dir = openat2(&self.root, folder, DIRECTORY, Mode::empty(), CONFINED).map_err(error)?;
+        let mut found = Listing::default();
+        let mut link: Option<String> = None;
+        for entry in rustix::fs::Dir::read_from(&dir).map_err(error)? {
+            let entry = entry.map_err(error)?;
+            let Ok(name) = entry.file_name().to_str() else {
+                if is_file(&dir, entry.file_name()) {
+                    found.refused = Some(NOT_UTF8.into());
+                }
+                continue;
+            };
+            if entry.file_type() == FileType::Symlink
+                && link.as_deref().is_none_or(|link| name < link)
+            {
+                link = Some(name.to_owned());
+            }
+            if !endings.iter().any(|ending| name.ends_with(ending)) {
+                continue;
+            }
+            let meta = statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW).map_err(error)?;
+            if FileType::from_raw_mode(meta.st_mode) == FileType::RegularFile {
+                let stamp = Stamp {
+                    file: meta.st_ino,
+                    size: meta.st_size,
+                    changed: (meta.st_ctime, meta.st_ctime_nsec as i64),
+                };
+                found.files.push((name.to_owned(), stamp));
+            }
+        }
+        found.files.sort_by(|a, b| a.0.cmp(&b.0));
+        let link = link.map(|name| format!("the link {name}"));
+        found.refused = link.or(found.refused);
+        Ok(found)
+    }
+
+    /// The files with an ending in a folder and those within it, by their path
+    /// from the root, in the depth the engine looks at. Also what the engine
+    /// refuses the folder for, if there is something.
+    pub(crate) fn tree(
+        &self,
+        folder: &str,
+        ending: &str,
+        most: usize,
+    ) -> Result<(Vec<String>, Option<String>), WorkspaceError> {
+        let mut found = Vec::new();
+        let mut link: Option<String> = None;
+        let mut unnamed = false;
+        let mut folders = vec![(folder.to_owned(), 1)];
+        let mut seen = 0;
+        while let Some((folder, depth)) = folders.pop() {
+            seen += 1;
+            if seen > most {
+                return Err(WorkspaceError::Unavailable);
+            }
+            let dir =
+                openat2(&self.root, &folder, DIRECTORY, Mode::empty(), CONFINED).map_err(error)?;
+            for entry in rustix::fs::Dir::read_from(&dir).map_err(error)? {
+                let entry = entry.map_err(error)?;
+                let Ok(name) = entry.file_name().to_str() else {
+                    unnamed |= is_file(&dir, entry.file_name());
+                    continue;
+                };
+                if matches!(name, "." | "..") {
+                    continue;
+                }
+                let meta = statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW).map_err(error)?;
+                let path = format!("{folder}/{name}");
+                match FileType::from_raw_mode(meta.st_mode) {
+                    FileType::Directory if depth < 16 => folders.push((path, depth + 1)),
+                    FileType::RegularFile if name.ends_with(ending) => found.push(path),
+                    FileType::Symlink if link.as_ref().is_none_or(|link| path < *link) => {
+                        link = Some(path);
+                    }
+                    _ => {}
+                }
+                if found.len() > most {
+                    return Err(WorkspaceError::Unavailable);
+                }
+            }
+        }
+        found.sort();
+        let link = link.map(|path| format!("the link {path}"));
+        Ok((found, link.or(unnamed.then(|| NOT_UTF8.into()))))
+    }
+
+    /// Whether a path of the workspace leads nowhere. One that this server does
+    /// not follow, such as a link, is not said to.
+    pub(crate) fn lacks(&self, path: &str) -> bool {
+        let flags = OFlags::PATH | OFlags::CLOEXEC;
+        let found = openat2(&self.root, path, flags, Mode::empty(), CONFINED);
+        matches!(found, Err(Errno::NOENT | Errno::NOTDIR))
+    }
+
+    /// Whether a path of the workspace is a folder that this server opens.
+    pub(crate) fn is_folder(&self, path: &str) -> bool {
+        openat2(&self.root, path, DIRECTORY, Mode::empty(), CONFINED).is_ok()
+    }
+
+    /// The text of a workspace file that is not opened as a document.
+    pub(crate) fn text(&self, path: &str, most: usize) -> Result<String, WorkspaceError> {
+        let (dir, name) = path.rsplit_once('/').unwrap_or((".", path));
+        let dir = openat2(&self.root, dir, DIRECTORY, Mode::empty(), CONFINED).map_err(error)?;
+        Ok(load_within(&dir.into(), name, most)?.0)
+    }
+
     pub(crate) fn save(&self, request: &WriteRequest) -> Result<SavedDocument, WorkspaceError> {
         let (parent, name) = self.parent(&request.document)?;
-        if request.text.len() > LIMIT {
+        self.put(&parent, name, &request.text, &request.expected, LIMIT)?;
+        Ok(SavedDocument {
+            document: request.document.clone(),
+            hash: hash(&request.text),
+        })
+    }
+
+    /// Change a workspace file that is not opened as a document, if it still
+    /// has the text that the change is for.
+    pub(crate) fn replace(
+        &self,
+        path: &str,
+        was: &str,
+        text: &str,
+        most: usize,
+    ) -> Result<(), WorkspaceError> {
+        let (dir, name) = path.rsplit_once('/').unwrap_or((".", path));
+        let dir = openat2(&self.root, dir, DIRECTORY, Mode::empty(), CONFINED).map_err(error)?;
+        let expected = WriteCondition::Match(hash(was));
+        self.put(&dir.into(), name, text, &expected, most)
+    }
+
+    /// Make a folder in another one, which is made as well if it is missing.
+    /// A folder that exists is a conflict, because it can hold other files. So is
+    /// one whose name differs in the case of a letter, which is the same folder
+    /// where the files are checked out on Windows.
+    pub(crate) fn folder(&self, parent: &str, name: &str) -> Result<(), WorkspaceError> {
+        // The mask of the server decides who else can read it.
+        let mode = Mode::RWXU | Mode::RWXG | Mode::RWXO;
+        let open = |path: &str| openat2(&self.root, path, DIRECTORY, Mode::empty(), CONFINED);
+        let parent = match open(parent) {
+            Err(Errno::NOENT) => {
+                let (above, last) = parent.rsplit_once('/').unwrap_or((".", parent));
+                match mkdirat(&open(above).map_err(error)?, last, mode) {
+                    Ok(()) | Err(Errno::EXIST) => open(parent).map_err(error)?,
+                    Err(code) => return Err(error(code)),
+                }
+            }
+            found => found.map_err(error)?,
+        };
+        for entry in Dir::read_from(&parent).map_err(error)? {
+            let known = entry.map_err(error)?;
+            if known.file_name().to_string_lossy().to_lowercase() == name.to_lowercase() {
+                return Err(WorkspaceError::Conflict { current: None });
+            }
+        }
+        match mkdirat(&parent, name, mode) {
+            Err(Errno::EXIST) => Err(WorkspaceError::Conflict { current: None }),
+            made => made.map_err(error),
+        }
+    }
+
+    /// Take back a folder that was just made, with the files put in it.
+    pub(crate) fn discard(&self, parent: &str, name: &str, files: &[&str]) {
+        let folder = format!("{parent}/{name}");
+        let open = |path: &str| openat2(&self.root, path, DIRECTORY, Mode::empty(), CONFINED);
+        if let Ok(dir) = open(&folder) {
+            for file in files {
+                let _ = unlinkat(&dir, *file, AtFlags::empty());
+            }
+        }
+        if let Ok(dir) = open(parent) {
+            let _ = unlinkat(&dir, name, AtFlags::REMOVEDIR);
+        }
+    }
+
+    fn put(
+        &self,
+        parent: &File,
+        name: &str,
+        text: &str,
+        expected: &WriteCondition,
+        most: usize,
+    ) -> Result<(), WorkspaceError> {
+        if text.len() > most {
             return Err(WorkspaceError::InvalidRequest);
         }
-        let _lock = directory_lock(&parent)?
+        let _lock = directory_lock(parent)?
             .write()
             .map_err(|_| WorkspaceError::Unavailable)?;
-        let check = || match load(&parent, name) {
+        let check = || match load_within(parent, name, most) {
             Ok((current, mode)) => {
-                request.expected.check(Some(&hash(&current)))?;
+                expected.check(Some(&hash(&current)))?;
                 if !mode.contains(Mode::WUSR) {
                     return Err(WorkspaceError::Forbidden);
                 }
                 Ok(mode)
             }
             Err(WorkspaceError::NotFound) => {
-                request.expected.check(None)?;
+                expected.check(None)?;
                 Ok(Mode::RUSR | Mode::WUSR)
             }
             Err(err) => Err(err),
@@ -146,7 +354,7 @@ impl Storage {
         let tmp = format!(".klinx-{}.tmp", Uuid::new_v4());
         let mut file = File::from(
             openat2(
-                &parent,
+                parent,
                 tmp.as_str(),
                 OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::CLOEXEC,
                 Mode::RUSR | Mode::WUSR,
@@ -155,12 +363,12 @@ impl Storage {
             .map_err(error)?,
         );
         let replace = || -> Result<(), WorkspaceError> {
-            file.write_all(request.text.as_bytes())
+            file.write_all(text.as_bytes())
                 .map_err(|_| WorkspaceError::Unavailable)?;
             fchmod(&file, mode).map_err(error)?;
             file.sync_all().map_err(|_| WorkspaceError::Unavailable)?;
             drop(file);
-            let flags = match request.expected {
+            let flags = match expected {
                 WriteCondition::Create => RenameFlags::NOREPLACE,
                 WriteCondition::Match(_) => {
                     if check()? != mode {
@@ -169,23 +377,19 @@ impl Storage {
                     RenameFlags::empty()
                 }
             };
-            match renameat_with(&parent, tmp.as_str(), &parent, name, flags) {
+            match renameat_with(parent, tmp.as_str(), parent, name, flags) {
                 Ok(()) => Ok(()),
                 Err(Errno::EXIST) => Err(WorkspaceError::Conflict {
-                    current: Some(hash(&load(&parent, name)?.0)),
+                    current: Some(hash(&load_within(parent, name, most)?.0)),
                 }),
                 Err(err) => Err(error(err)),
             }
         };
         if let Err(err) = replace() {
-            let _ = unlinkat(&parent, tmp.as_str(), AtFlags::empty());
+            let _ = unlinkat(parent, tmp.as_str(), AtFlags::empty());
             return Err(err);
         }
-        parent.sync_all().map_err(|_| WorkspaceError::Unavailable)?;
-        Ok(SavedDocument {
-            document: request.document.clone(),
-            hash: hash(&request.text),
-        })
+        parent.sync_all().map_err(|_| WorkspaceError::Unavailable)
     }
 }
 
@@ -273,12 +477,16 @@ impl DataRoot {
 }
 
 fn load(parent: &File, name: &str) -> Result<(String, Mode), WorkspaceError> {
+    load_within(parent, name, LIMIT)
+}
+
+fn load_within(parent: &File, name: &str, most: usize) -> Result<(String, Mode), WorkspaceError> {
     let (file, mode) = regular_file(parent, name)?;
     let mut bytes = Vec::new();
-    file.take(LIMIT as u64 + 1)
+    file.take(most as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| WorkspaceError::Unavailable)?;
-    if bytes.len() > LIMIT {
+    if bytes.len() > most {
         return Err(WorkspaceError::InvalidRequest);
     }
     let text = String::from_utf8(bytes).map_err(|_| WorkspaceError::InvalidRequest)?;

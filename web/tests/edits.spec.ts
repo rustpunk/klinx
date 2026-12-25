@@ -2,10 +2,13 @@ import { expect, test } from "@playwright/test";
 import { readdirSync, readFileSync } from "node:fs";
 import { insert, insertBefore, insertSource, note, onError, option, removable, remove, setting } from "../src/edits";
 import { besides, condition, crowded, expression, nameable, read, rename, replaced, rewritten, sameFile, setStatement, sets, statements, typed, uncut } from "../src/pipeline";
-import { addValue, at, contentEnd, dropValue, insertItem, parse, removeItem, scalar, setKey, setLiteral, setScalar, string } from "../src/yaml";
+import { addValue, at, contentEnd, dropValue, insertItem, parse, removeItem, retyped, scalar, setKey, setLiteral, setScalar, string } from "../src/yaml";
 import type { Mapping, Scalar, Sequence } from "../src/yaml";
 import { lanes } from "../src/lanes";
 import { readCsv, records, source, starter, stepName } from "../src/start";
+import { fieldsIn, located, nameFile, naming, putIn, setEmpty, takeOut } from "../src/schemas";
+import { diff } from "../src/diff";
+import { columns, follow, onlyColumn, renames, setColumn, usedBy } from "../src/renames";
 import { does, reason, share } from "../src/words";
 
 const folder = new URL("../../examples/pipelines/", import.meta.url);
@@ -358,6 +361,10 @@ test("blank lines that belong to a text stay in it", () => {
   // Without a line break at the end of the file, a text has none either.
   for (const [mark, now] of [["|", "|-"], ["|+", "|-"], [">", ">-"], ["|2", "|2-"], ["|- # why", "|- # why"], ["| # why", "|- # why"]])
     expect(setKey(`a: ${mark}\n  one`, parse(`a: ${mark}\n  one`) as Mapping, "b", "2"), mark).toBe(`a: ${now}\n  one\nb: 2`);
+  for (const text of ["a:\n  ? b\n  : 1\n", "? a\n: 1\n"]) {
+    const node = parse(text) as Mapping;
+    expect(setKey(text, (at(node, "a") as Mapping).kind === "map" ? (at(node, "a") as Mapping) : node, "c", "2"), text).toBeUndefined();
+  }
   const end = "a:\r\n  b: |+\r\n    one\r\n\r\n";
   expect(setKey(end, at(parse(end), "a") as Mapping, "c", "2")).toBe(`${end}  c: 2\r\n`);
 });
@@ -437,7 +444,7 @@ test("a new step reads from a step whose name needs quotes", () => {
 });
 
 test("text that looks like a number is quoted", () => {
-  for (const value of [".5", ".inf", ".NaN"]) expect(scalar(value, true)).toBe(`"${value}"`);
+  for (const value of [".5", ".inf", ".NaN", "inf", "Infinity", "nan", "-inf"]) expect(scalar(value, true)).toBe(`"${value}"`);
   expect(scalar(".5")).toBe(".5");
   expect(scalar("./file.csv", true)).toBe("./file.csv");
 });
@@ -712,7 +719,7 @@ test("a decimal field is compared with an exact value", () => {
   const write = (source: string, type?: string, part = {}) =>
     expression({ tests: [typed({ ...condition(source)!.tests[0], ...part }, type)], join: "and" });
   expect(write("d >= 2", "decimal", { value: "2.5" })).toBe('d >= "2.5".to_decimal()');
-  expect(write("d >= 2", "decimal?", { value: "-0.5" })).toBe('d >= "-0.5".to_decimal()');
+  expect(write("d >= 2", "decimal?", { value: "-0.5" })).toBe('(d >= "-0.5".to_decimal() ?? false)');
   expect(write('d >= "2.5".to_decimal()', "decimal", { value: "3" })).toBe("d >= 3");
   expect(write('d >= "2.5".to_decimal()', "float")).toBe("d >= 2.5");
   // Without a type, it keeps being what it was.
@@ -741,8 +748,8 @@ test("a CSV file is read cell by cell as the engine does", () => {
 
 test("the separator is the one that the records use", () => {
   const names = (text: string) => {
-    const { delimiter, columns } = readCsv("t.csv", text);
-    return [delimiter, ...columns.map((c) => c.source_name ?? c.name)];
+    const { options, columns } = readCsv("t.csv", text);
+    return [new Map(options).get("delimiter") ?? ",", ...columns.map((c) => c.source_name ?? c.name)];
   };
   expect(names("name (a;b;c),v\nx,1\ny,2\n")).toEqual([",", "name (a;b;c)", "v"]);
   expect(names("a|b|c,v\nx,1\n")).toEqual([",", "a|b|c", "v"]);
@@ -857,6 +864,22 @@ test("a pipeline started from a file reads back, and takes another input", () =>
   expect(insertSource(text, pipeline, "result", source("result", "x.csv", csv))).toBeUndefined();
 });
 
+test("a condition on a field that can be empty still answers yes or no", () => {
+  const by = (source: string, type?: string, part = {}) => expression({ tests: condition(source)!.tests.map((t) => typed({ ...t, ...part }, type)), join: "and" });
+  expect(by("n > 1", "int?")).toBe("(n > 1 ?? false)");
+  expect(by("n > 1", "int")).toBe("n > 1");
+  expect(by('c.contains("?? false)")', "string?")).toBe('(c.contains("?? false)") ?? false)');
+  // These say so by themselves.
+  expect(by("n > 1", "int?", { op: "!=" })).toBe("n != 1");
+  expect(by("(n > 1 ?? false)", "int?", { op: "is_null" })).toBe("n.is_null()");
+  // It stays as written while the type is not known, and goes when it is.
+  expect(by("(n > 1 ?? false)")).toBe("(n > 1 ?? false)");
+  expect(by("(n > 1 ?? false)", "int")).toBe("n > 1");
+  const both = '(n > 1 ?? false) or c == "x" or (d <= #2026-01-31# ?? false)';
+  expect(expression(condition(both)!)).toBe(both);
+  for (const other of ["(n > 1)", "(n > 1 ?? true)", "(n > 1 ?? false) c == 1", "(n > 1 ?? false) and", "(n > 1 ?? false"]) expect(condition(other), other).toBeUndefined();
+});
+
 test("a division that loses its decimals is pointed out", () => {
   const fields = [{ name: "n", type: "int" }, { name: "m", type: "int?" }, { name: "f", type: "float" }];
   expect(uncut("n / 10", fields)).toBe("n.to_float() / 10");
@@ -879,4 +902,253 @@ test("why a run ended is said in plain words where the engine lists details", ()
   // Anything else stays as the engine says it.
   expect(say("Array", "x")).toContain("[E126]");
   expect(reason("no match\nmore")).toBe("no match");
+});
+
+test("the fields of a step move to a file and back without a change to them", () => {
+  const text = `nodes:
+  - type: source
+    name: a
+    config:
+      schema: # what it holds
+        - { name: id, type: int } # the key
+        # Only some have one.
+        - name: city
+          type:
+            nullable: string
+      path: a.csv
+`;
+  const config = (t: string) => read(t)!.stages[0].config!;
+  const own = takeOut(text, at(config(text), "schema") as Sequence)!;
+  expect(own).toBe("- { name: id, type: int } # the key\n# Only some have one.\n- name: city\n  type:\n    nullable: string\n");
+  expect(fieldsIn(own)).toEqual([
+    { name: "id", type: "int" },
+    { name: "city", type: "string" },
+  ]);
+  const named = nameFile(text, config(text), "s/a.schema.yaml")!;
+  expect(named).toBe("nodes:\n  - type: source\n    name: a\n    config:\n      schema: s/a.schema.yaml # what it holds\n      path: a.csv\n");
+  const back = putIn(named, config(named), own)!;
+  expect(back).toBe(text);
+  expect(putIn(named.replaceAll("\n", "\r\n"), config(named.replaceAll("\n", "\r\n")), own)).toBe(back.replaceAll("\n", "\r\n"));
+  // A list on one line, and one that is not a list of fields.
+  const flat = "nodes: [{ type: source, name: a, config: { schema: [{ name: id, type: int }], path: a.csv } }]\n";
+  expect(nameFile(flat, config(flat), "a.schema.yaml")).toBe("nodes: [{ type: source, name: a, config: { schema: a.schema.yaml, path: a.csv } }]\n");
+  expect(putIn(named, config(named), "records: {}\n")).toBeUndefined();
+  // Another step would lose what it repeats from this list, or the list what
+  // it repeats from elsewhere.
+  const lent = `x: 1\n${text.replace("type: int }", "type: &kind int }")}y: *kind\n`;
+  expect(nameFile(lent, config(lent), "a.schema.yaml")).toBeUndefined();
+  const inner = text.replace("type: int }", "type: &kind string }").replace("nullable: string", "nullable: *kind");
+  expect(nameFile(inner, config(inner), "s/a.schema.yaml")).toBe(named);
+  expect(takeOut(inner, at(config(inner), "schema") as Sequence)).toContain("*kind");
+  const lends = `x: &kind string\n${text.replace("nullable: string", "nullable: *kind")}`;
+  expect(takeOut(lends, at(config(lends), "schema") as Sequence)).toBeUndefined();
+  // A name that only starts the same is another one.
+  const near = lends.replace("type: int }", "type: &kinds int }");
+  expect(takeOut(near, at(config(near), "schema") as Sequence)).toBeUndefined();
+});
+
+test("comments beside the fields stay when these move", () => {
+  const config = (t: string) => read(t)!.stages[0].config!;
+  const step = (schema: string) => `nodes:\n  - type: source\n    name: a\n    config:\n      schema:${schema}\n      path: a.csv\n`;
+  const list = "- { name: id, type: int }";
+  for (const eol of ["\n", "\r\n"]) {
+    const with_ = (t: string) => t.replaceAll("\n", eol);
+    for (const [before, after] of [
+      [" s.schema.yaml # shared", ` # shared\n        ${list}`],
+      [" # one\n        # two\n        s.schema.yaml # three", ` # one\n        # two\n        # three\n        ${list}`],
+    ]) {
+      const text = with_(step(before));
+      expect(putIn(text, config(text), `${list}\n`)).toBe(with_(step(after)));
+    }
+    const text = with_(step(` # mine\n        # The key.\n        ${list}`));
+    expect(takeOut(text, at(config(text), "schema") as Sequence)!.replaceAll("\r", "")).toBe(`# The key.\n${list}\n`);
+    expect(nameFile(text, config(text), "s.schema.yaml")).toBe(with_(step(" s.schema.yaml # mine")));
+  }
+  const flow = step(" # mine\n        # The key.\n        [{ name: id, type: int }] # last");
+  expect(takeOut(flow, at(config(flow), "schema") as Sequence)).toBe("# The key.\n[{ name: id, type: int }] # last\n");
+  expect(nameFile(flow, config(flow), "s.schema.yaml")).toBe(step(" s.schema.yaml # mine"));
+});
+
+test("fields are not listed where a name of theirs would take the place of another", () => {
+  const config = (t: string) => read(t)!.stages[0].config!;
+  const text = "x: &t ./real.csv\nnodes:\n  - type: source\n    name: a\n    config:\n      schema: s.schema.yaml\n      path: a.csv\ny: *t\n";
+  const fields = "- { name: id, type: &t int }\n- { name: n, type: *t }\n";
+  expect(putIn(text, config(text), fields)).toBeUndefined();
+  expect(putIn(text, config(text), fields.replaceAll("t int", "tt int").replace("*t ", "*tt "))).toContain("type: &tt int");
+  expect(putIn(text.replace("y: *t\n", ""), config(text), fields)).toContain("type: &t int");
+});
+
+test("whether a field can be empty is changed in place", () => {
+  const item = (t: string) => (parse(t) as Sequence).items[0].value;
+  const flow = "- { name: a, type: int } # key\n";
+  const empty = "- { name: a, type: { nullable: int } } # key\n";
+  expect(setEmpty(flow, item(flow), true)).toBe(empty);
+  expect(setEmpty(empty, item(empty), false)).toBe(flow);
+  const block = "- name: a\n  type:\n    nullable: int\n  long_unique: true\n";
+  expect(parse(setEmpty(block, item(block), false)!)).toMatchObject({ items: [{ value: { pairs: [{ key: "name" }, { key: "type", value: { value: "int" } }, { key: "long_unique" }] } }] });
+});
+
+test("a shared file is found from the folder of the pipelines", () => {
+  expect(located(undefined, "./s/a.schema.yaml")).toBe("s/a.schema.yaml");
+  expect(located("jobs", "s/a.schema.yaml")).toBe("jobs/s/a.schema.yaml");
+  for (const outside of ["../a.schema.yaml", "/a.schema.yaml", "c:\\a.schema.yaml", ""]) expect(located("jobs", outside)).toBeUndefined();
+  expect(naming("jobs", "jobs/s/a.schema.yaml")).toBe("s/a.schema.yaml");
+  expect(naming("jobs", "other/a.schema.yaml")).toBeUndefined();
+});
+
+test("a new name for a field in a shared list is told from other changes", () => {
+  const fields = (...names: string[]) => names.map((n) => `- { name: ${n}, type: string }\n`).join("");
+  expect(renames(fields("a", "b", "c"), fields("a", "x", "c"))).toEqual([{ from: "b", to: "x" }]);
+  expect(renames(fields("a", "b"), fields("x", "y"))).toEqual([{ from: "a", to: "x" }, { from: "b", to: "y" }]);
+  expect(renames(fields("a", "b"), fields("a", "x", "new"))).toEqual([{ from: "b", to: "x" }]);
+  // Removed, added and moved fields have no other name.
+  expect(renames(fields("a", "b", "c"), fields("a", "c"))).toEqual([]);
+  expect(renames(fields("a", "b"), fields("a", "b", "c"))).toEqual([]);
+  expect(renames(fields("a", "b", "c"), fields("b", "a", "c"))).toEqual([]);
+
+  // Only the column in the files has another name.
+  const list = "- { name: id, type: string }\n- { name: height, type: int } # in cm\n";
+  expect(onlyColumn(list, { from: "level", to: "height" })).toBe("- { name: id, type: string }\n- { name: level, type: int, source_name: height } # in cm\n");
+  expect(setColumn(list, "height", "level")).toBe("- { name: id, type: string }\n- { name: height, type: int, source_name: level } # in cm\n");
+  expect(setColumn("- name: height\n  type: int\n", "height", "Level 1")).toBe('- name: height\n  type: int\n  source_name: Level 1\n');
+});
+
+test("a field gets its new name wherever a pipeline uses it, and nowhere else", () => {
+  const text = `nodes:
+  - type: source
+    name: rows
+    config: { name: rows, schema: f.schema.yaml, path: ./level.csv, correlation_key: [id, level], sort_order: [level, { field: "level", order: desc }] }
+  - type: source
+    name: other
+    config: { name: other, schema: [{ name: level, type: int }] }
+  - type: transform
+    name: level
+    input: rows
+    config:
+      cxl: |
+        # level stays in a comment
+        filter level > 3 and $vars.level != "the level" # level
+        emit level = level.to_int() * level(2)
+        emit twice = 'level x' ++ "\${level}"
+  - type: route
+    name: split
+    input: level
+    config: { conditions: { high: "level > 9 or twice == \\"x\\"" }, default: low }
+  - type: reshape
+    name: fix
+    input: split.high
+    config:
+      partition_by: [level]
+      rules: [{ name: level, when: level == 1, mutate: { set: { level: level + 1 } } }]
+  - type: combine
+    name: both
+    input: { l: fix, r: other }
+    config:
+      where: l.level == r.level
+      cxl: |
+        emit level = l.level
+        emit theirs = r.level
+  - type: aggregate
+    name: sums
+    input: split.low
+    config: { group_by: [level], cxl: "emit level = level\\nemit n = sum(twice)" }
+  - type: sink
+    name: out
+    input: both
+    config: { name: out, path: ./level.csv, sort_order: [level] }
+  - type: sink
+    name: kept
+    input: sums
+    config: { name: kept, path: ./k.csv, mapping: [level: level, level], exclude: [level] }
+`;
+  const rename = { from: "level", to: "height" };
+  const { text: next } = follow(text, undefined, "f.schema.yaml", [rename]);
+  const lines = diff(text, next!).flatMap((l) => (!l.gap && l.sign === "+" ? [l.text!.trim()] : []));
+  expect(lines).toEqual([
+    'config: { name: rows, schema: f.schema.yaml, path: ./level.csv, correlation_key: [id, height], sort_order: [height, { field: "height", order: desc }] }',
+    'filter height > 3 and $vars.level != "the level" # level',
+    "emit height = height.to_int() * level(2)",
+    "config: { conditions: { high: 'height > 9 or twice == \"x\"' }, default: low }",
+    "partition_by: [height]",
+    "rules: [{ name: level, when: height == 1, mutate: { set: { height: height + 1 } } }]",
+    "where: l.height == r.level",
+    "emit level = l.height",
+    'config: { group_by: [height], cxl: "emit height = height\\nemit n = sum(twice)" }',
+    "config: { name: kept, path: ./k.csv, mapping: [level: height, height], exclude: [height] }",
+  ]);
+  expect(usedBy(text, undefined, "f.schema.yaml", "level")).toEqual({ sure: ["rows", "level", "split", "fix", "both", "sums", "kept"], unsure: [] });
+  // Another list, or another folder, has other fields.
+  expect(follow(text, undefined, "g.schema.yaml", [rename])).toEqual({ text });
+  expect(follow(text, "jobs", "jobs/f.schema.yaml", [rename])).toEqual({ text: next });
+
+  const step = (config: string) => `nodes:\n  - type: source\n    name: rows\n    config: { schema: f.schema.yaml }\n  - type: transform\n    name: work\n    input: rows\n    config: ${config}\n`;
+  // The engine drops a word that is no input and reads the field behind it.
+  expect(usedBy(step('{ cxl: "filter r.level > 5" }'), undefined, "f.schema.yaml", "level")).toEqual({ sure: [], unsure: ["work"] });
+  const stuck = (config: string, to = "height") => follow(step(config), undefined, "f.schema.yaml", [{ from: "level", to }]).stuck;
+  // The new name is taken, or the old one can mean something else.
+  expect(stuck("{ cxl: emit height = level }")).toEqual(["work"]);
+  expect(stuck("{ cxl: 'filter level == \"level\"' }")).toEqual(["work"]);
+  expect(stuck("{ cxl: filter true, validations: [{ field: level, check: level }] }")).toEqual(["work"]);
+  expect(stuck("{ cxl: filter level, x: *level }")).toEqual(["work"]);
+  expect(stuck("{ cxl: filter level }", "two words")).toEqual([]);
+  expect(stuck("{ cxl: filter level }")).toBeUndefined();
+  // The engine drops a word in front that is not an input, and reads the field.
+  for (const cxl of ["filter r.level > 3", "emit x = r.level + level", "emit x = (m.level ?? 0) + level", "filter not (r.level > 3)", "emit x = r . level", "emit x = $source.rows.level", "emit x = r.deep.level", "emit x = list[0].level"]) expect(stuck(`{ cxl: ${JSON.stringify(cxl)} }`), cxl).toEqual(["work"]);
+  for (const cxl of ["filter rows.level > 3", "filter $vars.level > level", "filter $doc.head.level > level", "emit x = r.level(1)"]) expect(stuck(`{ cxl: ${JSON.stringify(cxl)} }`), cxl).toBeUndefined();
+
+  // An input takes values apart by the names in its files.
+  const apart = "{ schema: f.schema.yaml, split_to_rows: [level, { field: level, position_column: nth }], split_values: [{ field: level, delimiter: level }] }";
+  const input = `nodes:\n  - type: source\n    name: rows\n    config: ${apart}\n`;
+  const listed = (name: string, column?: string) => `- { name: id, type: int }\n- { name: ${name}, type: string${column ? `, source_name: ${column}` : ""} }\n`;
+  const given = (before: string, after: string) => follow(input, undefined, "f.schema.yaml", renames(before, after)).text;
+  expect(given(listed("level"), listed("height", "level"))).toBe(input);
+  expect(given(listed("x", "level"), listed("y", "level"))).toBe(input);
+  const other = input.replaceAll("[level", "[height").replaceAll("field: level", "field: height");
+  expect(given(listed("level"), listed("height"))).toBe(other);
+  expect(given(listed("x", "level"), listed("y", "height"))).toBe(other);
+  expect(given(listed("nth"), listed("place"))).toBe(input.replace("column: nth", "column: place"));
+
+  const out = (config: string) => columns(`nodes:\n  - type: source\n    name: rows\n    config: { schema: f.schema.yaml }\n  - type: sink\n    name: out\n    input: rows\n    config: ${config}\n`, undefined, "f.schema.yaml", rename);
+  expect(out("{ path: a.csv }")).toEqual(["out"]);
+  expect(out("{ path: a.csv, exclude: [level] }")).toEqual([]);
+  expect(out("{ path: a.csv, mapping: [{ level: level }] }")).toEqual([]);
+  expect(out("{ path: a.csv, mapping: [level], include_unmapped: false }")).toEqual(["out"]);
+  expect(out("{ path: a.csv, mapping: [id], include_unmapped: false }")).toEqual([]);
+});
+
+test("text edited in a text box keeps the line endings around the edit", () => {
+  const shown = (text: string) => text.replace(/\r\n?/g, "\n");
+  for (const text of ["a: 1\r\nb: 2\r\n", "a: 1\nb: 2\n", "a: 1\r\nb: 2\nc: 3\r", "\r\n\r\n\n", ""]) {
+    expect(retyped(text, shown(text))).toBe(text);
+    const box = shown(text);
+    for (let from = 0; from <= box.length; from++)
+      for (let to = from; to <= box.length; to++)
+        for (const by of ["", "x", "\n", "y\nz"]) {
+          const edited = box.slice(0, from) + by + box.slice(to);
+          const next = retyped(text, edited);
+          expect(shown(next)).toBe(edited);
+          if (!text.includes("\r")) expect(next).toBe(edited);
+        }
+  }
+  expect(retyped("a: 1\r\nb: 2\r\n", "a: 1\nx: 3\nb: 2\n")).toBe("a: 1\r\nx: 3\r\nb: 2\r\n");
+  expect(retyped("a: 1\r\nb: 2\n", "a: 10\nb: 2\n")).toBe("a: 10\r\nb: 2\n");
+});
+
+test("a number loses the quotes that Clinker refuses, and a file name gets those it needs", () => {
+  const text = `pipeline:
+  name: p
+  vars:
+    least: { type: int, default: "5" } # why
+    code: { type: string, default: "5" }
+nodes:
+  - type: source
+    name: rows
+    config: { name: rows, type: csv, path: a.csv, schema: [{ name: x, type: int }] }
+`;
+  const pipeline = read(text)!;
+  const [least, code] = ["least", "code"].map((name) => pipeline.settings.find((s) => s.name === name)!);
+  expect(setting(text, least, "6")).toBe(text.replace('int, default: "5"', "int, default: 6"));
+  expect(setting(text, code, "6")).toBe(text.replace('string, default: "5"', 'string, default: "6"'));
+  expect(option(text, pipeline.stages[0], "path", "true")).toBe(text.replace("path: a.csv", 'path: "true"'));
+  expect(onError(text, pipeline.root, "path", "2024")).toContain('dlq:\n    path: "2024"');
 });

@@ -4,6 +4,7 @@
 //! folder that holds only the files of one source, so that neither the private
 //! directory nor the files of other sources can match a pattern.
 use super::{Refusal, Upload};
+use crate::compile::elsewhere;
 use clinker_plan::config::{
     FileListingControls, FileSortKey, SourceConfig,
     discovery::{DiscoveryError, discover},
@@ -32,6 +33,9 @@ pub(crate) enum Unfit {
     /// The pattern leaves the folder open, and none was found in which it reads
     /// any of them. A real run may.
     Folder,
+    /// Its `regex` names a drive or a shared folder. The engine holds one only
+    /// against files in the folder of the pipeline and below.
+    Outside,
     /// It reads the oldest or newest first by when they were made, which a
     /// browser does not tell.
     Created,
@@ -77,6 +81,9 @@ pub(super) fn choose(
         why,
     };
     let failed = |e: io::Error| Refusal::Invalid(format!("The test could not be prepared: {e}"));
+    if guesses(source).is_empty() {
+        return Err(unfit(Unfit::Outside));
+    }
     let mut places = places(source, uploads).map_err(unfit)?;
     let open = folder_is_open(source);
     let none = || unfit(if open { Unfit::Folder } else { Unfit::None });
@@ -108,6 +115,7 @@ pub(super) fn choose(
     let found = search(source, folder)?;
     let mut chosen = vec![];
     for path in &found {
+        elsewhere::found(&path.to_string_lossy());
         let upload = places.iter().find(|(place, _)| same(place, path));
         let (_, upload) = upload.ok_or(Refusal::Engine)?;
         chosen.push((path.to_string_lossy().into_owned(), *upload));
@@ -177,7 +185,7 @@ fn search_as(source: &SourceConfig, from: &Path, base: &Path) -> Result<Vec<Path
 /// pipeline, reads other files than those `found`. The engine holds an `exclude`
 /// against the whole path, with the folder of the pipeline as it was typed.
 fn goes_by_start(source: &SourceConfig, folder: &Path, found: &[PathBuf]) -> Result<bool, Refusal> {
-    if source.exclude.is_none() {
+    if source.exclude.is_none() || elsewhere::only_from_top(source) {
         return Ok(false);
     }
     let (Some(above), Some(name)) = (folder.parent(), folder.file_name()) else {
@@ -303,7 +311,7 @@ fn write(path: &Path, upload: &Upload) -> io::Result<()> {
         std::fs::create_dir_all(folder)?;
     }
     let file = File::create(path)?;
-    file.set_len(upload.text.len() as u64)?;
+    file.set_len(upload.size())?;
     if let Some(at) = upload.modified {
         file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_millis(at))?;
     }
@@ -342,7 +350,9 @@ fn folder_is_open(source: &SourceConfig) -> bool {
         .glob
         .as_deref()
         .and_then(|glob| glob.rsplit_once('/'));
-    source.regex.is_some() || folder.is_some_and(|(folder, _)| folder.contains(['*', '?', '[']))
+    // `[[]` is how a pattern writes a bracket in the name of a folder.
+    let open = |folder: &str| folder.replace("[[]", "").contains(['*', '?', '[']);
+    source.regex.is_some() || folder.is_some_and(|(folder, _)| open(folder))
 }
 
 /// How many folders to try for one pattern.
@@ -353,8 +363,9 @@ const GUESSES: usize = 32;
 const FILLERS: [char; 5] = ['x', 'a', '0', 'A', '-'];
 
 /// Folders that may fit the pattern of a source, the likeliest first, each with
-/// a slash at its end. There is always one. None has to be right: the engine
-/// tells which of them it searches, and a test says that they are guesses.
+/// a slash at its end. None has to be right: the engine tells which of them it
+/// searches, and a test says that they are guesses. There is always one, except
+/// for a `regex` that only names drives.
 fn guesses(source: &SourceConfig) -> Vec<String> {
     let mut folders: Vec<String> = vec![];
     for filler in FILLERS {
@@ -414,11 +425,21 @@ fn member(class: &str, not: bool, filler: char) -> char {
     }
 }
 
+/// Whether a text that a `regex` fits is on a drive or in a shared folder. What
+/// begins with one `/` can still be part of a path below the pipeline. No folder
+/// has a colon in its name on Windows.
+fn on_a_drive(text: &str) -> bool {
+    let text = text.replace('\\', "/");
+    text.starts_with("//") || text.contains(":/")
+}
+
 /// Folders that fit the folder part of a `regex`, each with a slash at its end:
-/// one for each of the ways it leaves open with `|`.
+/// one for each of the ways it leaves open with `|`, except those on a drive,
+/// where the engine finds nothing for one.
 fn regex_folders(pattern: &str, filler: char) -> Vec<String> {
     let mut folders = vec![];
-    for text in sample(&mut pattern.chars().peekable(), filler) {
+    let texts = sample(&mut pattern.chars().peekable(), filler);
+    for text in texts.iter().filter(|text| !on_a_drive(text)) {
         let end = text.rfind('/').map_or(0, |at| at + 1);
         let folder = (text[..end].trim_start_matches("./"))
             .trim_start_matches('/')
@@ -559,6 +580,8 @@ mod tests {
     fn a_pattern_says_whether_it_settles_the_folder() {
         for (reads, open) in [
             ("path: ./in/x.csv", false),
+            ("glob: './in [[]new]/*.csv'", false),
+            ("glob: './in [new]/*.csv'", true),
             ("paths: [./a/x.csv, ./b/y.csv]", false),
             ("glob: '*.csv'", false),
             ("glob: ./in/may_*.csv", false),
@@ -607,6 +630,11 @@ mod tests {
             (r"\p{L}+/[[:digit:]]/[^x\d]/a", "x/0/a/"),
             (r"\pL/(a|b)(c|d)/x", "x/ac/ x/bc/ x/ad/ x/bd/"),
             (r"(?i)in/x", "in/"),
+            (r"/mnt/in/x", "mnt/in/"),
+            (r"^[A-Z]:/in/x", ""),
+            (r"Z:\\in\\x\.csv", ""),
+            (r"//server/in/x", ""),
+            (r"(Z:/|new/)x\.csv", "new/"),
         ] {
             let folders = regex_folders(pattern, 'x').join(" ");
             assert_eq!(folders, folder, "{pattern}");

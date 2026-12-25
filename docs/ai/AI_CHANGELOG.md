@@ -4,6 +4,62 @@
 
 This file is lightweight architecture/change memory for future agents. It should record durable facts, major changes, and resolved uncertainty. Do not invent past decisions.
 
+## 2026-12-24: Clinker Pin Bump for Large Workspaces
+
+- **All eight Clinker crates are pinned to `1f8f14b99`** (was `81ab4737c`). The only change in the engine's behavior is that `clinker.toml` may have 65,536 entries instead of 1,024, so a workspace can run with thousands of channels.
+- **The browser tests of channels use 5,000 of them, as the engine now accepts that many.**
+
+## 2026-12-24: One Pipeline Checked for Thousands of Channels
+
+- **The client drives a check, and the server keeps no state for it.** `check` in `service/channels.rs` does the next few channels and says where to go on. `useChannelCheck` in `web/src/ChannelCheck.tsx` asks until it is done. Stopping, leaving the page or losing the session ends it, and other work of the server goes in between.
+- **One worker compiles for many channels.** `Checks::run` in `compile/channels.rs` begins no further channel after two seconds. If a worker dies, the first channel is tried alone and reported as `unsure`, so one channel never stops the check of the others.
+- **`prepare` in `compile.rs` is the only way from a text to a config.** A compile and a check share it. It tells a draft that is wrong from one that cannot be checked here.
+- **Not covered:** values that come from groups, running a test for several channels at once, and shared steps, which stay `unsure`.
+
+## 2026-12-24: Inputs and Outputs on a Drive
+
+- **A worker never looks for a file at a path that a draft names outside its folder.** `move_in` in `compile/elsewhere.rs` points those paths into the worker's private folder before the engine sees them, and `outside` puts the real names back in whatever leaves the worker. The folder names it uses are reserved.
+- **A Windows path is handled by its text, never by `std::path`.** The server runs on Linux, where `Z:\in\a.csv` is one name. `inside` maps drives and shared folders, `for_rules` ends the folder with `/` so that path functions in rules work, and `shown` writes the Windows name in results.
+- **A pipeline that finds its files by a pattern has a graph.** The compile no longer refuses `glob`, `regex` and `paths`. `cannot_check` names the step for what it still refuses.
+- **The form has the folder and the names apart.** `Folder` in `web/src/StageForm.tsx` splits a `glob` in two, because an input has one folder and the pattern picks files in it.
+
+## 2026-12-24: Channels Can Be Changed and Added
+
+- **A change for a channel goes to its file for the open pipeline, never to its manifest or a group.** `web/src/overlay.ts` edits the text of that file and keeps the rest of its bytes. A change it cannot make for certain is refused, and the file can be edited as text.
+- **Source settings of a channel are validated after they are applied.** `accepted` in `compile/channels.rs` writes the draft with its schema files to the worker's private folder and lets `load_config_with_vars_and_patches` read it. A draft that is only valid with the settings of a channel is therefore accepted for that channel alone.
+- **An unsaved change is tried before it is saved.** `channel_text` replaces the saved file in a compile and in a test, after the check of `inputs_revision`.
+- **The engine needs a file for every pipeline that a manifest names, even an empty one.** `create` in `service/channels.rs` writes it, and a channel that lacks one is listed with that problem.
+- **Changing channels is a grant of its own, `edit_channels`.** A change to a pipeline is shared by all channels, and a change to a channel shows and sets the values of one customer.
+- **Not covered:** adding the open pipeline to an existing channel, changing which steps run for it by form, editing groups and manifests, and channels of linked repositories.
+
+## 2026-12-24: Any File Format in the Browser
+
+- **`recognise` in `web/src/formats.ts` tells the format of a file from its content.** It knows CSV, JSON, XML, fixed width, X12, EDIFACT, HL7 and SWIFT. It gives one `Reading` for each way to take records from the file, and `PickFile` asks only if there are several or if columns must be marked.
+- **A field that the file sometimes leaves out is `{ nullable: T }`.** The engine rejects a record with a missing value in any other typed field of JSON, XML and fixed width.
+- **Conditions on such a field are written `(n > 1 ?? false)`.** The engine refuses a filter whose answer can be empty (E200). `Test.gaps` in `web/src/pipeline.ts` marks these.
+- **Positions in a fixed-width file are bytes, not characters.** `cells` keeps both, so a column cannot start inside a letter.
+- **Clinker makes a number or a boolean of any XML text that looks like one, before it looks at the type of the field.** A field of type `string` then refuses the record. `xmlKinds` in `web/src/formats.ts` follows the same rules, so a column with `A12` and `100` is `any`. The zeros of `007` are lost, which a comment beside the field says.
+- **`line_separator` takes `lf`, `cr_lf` or `none`.** The engine's user guide says `crlf`, which it refuses.
+- **`web/tests/formats.spec.ts` runs the real engine on every format, both read and written.**
+
+## 2026-12-24: A Pipeline as It Runs for One Channel
+
+- **Channels are searched, never listed whole.** `service/channels.rs` keeps an index per checkout of what each channel changes, and re-reads only files whose stamp changed. `ChooseChannel` in `web/src/Channels.tsx` gets 50 at a time. Tests on both sides use 5,000 channels.
+- **The engine applies a channel, on a copy of the files its run reads.** `Selection` holds their text, and a worker writes them to a private folder for `resolve_target_channel`. `Selection::apply` changes the parsed draft after the schema files are read into it, and `settle` gives its variables after the compile, which is the order of the command line.
+- **A channel's run reads every pipeline that its manifest names, and every entry of `clinker.toml` must lead somewhere.** `common` in `service/channels.rs` collects those files. A `Flaw` says whether the engine would stop too (`sure`) or only Klinx cannot tell.
+- **`Opened.channel` in `web/src/host.ts` decides for whom a compile and a test run.** `useRuns` compares two runs only if both are for the same channel with the same files. The steps on screen are still those of the pipeline's own text, so the client names the ones that a channel leaves out or adds.
+- **The engine says nothing about a variable that the pipeline does not have.** `Selection::unknown` lists those that the channel's file for the pipeline sets. Those of a manifest or a group are not listed, because they can be for other pipelines.
+- **The built-in sample channels of the server are gone.** The channel tests use workspaces of their own.
+- **`tracked_yaml_paths_in` leaves out the files of channels and groups.** Its limit of 1,024 would otherwise refuse a linked repository with that many channels.
+
+## 2026-12-24: Shared Schema Files in the Browser
+
+- **The client sends schema texts. Workers still read no files.** `useSchemas` in `web/src/schemas.ts` reads the files that the saved, drafted and compared versions name, and sends all of them with each compile and test. `include_schemas` in `klinx-core` puts them into the parsed pipeline before anything else looks at it, as the engine's loader does. A comparison only counts runs made with the same texts.
+- **`parse_yaml` leaves `schema: path` as it is.** Code that looks at the fields of a source must run after `include_schemas`.
+- **A field renamed in a schema can be renamed in its pipelines.** `renames.ts` finds the places from the text and gives up where one could mean something else. The server compiles old and new and compares the resolved views (`only_renamed`). It also looks for an old name left behind another word (`loose_reads` in `klinx-core`), as in `r.value`, because the engine drops that word and refuses nothing. The client saves only what passes. `schema-save` writes the pipelines first and the list last, and puts back what it wrote if one fails. A linked repository still commits one file at a time.
+- **A schema document is not a pipeline.** `App.tsx` opens it in `SchemaBench.tsx`, which asks `schema-check` what a draft does to each pipeline that names the file.
+- **The engine reads a bare list of fields.** The desktop's `_schema:` form (`NEW_SCHEMA_SCAFFOLD`) is not one, so the server offers `SCHEMA_STARTER` instead.
+
 ## 2026-12-24: Graph and Field Lineage in the Browser
 
 - **One field can be followed through every view.** The pin lives in `Workbench.tsx`. The graph lights the field's way, the steps name it and say how it was made at each one, and the Fields tab lists the whole way in order. It holds while the pipeline is edited, against the last draft that compiled, until Escape or a second click.

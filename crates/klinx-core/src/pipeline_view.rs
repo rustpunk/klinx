@@ -7,7 +7,7 @@
 /// currently renders as a placeholder badge pending full sub-canvas rendering.
 use clinker_plan::config::composition::{CompositionFile, OutputAlias, PortDecl};
 use clinker_plan::config::node_header::NodeInput;
-use clinker_plan::config::{PipelineConfig, PipelineNode};
+use clinker_plan::config::{PipelineConfig, PipelineNode, SortFieldSpec};
 use clinker_plan::yaml::Spanned;
 
 mod checked_body;
@@ -993,6 +993,64 @@ pub fn derive_pipeline_view(config: &PipelineConfig) -> PipelineView {
 /// instead of falling back to confident approximation.
 pub fn derive_resolved_pipeline_view(plan: &clinker_plan::plan::CompiledPlan) -> PipelineView {
     resolved_view(plan, CompositionExits::Boundary)
+}
+
+/// The names that each step reads although nothing refuses one that is no
+/// longer there.
+///
+/// Outside a Combine these stand behind another word, as `value` in `r.value`:
+/// the engine drops that word and looks for the field alone. The names are those
+/// of every part behind the first one. A Combine is left out, because the words
+/// there are its inputs and the compiler checks them. An output sorts, and splits
+/// its files, by fields that it only looks for in each record.
+pub fn loose_reads(
+    plan: &clinker_plan::plan::CompiledPlan,
+) -> std::collections::BTreeMap<String, std::collections::BTreeSet<String>> {
+    use clinker_plan::plan::execution::PlanNode;
+    let mut found = std::collections::BTreeMap::new();
+    for node in plan.dag().graph.node_weights() {
+        let programs: Vec<&cxl::typecheck::TypedProgram> = match node {
+            PlanNode::Transform {
+                resolved: Some(payload),
+                ..
+            } => std::iter::once(&payload.typed)
+                .chain(payload.log_conditions.iter().flatten())
+                .map(AsRef::as_ref)
+                .collect(),
+            PlanNode::Route {
+                branch_programs, ..
+            } => branch_programs.iter().map(AsRef::as_ref).collect(),
+            PlanNode::Aggregation { typed, .. } | PlanNode::Cull { typed, .. } => vec![typed],
+            PlanNode::Reshape { compiled_rules, .. } => (compiled_rules.iter())
+                .flat_map(|rule| {
+                    let made = rule.synth.iter().flat_map(|synth| &synth.overrides);
+                    std::iter::once(&rule.when)
+                        .chain(rule.set.iter().chain(made).map(|(_, program)| program))
+                })
+                .map(AsRef::as_ref)
+                .collect(),
+            _ => continue,
+        };
+        let mut reads = std::collections::HashSet::new();
+        for program in programs {
+            cxl::ast::program_support_into(&program.program, &mut reads);
+        }
+        let behind = (reads.iter()).flat_map(|name| name.split('.').skip(1).map(str::to_owned));
+        found.insert(node.name().to_owned(), behind.collect());
+    }
+    for node in &plan.config().nodes {
+        let PipelineNode::Sink { header, config } = &node.value else {
+            continue;
+        };
+        let sorted = config.sink.sort_order.iter().flatten().map(|by| match by {
+            SortFieldSpec::Short(field) => field,
+            SortFieldSpec::Full(by) => &by.field,
+        });
+        let split = config.sink.split.iter().flat_map(|split| &split.group_key);
+        let names = sorted.chain(split).cloned();
+        found.insert(header.name.clone(), names.collect());
+    }
+    found
 }
 
 /// Preserve the consuming expression's role on composition exits for checked

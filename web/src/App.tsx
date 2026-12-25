@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Failed, post } from "./api";
-import type { Id } from "./api";
+import type { Along, Id } from "./api";
 import { explain, host as connect } from "./host";
 import type { Host, Opened } from "./host";
 import { Git } from "./Git";
@@ -9,6 +9,9 @@ import type { Started } from "./NewPipeline";
 import { Pick } from "./parts";
 import { Repositories } from "./Repositories";
 import type { Inputs } from "./useRuns";
+import { isSchema } from "./schemas";
+import type { Shared } from "./schemas";
+import { SchemaBench } from "./SchemaBench";
 import { Workbench } from "./Workbench";
 import type { SaveState } from "./Workbench";
 
@@ -25,6 +28,8 @@ function Shell({ title, children }: { title: string; children?: React.ReactNode 
 
 function FilePick({ files, value, dirty, onPick }: { files: string[]; value: string; dirty: boolean; onPick: (path: string) => void }) {
   if (files.length < 2) return <h1 className="code">{value}</h1>;
+  const shared = files.filter(isSchema);
+  const names = (some: string[]) => some.map((f) => <option key={f}>{f}</option>);
   return (
     <h1>
       <select
@@ -35,9 +40,14 @@ function FilePick({ files, value, dirty, onPick }: { files: string[]; value: str
           if (!dirty || confirm("Open another pipeline? Your unsaved draft will be lost.")) onPick(e.target.value);
         }}
       >
-        {files.map((f) => (
-          <option key={f}>{f}</option>
-        ))}
+        {shared.length ? (
+          <>
+            <optgroup label="Pipelines">{names(files.filter((f) => !isSchema(f)))}</optgroup>
+            <optgroup label="Shared lists of fields">{names(shared)}</optgroup>
+          </>
+        ) : (
+          names(files)
+        )}
       </select>
     </h1>
   );
@@ -200,6 +210,7 @@ function SignIn({ onDone }: { onDone: () => void }) {
   );
 }
 
+const BESIDE = new Error("a file that is saved along has changed");
 const UNKNOWN = new Error("the outcome of a save is not known");
 
 function Workspace() {
@@ -217,9 +228,11 @@ function Workspace() {
   const [started, setStarted] = useState<Started>();
   /** Files that a new pipeline may be saved to. */
   const [places, setPlaces] = useState<string[]>([]);
+  /** Files that a new shared list of fields may be saved to. */
+  const [lists, setLists] = useState<string[]>([]);
   const [place, setPlace] = useState("");
   /** The test files of a pipeline that was just saved. */
-  const [given, setGiven] = useState<{ path: string; inputs: Inputs }>();
+  const [given, setGiven] = useState<{ path: string; inputs?: Inputs; step?: string }>();
   const host = useMemo(() => connect(false), []);
   /** Open what the session is at, and give its path. */
   const open = useCallback(async () => {
@@ -234,10 +247,11 @@ function Workspace() {
       at = next.document.id.path;
       if (next.browse)
         // The opened pipeline is usable without this list. Never close it.
-        post<{ paths: string[]; creatable?: string[] }>("pipelines", { workspace: next.document.id.workspace, git_ref: next.git_ref ?? undefined })
-          .then(({ paths, creatable = [] }) => {
+        post<{ paths: string[]; creatable?: string[]; schema_starter?: { paths: string[] } }>("pipelines", { workspace: next.document.id.workspace, git_ref: next.git_ref ?? undefined })
+          .then(({ paths, creatable = [], schema_starter }) => {
             setFiles(paths);
             setPlaces(creatable);
+            setLists(schema_starter?.paths ?? []);
           })
           .catch((e) => setProblem(`The other pipelines could not be listed. ${explain(e)}`));
     } catch (e) {
@@ -263,6 +277,34 @@ function Workspace() {
       <button onClick={() => setProblem("")}>Dismiss</button>
     </>
   );
+  const pick = (path: string) =>
+    void post("select", { document: id, git_ref: opened.git_ref ?? undefined, path })
+      .then(open)
+      .catch((e) => setProblem(explain(e)));
+  const leave = (path: string, step?: string) => {
+    if (dirty && !confirm("Open another file? Your unsaved draft will be lost.")) return;
+    setGiven({ path, step });
+    pick(path);
+  };
+  const shared: Shared = {
+    files: files.filter(isSchema),
+    places: opened.role === "editor" ? lists : [],
+    open: (path) => {
+      setAsking(false);
+      leave(path);
+    },
+    create: async (path, text) => {
+      try {
+        await post("save-as", { document: id, path, text });
+      } catch (e) {
+        throw new Error(
+          e instanceof Failed && e.status === 409 ? `${path} exists already. Nothing was saved.` : `${explain(e)} ${path} may or may not have been written.`,
+        );
+      }
+      setLists((all) => all.filter((p) => p !== path));
+      setFiles((all) => [...all.filter((p) => p !== path), path].sort());
+    },
+  };
   if (started) {
     const to = places.includes(place) ? place : places[0];
     const create = async (text: string, inputs: Inputs) => {
@@ -329,29 +371,15 @@ function Workspace() {
   }
   const ref = opened.git_ref;
   const providers = [...(opened.github && opened.clone ? (["github"] as const) : []), ...(opened.tangled_clone ? (["tangled"] as const) : [])];
-  return (
-    <Workbench
-      key={visit}
-      host={host}
-      opened={opened}
-      onDirty={setDirty}
-      file={
-        <FilePick
-          files={files}
-          value={id.path}
-          dirty={dirty}
-          onPick={(path) =>
-            void post("select", { document: id, git_ref: opened.git_ref ?? undefined, path })
-              .then(open)
-              .catch((e) => setProblem(explain(e)))
-          }
-        />
-      }
-      notice={failed}
-      inputs={given?.path === id.path ? given.inputs : undefined}
-      git={
+  const common = {
+    host,
+    opened,
+    onDirty: setDirty,
+    file: <FilePick files={files} value={id.path} dirty={dirty} onPick={pick} />,
+    notice: failed,
+    git:
         ref && opened.role === "editor"
-          ? (unsaved) => (
+          ? (unsaved: boolean) => (
               <Git
                 document={id}
                 hash={opened.document.hash}
@@ -361,15 +389,15 @@ function Workspace() {
                 onReload={() => void open()}
               />
             )
-          : undefined
-      }
-      account={
+          : undefined,
+    account: (
         <>
         {opened.role === "editor" && <button onClick={() => setAsking(true)}>New pipeline</button>}
         {asking && (
           <NewPipeline
             from={opened}
             dirty={dirty}
+            shared={shared}
             onClose={() => setAsking(false)}
             onStart={(s) => {
               setAsking(false);
@@ -411,19 +439,19 @@ function Workspace() {
           Sign out
         </button>
         </>
-      }
-      save={{
+    ),
+    save: {
         label: busy ? "Saving…" : "Save to the file",
         busy,
-        act: (text) => {
+        act: (text: string, _: Inputs, along: Along[] = []) => {
           setBusy(true);
           setSaving(undefined);
-          post<{ hash: string }>("save", {
-            document: id,
-            expected: { match: opened.document.hash },
-            text,
-            git_ref: opened.git_ref ?? undefined,
-          })
+          const git_ref = opened.git_ref ?? undefined;
+          const { hash } = opened.document;
+          (along.length
+            ? post<{ hash: string }>("schema-save", { document: id, expected: hash, text, git_ref, pipelines: along })
+            : post<{ hash: string }>("save", { document: id, expected: { match: hash }, text, git_ref })
+          )
             .then((reply) => {
               // A reply that was cut short says nothing about the file.
               if (!reply?.hash) throw new Error("unreadable reply");
@@ -436,7 +464,8 @@ function Workspace() {
               const now = await post<Opened>("open").catch(() => undefined);
               if (now?.document.hash && now.document.id.path === id.path) {
                 if (now.document.text === text) return { hash: now.document.hash };
-                if (now.document.hash !== opened.document.hash) throw new Failed(409, undefined);
+                if (now.document.hash !== hash) throw new Failed(409, undefined);
+                if (along.length && e instanceof Failed && e.status === 409) throw BESIDE;
                 throw e;
               }
               if (e instanceof Failed && e.status === 409) throw e;
@@ -448,7 +477,9 @@ function Workspace() {
             )
             .catch((e) =>
               setSaving(
-                e === UNKNOWN
+                e === BESIDE
+                  ? "One of the pipelines changed after it was checked here. Nothing was saved. They have been checked again, so look at the changes and save once more."
+                  : e === UNKNOWN
                   ? "The server did not answer, so the file may or may not have been saved. Your draft is still here. Save again when the connection is back."
                   : e instanceof Failed && e.status === 409
                   ? (
@@ -481,8 +512,13 @@ function Workspace() {
             <span>{saving}</span>
           </div>
         ),
-      }}
-    />
+    },
+  };
+  // Saving keeps the screen. Opening another file starts a new one.
+  return isSchema(id.path) ? (
+    <SchemaBench key={visit} {...common} onOpen={leave} />
+  ) : (
+    <Workbench key={visit} {...common} shared={shared} {...(given?.path === id.path ? { inputs: given.inputs, step: given.step } : {})} />
   );
 }
 

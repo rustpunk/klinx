@@ -263,11 +263,14 @@ fn destination(pool: &Pool, owner: blake3::Hash, origin: &str, user: u64, id: &s
 
 impl Checkout {
     pub(in crate::service) fn audit_target(&self) -> audit::Target {
+        self.audit_target_of(&self.document)
+    }
+
+    /// The target of an operation on another document of this checkout.
+    pub(in crate::service) fn audit_target_of(&self, document: &DocumentId) -> audit::Target {
         match &self.remote {
-            Some(r) => r
-                .account
-                .target(self.owner, &self.document, &r.repository.id),
-            None => audit::Target::new(self.owner, &self.document, None),
+            Some(r) => r.account.target(self.owner, document, &r.repository.id),
+            None => audit::Target::new(self.owner, document, None),
         }
     }
 }
@@ -360,6 +363,18 @@ pub(in crate::service) async fn accessible(
         }
     }
     Ok(checkout)
+}
+
+/// Check that a selected checkout is still open and may still be read.
+pub(in crate::service) async fn still(
+    host: &Host,
+    headers: &HeaderMap,
+    checkout: &Arc<Checkout>,
+) -> Result<()> {
+    match Arc::ptr_eq(&accessible(host, headers).await?, checkout) {
+        true => Ok(()),
+        false => Err(Error::StaleInputs.into()),
+    }
 }
 
 pub(super) async fn select(
@@ -530,6 +545,7 @@ async fn select_remote(
             templates: Arc::default(),
             creatable: Arc::default(),
             pipelines: Arc::default(),
+            channels: Some(Arc::new(crate::service::channels::Shelf::new(false))),
             owner: Some(owner),
             document,
             remote: Some(remote.clone()),

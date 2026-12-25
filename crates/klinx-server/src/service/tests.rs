@@ -5,7 +5,7 @@ use axum::{
 };
 use klinx_api::{WorkspaceId, WorkspacePath};
 use serde_json::Value;
-use std::{fs, path::PathBuf};
+use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf};
 use tower::ServiceExt;
 
 struct TestHost {
@@ -79,6 +79,7 @@ impl TestHost {
                     document,
                     git,
                     templates: Arc::default(),
+                    channels: None,
                     creatable: if name == "first" {
                         destinations
                             .iter()
@@ -510,6 +511,89 @@ async fn schema_previews_require_current_catalog_membership_and_bound_reads() {
 }
 
 #[tokio::test]
+async fn a_schema_draft_is_checked_only_for_files_of_this_workspace() {
+    let file = "orders.schema.yaml";
+    let host = TestHost::configured(false, &[file]);
+    let root = host.root.join("first");
+    let ids = "- { name: id, type: string }\n";
+    fs::write(root.join(file), ids).unwrap();
+    fs::write(root.join("private.schema.yaml"), ids).unwrap();
+    let doc = json!({"workspace":"first","path":"pipeline.yaml"});
+    let url = "/api/v1/schema-check";
+    let draft = |path: &str, text: &str| json!({"document":doc,"path":path,"text":text});
+    host.post(url, draft(file, ids), "", 401).await;
+    let (cookie, _) = host
+        .post("/api/v1/session", json!({"token":"first"}), "", 200)
+        .await;
+    for (path, text, status) in [
+        ("private.schema.yaml", ids.to_owned(), 403),
+        ("pipeline.yaml", ids.to_owned(), 400),
+        (file, "x".repeat(128 * 1024 + 1), 400),
+    ] {
+        host.post(url, draft(path, &text), &cookie, status).await;
+    }
+    let mut wrong = draft(file, ids);
+    wrong["document"]["workspace"] = json!("second");
+    host.post(url, wrong, &cookie, 403).await;
+}
+
+#[tokio::test]
+async fn a_schema_is_saved_with_its_pipelines_or_not_at_all() {
+    let file = "orders.schema.yaml";
+    let host = TestHost::configured(false, &[file, "locked.yaml"]);
+    let root = host.root.join("first");
+    let texts = || {
+        ["pipeline.yaml", file, "locked.yaml", "private.yaml"]
+            .map(|name| fs::read_to_string(root.join(name)).unwrap())
+    };
+    for name in [file, "locked.yaml", "private.yaml"] {
+        fs::write(root.join(name), format!("# {name}\n")).unwrap();
+    }
+    let (cookie, _) = host
+        .post("/api/v1/session", json!({"token":"first"}), "", 200)
+        .await;
+    let doc = json!({"workspace":"first","path":"pipeline.yaml"});
+    let (_, opened) = host
+        .post(
+            "/api/v1/select",
+            json!({"document":doc,"path":file}),
+            &cookie,
+            200,
+        )
+        .await;
+    let doc = opened["document"]["id"].clone();
+    let before = texts();
+    let hash = |text: &str| json!(blake3::hash(text.as_bytes()).to_hex().to_string());
+    let one = |path: &str, was: &str| json!({"path":path,"expected":hash(was),"text":"new\n"});
+    let body = |pipelines: Value| json!({"document":doc,"expected":hash(&before[1]),"text":"list\n","pipelines":pipelines});
+    let url = "/api/v1/schema-save";
+    let first = one("pipeline.yaml", &before[0]);
+    host.post(url, body(json!([first])), "", 401).await;
+    // A file outside the catalog, a list, one given twice, and an old version.
+    for (second, status) in [
+        (one("private.yaml", &before[3]), 403),
+        (one(file, &before[1]), 400),
+        (first.clone(), 400),
+        (one("locked.yaml", "older"), 409),
+    ] {
+        host.post(url, body(json!([first, second])), &cookie, status)
+            .await;
+        assert_eq!(texts(), before);
+    }
+    // One that cannot be written puts back those before it.
+    let locked = root.join("locked.yaml");
+    let with = |mode| fs::set_permissions(&locked, fs::Permissions::from_mode(mode)).unwrap();
+    with(0o400);
+    let both = body(json!([first, one("locked.yaml", &before[2])]));
+    host.post(url, both.clone(), &cookie, 403).await;
+    assert_eq!(texts(), before);
+    with(0o600);
+    let (_, saved) = host.post(url, both, &cookie, 200).await;
+    assert_eq!(saved["hash"], hash("list\n"));
+    assert_eq!(texts(), ["new\n", "list\n", "new\n", "# private.yaml\n"]);
+}
+
+#[tokio::test]
 async fn saved_search_options_preserve_unicode_ranges_and_catalog_scope() {
     let host = TestHost::start();
     let (cookie, _) = host
@@ -747,7 +831,7 @@ async fn recover_only_the_current_sessions_last_committed_selection() {
 async fn schema_starters_separate_new_and_copy_destinations() {
     let a = "orders.schema.yaml";
     let b = "copy.SCHEMA.yml";
-    let host = TestHost::with_destinations(false, &[], &[a, b, "fresh.yaml"]);
+    let host = TestHost::with_destinations(false, &[], &[a, b, "moved.schema.yaml", "fresh.yaml"]);
     let (cookie, _) = host
         .post("/api/v1/session", json!({"token":"first"}), "", 200)
         .await;
@@ -762,8 +846,8 @@ async fn schema_starters_separate_new_and_copy_destinations() {
         .await;
     assert_eq!(catalog["creatable"], json!(["fresh.yaml"]));
     let offer = &catalog["schema_starter"];
-    assert_eq!(offer["paths"], json!([a, b]));
-    assert_eq!(offer["text"], klinx_core::templates::NEW_SCHEMA_SCAFFOLD);
+    assert_eq!(offer["paths"], json!([a, b, "moved.schema.yaml"]));
+    assert_eq!(offer["text"], klinx_core::templates::SCHEMA_STARTER);
     let template = &offer["id"];
     let create = "/api/v1/create";
     let save = "/api/v1/save-as";
@@ -788,11 +872,20 @@ async fn schema_starters_separate_new_and_copy_destinations() {
         400,
     )
     .await;
+    assert!(klinx_core::snapshot::schema_file(offer["text"].as_str().unwrap()).is_ok());
     let body = json!({"document":doc,"path":a,"template":template});
     host.post(create, body.clone(), "", 401).await;
     host.post(create, body.clone(), &cookie, 200).await;
     host.post(create, body.clone(), &cookie, 409).await;
     let root = host.root.join("first");
+    // The fields of the open pipeline can get a file of their own.
+    let list = "# kept\n- { name: id, type: int }\n";
+    let moved = json!({"document":doc,"path":"moved.schema.yaml","text":list});
+    host.post(save, moved, &cookie, 200).await;
+    assert_eq!(
+        fs::read_to_string(root.join("moved.schema.yaml")).unwrap(),
+        list
+    );
     assert_eq!(fs::read_to_string(root.join(a)).unwrap(), offer["text"]);
     let (_, opened) = host
         .post(
@@ -803,7 +896,7 @@ async fn schema_starters_separate_new_and_copy_destinations() {
         )
         .await;
     let current = &opened["document"]["id"];
-    let text = "# draft 🧪\r\n_schema: {";
+    let text = "# draft 🧪\r\n- {";
     host.post(
         save,
         json!({"document":current,"path":"fresh.yaml","text":text}),

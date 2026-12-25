@@ -4,10 +4,11 @@ import { Failed } from "./api";
 import type { Clause, Compiled, Effect, Refused, Trial } from "./api";
 import { explain } from "./host";
 import type { Data, Host, Opened } from "./host";
+import type { Schemas } from "./schemas";
 
 export type Run =
   | { state: "running"; text: string }
-  | { state: "done"; text: string; inputs: Inputs; result: Trial; took: number }
+  | { state: "done"; text: string; inputs: Inputs; schemas: Schemas; on: string; result: Trial; took: number }
   | { state: "refused"; text: string; why: Refused["refused"]; trial?: string }
   | { state: "failed"; text: string; why: string }
   /** This pipeline cannot be tested here. */
@@ -18,24 +19,28 @@ export type Inputs = { [stage: string]: { name: string; data: Data } };
 /** Beyond this, a run waits to be asked for instead of following each edit. */
 const SLOW = 6000;
 
-function useRun(host: Host, opened: Opened, text: string, inputs: Inputs, wanted: boolean, again: number) {
+/** The channel and the state of its files. */
+const runsAs = (opened: Opened) => (opened.channel === undefined ? "" : JSON.stringify([opened.channel, opened.inputs_revision, opened.channel_text]));
+
+function useRun(host: Host, opened: Opened, text: string, inputs: Inputs, schemas: Schemas | undefined, wanted: boolean, again: number) {
   const [run, setRun] = useState<Run>({ state: "running", text });
   const [last, setLast] = useState<Extract<Run, { state: "done" }>>();
   const id = opened.document.id;
+  const on = runsAs(opened);
   const off = !opened.tests;
   useEffect(() => {
     if (off) setRun({ state: "off", text });
-    if (off || !wanted) return;
+    if (off || !wanted || !schemas) return;
     const stop = new AbortController();
     const wait = setTimeout(async () => {
       setRun({ state: "running", text });
       const began = performance.now();
       try {
         const data = Object.fromEntries(Object.entries(inputs).map(([k, v]) => [k, v.data]));
-        const result = await host.start(id, text, data, stop.signal);
+        const result = await host.start(opened, text, data, schemas, stop.signal);
         if (stop.signal.aborted) return;
         if ("refused" in result) return setRun({ state: "refused", text, why: result.refused, trial: result.trial });
-        const done = { state: "done", text, inputs, result, took: performance.now() - began } as const;
+        const done = { state: "done", text, inputs, schemas, on, result, took: performance.now() - began } as const;
         setRun(done);
         setLast(done);
       } catch (error) {
@@ -46,21 +51,22 @@ function useRun(host: Host, opened: Opened, text: string, inputs: Inputs, wanted
       clearTimeout(wait);
       stop.abort();
     };
-  }, [host, id, text, inputs, wanted, again, off]);
+  }, [host, id, on, text, inputs, schemas, wanted, again, off]);
   return { run, last };
 }
 
-export function useRuns(host: Host, opened: Opened, draft: string, inputs: Inputs, earlier?: string) {
+export function useRuns(host: Host, opened: Opened, draft: string, inputs: Inputs, schemas: Schemas | undefined, earlier?: string) {
   const saved = opened.document.text;
+  const on = runsAs(opened);
   const [again, setAgain] = useState(0);
   const [asked, setAsked] = useState<string>();
-  const base = useRun(host, opened, saved, inputs, true, again);
+  const base = useRun(host, opened, saved, inputs, schemas, true, again);
   const slow = (base.last?.took ?? 0) > SLOW;
   const dirty = draft !== saved;
   const waiting = dirty && slow && asked !== draft;
-  const mine = useRun(host, opened, draft, inputs, dirty && !waiting, again);
+  const mine = useRun(host, opened, draft, inputs, schemas, dirty && !waiting, again);
   // An earlier version is tested too, on the same data, to compare results.
-  const old = useRun(host, opened, earlier ?? saved, inputs, earlier !== undefined, again);
+  const old = useRun(host, opened, earlier ?? saved, inputs, schemas, earlier !== undefined, again);
   const { run, last } = dirty ? mine : base;
   // The previous result stays on screen until the next one replaces it.
   const shown = last ?? base.last;
@@ -74,8 +80,8 @@ export function useRuns(host: Host, opened: Opened, draft: string, inputs: Input
   const first = earlier === undefined ? base : old;
   // Only runs on the files chosen now can be compared. One of the two may have
   // failed on them and still hold its result from the files before.
-  const before = first.last?.text === (earlier ?? saved) && first.last.inputs === inputs ? first.last.result.trial : undefined;
-  const after = (dirty || earlier !== undefined) && last?.text === draft && last.inputs === inputs ? last.result.trial : undefined;
+  const before = first.last?.text === (earlier ?? saved) && first.last.inputs === inputs && first.last.schemas === schemas && first.last.on === on ? first.last.result.trial : undefined;
+  const after = (dirty || earlier !== undefined) && last?.text === draft && last.inputs === inputs && last.schemas === schemas && last.on === on ? last.result.trial : undefined;
   const key = before && after && `${before} ${after}`;
   useEffect(() => {
     if (!key || !before || !after) return;
@@ -100,7 +106,7 @@ export function useRuns(host: Host, opened: Opened, draft: string, inputs: Input
     base: base.last,
     waiting,
     start,
-    stale: shown?.text !== draft || shown.inputs !== inputs,
+    stale: shown?.text !== draft || shown.inputs !== inputs || shown.schemas !== schemas || shown.on !== on,
     effects: key && effects?.key === key ? effects.list : undefined,
     /** The compared version could not be tested, so effects will not come. */
     untested:
@@ -110,25 +116,29 @@ export function useRuns(host: Host, opened: Opened, draft: string, inputs: Input
   };
 }
 
-export function useCompiled(host: Host, opened: Opened, text: string) {
-  const [compiled, setCompiled] = useState<{ text: string; result: Compiled }>();
+export function useCompiled(host: Host, opened: Opened, text: string, schemas?: Schemas, onStale?: () => void) {
+  const [compiled, setCompiled] = useState<{ text: string; channel?: string; result: Compiled }>();
   useEffect(() => {
+    if (!schemas) return;
     const stop = new AbortController();
     let wait = 0;
     const check = () =>
       void host
-        .compile(opened, text, stop.signal)
-        .then((result) => setCompiled({ text, result }))
+        .compile(opened, text, schemas, stop.signal)
+        .then((result) => setCompiled({ text, channel: opened.channel, result }))
         .catch((error) => {
           // Other people's checks can use every slot. Wait for one.
-          if (!stop.signal.aborted && error instanceof Failed && error.status === 503) wait = window.setTimeout(check, 1000);
+          if (stop.signal.aborted || !(error instanceof Failed)) return;
+          if (error.status === 503) wait = window.setTimeout(check, 1000);
+          // The files of the channel changed since it was chosen.
+          if (error.status === 409) onStale?.();
         });
     wait = window.setTimeout(check, 250);
     return () => {
       clearTimeout(wait);
       stop.abort();
     };
-  }, [host, opened, text]);
+  }, [host, opened, text, schemas, onStale]);
   return compiled;
 }
 

@@ -5,13 +5,16 @@ import type { Field } from "./Conditions";
 import { AddStep } from "./AddStep";
 import { note, option, removable, remove, setting } from "./edits";
 import type { Edit } from "./edits";
-import { MOST_BYTES } from "./start";
+import { SourceFields } from "./SchemaFields";
+import type { Schemas, Shared } from "./schemas";
+import { KINDS } from "./outputs";
+import { MOST_BYTES, contentOf } from "./start";
 import { Entry, Line, Pick } from "./parts";
 import { apart, crowded, driver, following, matches, rename, sets, setStatement, statements } from "./pipeline";
 import type { Pipeline, Setting, Stage, Statement } from "./pipeline";
 import type { Data } from "./host";
-import { addValue, at, dropValue, insertItem, removeItem, scalar, setKey, setLiteral, setScalar, stated, string, strings } from "./yaml";
-import type { Scalar, Sequence, Yaml } from "./yaml";
+import { addValue, at, dropValue, setKey, setLiteral, setScalar, stated, string, strings } from "./yaml";
+import type { Scalar, Yaml } from "./yaml";
 import { count, list, namesFile } from "./words";
 
 export type FormProps = {
@@ -31,9 +34,12 @@ export type FormProps = {
   onEdit: (next: Edit, select?: string) => void;
   onData: (stage: string, file?: { name: string; data: Data }) => void;
   onYaml: () => void;
+  /** The shared lists of fields that the draft names, once they are read. */
+  schemas?: Schemas;
+  folder?: string;
+  shared?: Shared;
 };
 
-const TYPES = ["string", "int", "float", "decimal", "bool", "date", "date_time"];
 const TOTALS: [string, string][] = [
   ["count", "Count of records"],
   ["sum", "Total of"],
@@ -228,7 +234,50 @@ function TextOption({ props, name, label }: { props: FormProps; name: string; la
   return (
     <Line label={label}>
       <Entry label={label} value={value} code onApply={(v) => onEdit(option(text, stage, name, v))} check={check} />
+      {name === "path" && /^([/\\]|[A-Za-z]:)/.test(value) && (
+        <span className="hint">
+          This is outside the pipeline's folder. A real run uses it only when started with <span className="code">--allow-absolute-paths</span>.
+        </span>
+      )}
     </Line>
+  );
+}
+
+/** The one folder that a pattern looks in, and the names it finds there. */
+function Folder(props: FormProps) {
+  const { stage, text, onEdit } = props;
+  const glob = string(stage.config, "glob");
+  // Windows also puts a backslash between folders.
+  const cut = (glob?.search(/[^/\\]*$/) ?? 0);
+  // Clinker takes `[ab]` for one of the characters, and `[[]` for the bracket.
+  // Windows allows it in the name of a folder.
+  const plain = glob?.slice(0, cut).replaceAll("[[]", "\0") ?? "";
+  // A folder that is itself a pattern stays in one piece.
+  if (!glob || /[*?[]/.test(plain)) return <TextOption props={props} name="glob" label="Real runs read files like" />;
+  const [folder, names] = [plain.replaceAll("\0", "["), glob.slice(cut)];
+  const written = (path: string) => path.replaceAll("[", "[[]");
+  const put = (next: string) => onEdit(option(text, stage, "glob", next));
+  const top = /^([A-Za-z]:)?[/\\]$/;
+  const slash = (path: string) => (/^[A-Za-z]:(?!\/)|\\/.test(path) ? "\\" : "/");
+  return (
+    <>
+      <Line label="Real runs look in">
+        <Entry
+          label="Real runs look in"
+          value={(top.test(folder) ? folder : folder.slice(0, -1)) || "."}
+          code
+          check={(v) => (!v.trim() ? "Name a folder. A dot stands for the folder of the pipeline." : undefined)}
+          onApply={(v) => put(`${written(v.trim().replace(/[/\\]+$/, ""))}${slash(v)}${names}`)}
+        />
+        <span className="hint">One folder, without those inside it.</span>
+      </Line>
+      <Line label="For files like">
+        <Entry label="For files like" value={names} code check={(v) => (!v.trim() ? "This cannot be blank." : /[/\\]/.test(v) ? "Only the name of the files. Their folder has a field of its own." : undefined)} onApply={(v) => put(written(folder) + v.trim())} />
+        <span className="hint">
+          <span className="code">*</span> stands for any text and <span className="code">?</span> for one character.
+        </span>
+      </Line>
+    </>
   );
 }
 
@@ -261,7 +310,6 @@ const SHOWN_FILES = 10;
 function Source(props: FormProps) {
   const { pipeline, stage, text, onEdit, onData, mine, assigned, used, counted, stale } = props;
   const [problem, setProblem] = useState("");
-  const schema = at(stage.config, "schema");
   const own = mine[stage.name];
   const csv = string(stage.config, "type") === "csv";
   const options = at(stage.config, "options");
@@ -273,15 +321,7 @@ function Source(props: FormProps) {
     if (!chosen.length) return;
     if (chosen.length > MOST_FILES) return setProblem(`Choose at most ${count(MOST_FILES)} files.`);
     if (chosen.reduce((n, f) => n + f.size, 0) > MOST_BYTES) return setProblem(chosen.length > 1 ? "Choose files smaller than 24 MB together." : "Choose a file smaller than 24 MB.");
-    const files = [];
-    for (const file of chosen) {
-      try {
-        const content = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(await file.arrayBuffer());
-        files.push({ name: file.name, modified: Math.max(0, file.lastModified), text: content });
-      } catch {
-        return setProblem(`${file.name} is not UTF-8 text.`);
-      }
-    }
+    const files = await Promise.all(chosen.map(contentOf));
     setProblem("");
     onData(stage.name, { name: files.length > 1 ? `${count(files.length)} files` : files[0].name, data: { files } });
   };
@@ -313,7 +353,7 @@ function Source(props: FormProps) {
           {used.guessed && <span className="hint">A browser does not tell which folder a file is in, so this one is a guess.</span>}
           {used.by_start && pattern && (
             <span className="hint">
-              Clinker finds files for this kind of pattern only when the pipeline is started as <span className="code">./name.yaml</span> or from another folder. Started as <span className="code">name.yaml</span>, a real run finds no files and stops.
+              Clinker finds the files of this kind of pattern only when the pipeline is started as <span className="code">./name.yaml</span> or from another folder. Started as <span className="code">name.yaml</span>, a real run finds no files and stops.
             </span>
           )}
           {used.by_start && !pattern && (
@@ -330,8 +370,13 @@ function Source(props: FormProps) {
         </Line>
       )}
       <TextOption props={props} name="path" label="Real runs read" />
-      <TextOption props={props} name="glob" label="Real runs read files like" />
+      <Folder {...props} />
       <TextOption props={props} name="regex" label="Real runs read files that match" />
+      {pattern && (
+        <p className="hint">
+          Clinker looks for these files only in the folder of the pipeline and the folders in it. For files anywhere else, such as on a drive, the pipeline needs a wildcard instead: <span className="code">glob: Z:/orders/*.csv</span>.
+        </p>
+      )}
       {paths.length > 0 && (
         <Line label="Real runs read">
           <ul className="files code">
@@ -354,60 +399,32 @@ function Source(props: FormProps) {
           />
         </Line>
       )}
-      {schema?.kind === "seq" && (
-        <div className="stack">
-          <h3>Fields</h3>
-          <div className="schema">
-            {schema.items.map((item, i) => {
-              const name = string(item.value, "name");
-              const whole = at(item.value, "type");
-              // A field that may be empty wraps its type.
-              const inner = at(whole, "nullable");
-              const type = inner ?? whole;
-              if (!name || item.value?.kind !== "map") return null;
-              return (
-                <div key={i} className="schema-row">
-                  <span className="code">{name}</span>
-                  {type?.kind === "scalar" && (
-                    <Pick label={`Type of ${name}`} value={type.value} options={TYPES} onChange={(v) => onEdit(setScalar(text, type, v))} />
-                  )}
-                  {inner && <span className="hint">or empty</span>}
-                  <button
-                    aria-label={`Remove ${name}`}
-                    disabled={schema.items.length < 2}
-                    onClick={() => onEdit(removeItem(text, schema, i))}
-                  >
-                    Remove
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-          <NewField schema={schema} text={text} onEdit={onEdit} />
-        </div>
-      )}
+      <SourceFields config={stage.config} text={text} onEdit={onEdit} schemas={props.schemas} folder={props.folder} shared={props.shared} />
     </>
   );
 }
 
-function NewField({ schema, text, onEdit }: { schema: Sequence; text: string; onEdit: FormProps["onEdit"] }) {
-  const [name, setName] = useState("");
-  const taken = schema.items.flatMap((i) => string(i.value, "name") ?? []);
-  const problem = name && taken.includes(name.trim()) ? `${name.trim()} is already listed.` : "";
+const SIMPLE = ["csv", "json", "xml"];
+
+/** What kind of file an output writes. Settings of one kind do not fit another. */
+function FileKind({ stage, text, onEdit }: FormProps) {
+  const type = at(stage.config, "type");
+  const path = at(stage.config, "path");
+  if (type?.kind !== "scalar") return null;
+  const kind = type.value;
+  const free = SIMPLE.includes(kind) && !["options", "schema", "join_values", "split"].some((k) => at(stage.config, k));
+  if (!free) return <Line label="Kind of file">{KINDS.find(([k]) => k === kind)?.[1].split(",")[0] ?? kind}</Line>;
+  const put = (next: string) => {
+    const changes = [{ node: type, value: next }];
+    if (path?.kind === "scalar" && path.value.endsWith(`.${kind}`)) changes.push({ node: path, value: path.value.slice(0, -kind.length) + next });
+    // From the end, so that the places of the others stay right.
+    changes.sort((a, b) => b.node.from - a.node.from);
+    onEdit(changes.reduce((all, { node, value }) => setScalar(all, node, value), text));
+  };
   return (
-    <form
-      className="row"
-      onSubmit={(e) => {
-        e.preventDefault();
-        if (!name.trim() || problem) return;
-        onEdit(insertItem(text, schema, schema.items.length - 1, `${schema.flow ? "" : "- "}{ name: ${scalar(name.trim(), true)}, type: string }`));
-        setName("");
-      }}
-    >
-      <input aria-label="Name of another field in the file" placeholder="another field" className="code" value={name} onChange={(e) => setName(e.target.value)} />
-      <button disabled={!name.trim() || !!problem}>Add a field</button>
-      {problem && <span className="problem-text">{problem}</span>}
-    </form>
+    <Line label="Kind of file">
+      <Pick label="Kind of file" value={kind} options={SIMPLE.map((k) => [k, k.toUpperCase()] as const)} onChange={put} />
+    </Line>
   );
 }
 
@@ -678,6 +695,7 @@ export function StageForm(props: FormProps) {
       {stage.kind === "sink" && (
         <>
           <TextOption props={props} name="path" label="Real runs write" />
+          <FileKind {...props} />
           <Written {...props} />
           <p className="hint">This test does not write the file, and cannot check that a real run finds its folder.</p>
         </>

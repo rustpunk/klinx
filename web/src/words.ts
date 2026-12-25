@@ -17,6 +17,26 @@ export function list(names: string[]) {
   return `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
 }
 
+/** What a channel changes, and the value if there is one to show. Places are
+ * written as the server lists them, such as `sources.orders.options.delimiter`. */
+export function setting(place: string, value?: string): [string, string?] {
+  const [block, name, ...rest] = place.split(".");
+  if (block === "vars") {
+    if (name === "static") return [`Variable ${rest.join(".")}`, value];
+    if (name === "source") return [`Variable ${rest.slice(1).join(".")} of ${rest[0]}`, value];
+    return [`Variable ${rest.join(".")} of ${name === "record" ? "each record" : "the run"}`, value];
+  }
+  if (block === "sources") return [`${rest.join(" ").replaceAll("_", " ").replace(/^options /, "").replace(/^./, (c) => c.toUpperCase())} of ${name}`, value];
+  if (block === "steps") {
+    const step = [name, ...rest.slice(0, -1)].join(".");
+    const kind = rest.at(-1);
+    if (kind === "set") return [`Rules of ${step}`, value?.replace(/^config\.cxl: /, "")];
+    const verb = { bypass: "Leaves out", remove: "Leaves out", add: "Adds", replace: "Replaces", patch_schema: "Changes the fields of" }[kind ?? ""];
+    return [`${verb ?? "Changes"} ${step}`];
+  }
+  return [`Setting ${rest.join(".")} of ${name}`, value];
+}
+
 export const KINDS: { [kind: string]: string } = {
   source: "Source",
   transform: "Calculate or filter",
@@ -56,7 +76,7 @@ export function sayCondition(c: Condition) {
     .join(` ${c.join} `);
 }
 
-const file = (path?: string) => path?.split("/").filter(Boolean).at(-1);
+const file = (path?: string) => path?.split(/[/\\]/).filter(Boolean).at(-1);
 
 export function does(stage: Stage, pipeline: Pipeline): string {
   if (stage.locked) return "Has settings that only the YAML shows";

@@ -28,7 +28,7 @@ klinx/
 
 ## Engine crates come from Clinker via a git pin
 
-The workspace pins all eight Clinker dependencies to `81ab4737c` in
+The workspace pins all eight Clinker dependencies to `1f8f14b99` in
 [`Cargo.toml`](Cargo.toml). These are `cxl`, `clinker-core-types`,
 `clinker-plan`, `clinker-exec`, `clinker-record`, `clinker-schema`,
 `clinker-channel` and `clinker-lineage`.

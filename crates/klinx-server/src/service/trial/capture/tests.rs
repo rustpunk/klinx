@@ -17,6 +17,7 @@ fn upload(name: &str, text: &str) -> Upload {
         name: name.into(),
         modified: None,
         text: text.into(),
+        latin1: false,
     }
 }
 
@@ -28,6 +29,8 @@ fn given(
     let request = Request {
         text: text.into(),
         inputs,
+        schemas: Default::default(),
+        channel: None,
     };
     let (report, records) = conduct(|pass| apart(most, pass, &request)).unwrap()?;
     Ok(Capture::new(report, &records).unwrap())
@@ -927,7 +930,7 @@ fn a_test_that_needs_other_files_names_the_stage_that_does() {
         (at("a"), Needs::OtherData)
     );
     assert_eq!(
-        refused("path: ./a.csv", "path: /data/a.csv"),
+        refused("path: ./a.csv", "path: ../a.csv"),
         (at("a"), Needs::Path)
     );
     assert_eq!(
@@ -937,7 +940,7 @@ fn a_test_that_needs_other_files_names_the_stage_that_does() {
     assert_eq!(
         refused(
             "{ strategy: continue }",
-            "{ strategy: continue, dlq: { path: /e.csv } }"
+            "{ strategy: continue, dlq: { path: ../e.csv } }"
         ),
         (None, Needs::Path)
     );
@@ -1051,6 +1054,8 @@ fn a_run_that_did_not_finish_is_never_read_as_an_empty_one() {
             vec![upload("scans.csv", "parcel,weight\nn,1\nn,x\ns,4\n")],
         )]
         .into(),
+        schemas: Default::default(),
+        channel: None,
     };
     let real = |text: &str, pass| apart(MAX_RECORDS, pass, &request(text));
     let passes = [Pass::Stages, Pass::Written, Pass::Rejected];
@@ -1746,6 +1751,34 @@ fn a_source_reads_every_file_that_its_pattern_finds() {
             "paths: [./b/may_2.csv, ./a/may_1.csv]",
             ["./a/may_1.csv", "./b/may_2.csv"],
         ),
+        (
+            "glob: /mnt/share/in/may_*.csv",
+            ["/mnt/share/in/may_1.csv", "/mnt/share/in/may_2.csv"],
+        ),
+        (
+            "glob: /mnt/share/in/*.csv\n      exclude: [/mnt/share/in/june*]",
+            ["/mnt/share/in/may_1.csv", "/mnt/share/in/may_2.csv"],
+        ),
+        (
+            "glob: ../in/may_*.csv",
+            ["../in/may_1.csv", "../in/may_2.csv"],
+        ),
+        (
+            "glob: 'Z:\\in\\may_*.csv'",
+            ["Z:\\in\\may_1.csv", "Z:\\in\\may_2.csv"],
+        ),
+        (
+            "glob: '\\\\files\\daily in\\*.csv'\n      exclude: [june*]",
+            [
+                "\\\\files\\daily in\\may_1.csv",
+                "\\\\files\\daily in\\may_2.csv",
+            ],
+        ),
+        ("glob: 'in\\may_*.csv'", ["in/may_1.csv", "in/may_2.csv"]),
+        (
+            "paths: [/mnt/b/may_2.csv, /mnt/a/may_1.csv]",
+            ["/mnt/a/may_1.csv", "/mnt/b/may_2.csv"],
+        ),
     ] {
         assert_eq!(
             read_from(&found_by(settings), &files).unwrap(),
@@ -1797,6 +1830,62 @@ fn each_file_goes_to_a_folder_in_which_its_pattern_reads_it() {
 }
 
 #[test]
+fn paths_on_a_drive_never_reach_the_disk_of_the_server() {
+    let drive = std::env::temp_dir().join(format!("klinx-drive-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&drive).unwrap();
+    std::fs::write(drive.join("a.csv"), "id\n7\n8\n9\n").unwrap();
+    let at = |name: &str| format!("path: {}/{name}", drive.display());
+    let text = pipeline(&(source("a", &[("id", "string")]) + &sink("out", "a")))
+        .replace("path: ./a.csv", &at("a.csv"))
+        .replace("path: ./out.csv", &at("new/out.csv"))
+        .replace(
+            "{ strategy: continue }",
+            &format!("{{ strategy: continue, dlq: {{ {} }} }}", at("e.csv")),
+        );
+    let result = attempt(&text, &[("a", "id\n1\n")]).unwrap();
+    is(&result.summary(&[]).unwrap(), "out", &[("written", 1)]);
+    let left: Vec<_> = std::fs::read_dir(&drive).unwrap().collect();
+    let count = left.len();
+    std::fs::remove_dir_all(&drive).unwrap();
+    assert_eq!(count, 1);
+}
+
+#[test]
+fn rules_can_take_the_name_out_of_a_windows_path() {
+    let text = found_by("glob: 'Z:\\in\\*.csv'")
+        .replace(
+            "emit from = $source.file",
+            "let whole = $source.file\n        emit from = whole\n        emit name = whole.file_name()\n        emit folder = whole.parent_name()\n        emit way = whole.parent()",
+        )
+        .replace("path: ./out.csv", "path: 'Z:\\out\\{source_file}.csv'");
+    let files = [upload("a.csv", "id\n1\n")];
+    let given = given(
+        MAX_RECORDS,
+        &text,
+        [("visits".into(), files.to_vec())].into(),
+    )
+    .unwrap();
+    assert_eq!(given.failure, None);
+    let rows = given.rows("mine", &[], None, 0, 9).unwrap();
+    let cells = rows["rows"][0]["cells"].as_array().unwrap();
+    assert!(cells.contains(&json!("Z:\\in\\a.csv")), "{cells:?}");
+    for part in ["a.csv", "in", "Z:\\in"] {
+        assert!(cells.contains(&json!(part)), "{cells:?}");
+    }
+}
+
+#[test]
+fn a_test_says_when_an_output_would_replace_its_input_on_a_drive() {
+    let text = pipeline(&(source("a", &[("id", "string")]) + &sink("out", "a")))
+        .replace("path: ./a.csv", "path: /mnt/x/a.csv")
+        .replace("path: ./out.csv", "path: /mnt/x/a.csv, if_exists: error");
+    let result = attempt(&text, &[("a", "id\n1\n")]).unwrap();
+    let told = result.summary(&[]).unwrap().to_string();
+    assert!(told.contains("/mnt/x/a.csv"), "{told}");
+    assert!(!told.contains("klinx_tap"), "{told}");
+}
+
+#[test]
 fn files_are_chosen_by_age_and_size_as_a_run_would() {
     let day = 24 * 60 * 60 * 1000;
     let mut files = [
@@ -1826,6 +1915,8 @@ fn doubts(text: &str, files: &[Upload]) -> [bool; 3] {
     let request = Request {
         text: text.into(),
         inputs: [("visits".to_owned(), files.to_vec())].into(),
+        schemas: Default::default(),
+        channel: None,
     };
     let (report, _) = conduct(|pass| apart(MAX_RECORDS, pass, &request))
         .unwrap()
@@ -1850,6 +1941,10 @@ fn a_test_says_when_an_exclude_goes_by_where_a_run_starts() {
         (listed, "exclude: ['**/old_*']", false),
         (all, "exclude: ['other/**']", false),
         (all, "files: { sort_by: name }", false),
+        // The place of a file on a drive is the same for each run.
+        ("glob: /mnt/in/*.csv", "exclude: ['/mnt/in/old_*']", false),
+        (r"glob: 'Z:\in\*.csv'", "exclude: ['Z:/in/old_*']", false),
+        ("glob: '../in/*.csv'", "exclude: ['../in/old_*']", true),
     ] {
         let text = found_by(&format!("{reads}\n      {more}"));
         assert_eq!(
@@ -1961,6 +2056,9 @@ fn files_that_a_source_would_not_read_are_refused() {
         ("glob: './*.txt'", Unfit::None),
         ("regex: 'c\\.csv'", Unfit::Folder),
         ("glob: './*/c.csv'", Unfit::Folder),
+        (r"regex: 'Z:/in/[ab]\.csv'", Unfit::Outside),
+        (r"regex: '^[A-Z]:[\\/]in[\\/].*\.csv$'", Unfit::Outside),
+        (r"regex: '\\\\files\\in\\[ab]\.csv'", Unfit::Outside),
         (
             "glob: '*.csv'\n      files: { sort_by: created }",
             Unfit::Created,
@@ -2130,9 +2228,11 @@ fn files_of_a_run_that_get_in_each_others_way_fail_it() {
     assert_eq!(failure("./e.csv", &both), None);
     let meta = [("./x.csv", ", write_meta: true"), ("./x.csv.meta.json", "")];
     fails("./e.csv", &meta, clash);
-    for folder in ["./out/", ".", ""] {
+    for folder in [".", "./", ""] {
         fails(folder, &[("./x.csv", "")], "names a folder and not a file");
     }
+    // The last part of a path is the file, also before a slash.
+    assert_eq!(failure("./e/", &[("./x/", "")]), None);
     fails("./out", &[("./out/x.csv", "")], "is a folder");
     let elsewhere = ", split: { max_records: 1, naming: 'more/{stem}_{seq:04}.{ext}' }";
     fails("./e.csv", &[("./x.csv", elsewhere)], "");
@@ -3048,4 +3148,362 @@ fn every_step_that_another_reads_is_listed() {
     );
     // The header record is not one of its records.
     assert_eq!(framed["received"], 2);
+}
+
+/// Fields kept in another file behave as if they were in the pipeline.
+#[test]
+fn a_schema_file_gives_the_same_test_as_its_fields_in_the_pipeline() {
+    let inline = pipeline(&format!(
+        "{}{}",
+        source("scans", &[("parcel", "string"), ("grams", "int")]),
+        sink("out", "scans"),
+    ));
+    let fields = inline.find("\n        - { name").unwrap();
+    let end = inline.find("  - type: sink").unwrap();
+    let (head, list) = (&inline[..fields], &inline[fields..end]);
+    let shared = format!("{head} ./fields/scans.schema.yaml\n{}", &inline[end..]);
+    let ask = |text: &str, schemas: &[(&str, &str)]| {
+        let request = Request {
+            text: text.into(),
+            inputs: [(
+                "scans".to_owned(),
+                vec![upload("scans.csv", "parcel,grams\na,1\nb,x\n")],
+            )]
+            .into(),
+            schemas: schemas
+                .iter()
+                .map(|(path, text)| ((*path).to_owned(), (*text).to_owned()))
+                .collect(),
+            channel: None,
+        };
+        conduct(|pass| apart(MAX_RECORDS, pass, &request)).unwrap()
+    };
+    let path = "./fields/scans.schema.yaml";
+    let told = |found: Result<_, Refusal>| {
+        let (report, records): (crate::compile::trial::Report, Vec<u8>) = found.unwrap();
+        (serde_json::to_value(report).unwrap(), records)
+    };
+    let expected = told(ask(&inline, &[]));
+    assert_eq!(expected.0["stops"].as_array().unwrap().len(), 1);
+    assert_eq!(told(ask(&shared, &[(path, list)])), expected);
+    let refused = |schemas: &[(&str, &str)]| match ask(&shared, schemas) {
+        Err(Refusal::Schema(problem)) => (problem.stage, problem.path, problem.detail.is_some()),
+        other => panic!("{:?}", other.err()),
+    };
+    assert_eq!(refused(&[]), ("scans".into(), path.into(), false));
+    for broken in ["[", "other.schema.yaml", "- { name: a, type: nothing }"] {
+        assert!(refused(&[(path, broken)]).2, "{broken}");
+    }
+}
+
+/// Every format the engine reads shows its records at each step.
+#[test]
+fn each_format_can_be_tested() {
+    const ISA: &str = "ISA*00*          *00*          *ZZ*SENDER         *ZZ*RECEIVER       *240101*1200*U*00401*000000001*0*P*:~";
+    let x12 = format!(
+        "{ISA}GS*PO*SENDER*RECEIVER*20240101*1200*1*X*004010~ST*850*0001~BEG*00*NE*PO12345**20240101~PO1*1*10*EA*9.99~SE*4*0001~GE*1*1~IEA*1*000000001~"
+    );
+    // The format, its options, the fields, a sample, a condition that
+    // keeps one record, and how many are read.
+    let cases = [
+        (
+            "json",
+            "{ format: array }",
+            "{ name: id, type: int }",
+            r#"[{"id":1},{"id":2}]"#,
+            "id > 1",
+            2,
+        ),
+        (
+            "json",
+            "{ format: ndjson }",
+            "{ name: id, type: int }",
+            "{\"id\":1}\n{\"id\":2}\n",
+            "id > 1",
+            2,
+        ),
+        (
+            "xml",
+            "{ record_path: items/item }",
+            "{ name: id, type: int }",
+            "<items><item><id>1</id></item><item><id>2</id></item></items>",
+            "id > 1",
+            2,
+        ),
+        (
+            "fixed_width",
+            "{ line_separator: lf }",
+            "{ name: id, type: int, start: 0, width: 3 }, { name: city, type: string, start: 3, width: 5 }",
+            "001Oslo \n002Rome \n",
+            "id > 1",
+            2,
+        ),
+        (
+            "x12",
+            "{}",
+            "{ name: seg_id, type: string }, { name: e01, type: string }",
+            &x12,
+            "seg_id == \"PO1\"",
+            3,
+        ),
+        (
+            "edifact",
+            "{}",
+            "{ name: seg_id, type: string }, { name: e01, type: string }",
+            "UNB+UNOA:1+SENDER+RECEIVER+240101:1200+REF1'UNH+M1+ORDERS:D:96A:UN'BGM+220+12345'NAD+BY+ACME'UNT+4+M1'UNZ+1+REF1'",
+            "seg_id == \"NAD\"",
+            3,
+        ),
+        (
+            "hl7",
+            "{}",
+            "{ name: seg_id, type: string }, { name: f01, type: string }",
+            "MSH|^~\\&|ADMIT|HOSP|REG|HOSP|20240101120000||ADT^A01|ADT0001|P|2.5\rEVN|A01|20240101120000\rPID|1||PATID123",
+            "seg_id == \"PID\"",
+            3,
+        ),
+        (
+            "swift",
+            "{}",
+            "{ name: tag, type: string }, { name: value, type: string }",
+            "{1:F01BANKBEBBAXXX0000000000}{2:I103BANKDEFFXXXXN}{4:\r\n:20:REFERENCE12345\r\n:23B:CRED\r\n:32A:240101USD1000,00\r\n-}{5:{CHK:1234567890AB}}",
+            "tag == \"20\"",
+            3,
+        ),
+    ];
+    for (format, options, fields, sample, condition, read) in cases {
+        let own = match format {
+            "fixed_width" => {
+                "schema: [{ name: id, type: int, start: 0, width: 3 }, { name: city, type: string, start: 3, width: 5 }]"
+            }
+            "x12" => {
+                "options: { interchange: ['00', '          ', '00', '          ', 'ZZ', 'SENDER         ', 'ZZ', 'RECEIVER       ', '240101', '1200', 'U', '00401', '000000001', '0', 'P', ':'], group_header: [PO, SENDER, RECEIVER, '20240101', '1200', '1', X, '004010'], set_type: '850' }"
+            }
+            "edifact" => {
+                "options: { interchange: ['UNOA:1', SENDER, RECEIVER, '240101:1200', REF1], message_type: 'ORDERS:D:96A:UN' }"
+            }
+            _ => "options: {}",
+        };
+        for (output, settings) in [
+            ("csv", "options: {}"),
+            ("json", "options: {}"),
+            ("xml", "options: {}"),
+            (format, own),
+        ] {
+            let text = pipeline(&format!(
+                "  - type: source\n    name: given\n    config:\n      name: given\n      type: {format}\n      path: ./given.dat\n      options: {options}\n      schema: [{fields}]\n  - type: transform\n    name: some\n    input: given\n    config:\n      cxl: |\n        filter {condition}\n  - type: sink\n    name: out\n    input: some\n    config: {{ name: out, type: {output}, path: ./out.dat, {settings} }}\n"
+            ));
+            let all = attempt(&text, &[("given", sample)])
+                .unwrap_or_else(|refusal| panic!("{format} to {output}: {refusal:?}"));
+            assert_eq!(all.failure, None, "{format} to {output}");
+            let all = all.summary(&[]).unwrap();
+            is(&all, "given", &[("read", read)]);
+            is(&all, "some", &[("passed", 1), ("left_out", read - 1)]);
+            is(&all, "out", &[("written", 1)]);
+        }
+    }
+}
+
+#[test]
+fn a_file_that_is_not_utf_8_is_read_byte_by_byte() {
+    let text = |encoding: &str| {
+        pipeline(&format!(
+            "  - type: source\n    name: given\n    config:\n      name: given\n      type: csv\n      path: ./given.csv\n      options: {{ {encoding} }}\n      schema: [{{ name: city, type: string }}]\n  - type: transform\n    name: some\n    input: given\n    config:\n      cxl: |\n        filter city.length() == 5\n{}",
+            sink("out", "some")
+        ))
+    };
+    let mut file = upload("mine.csv", "city\nMalmö\nKöln\n");
+    file.latin1 = true;
+    assert_eq!(file.bytes().unwrap().len(), "city\nMalm.\nK.ln\n".len());
+    let run = |text: &str| {
+        let inputs = [("given".to_owned(), vec![file.clone()])].into();
+        given(MAX_RECORDS, text, inputs).unwrap()
+    };
+    let all = run(&text("encoding: iso-8859-1"));
+    assert_eq!(all.failure, None);
+    is(&all.summary(&[]).unwrap(), "out", &[("written", 1)]);
+    // The engine says so when the pipeline expects UTF-8.
+    let failure = run(&text("has_header: true")).failure.unwrap();
+    assert!(failure.contains("not valid UTF-8"), "{failure}");
+    file.text.push('€');
+    assert!(file.bytes().is_none());
+}
+
+/// A workspace with one channel, `north`, which belongs to a group.
+fn north(overlay: &str) -> crate::compile::channels::Selection {
+    let files = [
+        (
+            "clinker.toml",
+            "[catalog.pipelines]\nt = \"t.yaml\"\n[catalog.channels]\nnorth = \"channel/north\"\n",
+        ),
+        (
+            "channel/north/channel.cfg.yaml",
+            "channel: { name: north, targets: [t] }\nlabels: { tier: gold }\n",
+        ),
+        (
+            "group/gold.group.yaml",
+            "group: { name: gold, targets: { pipelines: [t] }, match: 'tier == \"gold\"', priority: 1 }\nvars: { static: { least: { type: int, default: 3 } } }\n",
+        ),
+        ("channel/north/t.channel.yaml", overlay),
+    ];
+    crate::compile::channels::Selection {
+        id: "north".into(),
+        pipeline: "t".into(),
+        path: "t.yaml".into(),
+        own: Some("channel/north/t.channel.yaml".into()),
+        flaw: None,
+        files: files.map(|(path, text)| (path.into(), text.into())).into(),
+    }
+}
+
+/// Counts parcels of a weight or more, after a step that doubles them.
+fn weighed(channel: Option<&str>, data: &str) -> Result<Capture, Refusal> {
+    let text = format!(
+        "pipeline:\n  name: t\n  vars:\n    least: {{ type: int, default: 1 }}\nnodes:\n{}{}{}{}",
+        source("scans", &[("parcel", "string"), ("weight", "int")]),
+        "  - type: transform\n    name: doubled\n    input: scans\n    config:\n      cxl: |\n        emit weight = weight * 2\n",
+        "  - type: transform\n    name: heavy\n    input: doubled\n    config:\n      cxl: |\n        filter weight >= $vars.least\n",
+        sink("out", "heavy"),
+    );
+    let request = Request {
+        text,
+        inputs: [("scans".to_owned(), vec![upload("scans.csv", data)])].into(),
+        schemas: Default::default(),
+        channel: channel.map(north),
+    };
+    let (report, records) = conduct(|pass| apart(MAX_RECORDS, pass, &request)).unwrap()?;
+    Ok(Capture::new(report, &records).unwrap())
+}
+
+#[test]
+fn a_run_for_a_channel_uses_what_it_changes() {
+    let data = "parcel,weight\na,1\nb,2\nc,3\n";
+    let kept = |channel: Option<&str>, data: &str| {
+        let capture = weighed(channel, data).unwrap();
+        assert_eq!(capture.failure, None);
+        let all = capture.summary(&[]).unwrap();
+        let steps: Vec<_> = (all["stages"].as_array().unwrap().iter())
+            .map(|stage| stage["name"].as_str().unwrap().to_owned())
+            .collect();
+        (counts(&all, "out")[0].1, steps.join(" "))
+    };
+    let steps = "scans doubled heavy out".to_owned();
+    assert_eq!(kept(None, data), (3, steps.clone()));
+    // Its group asks for more than the pipeline, and its own file for more yet.
+    let plain = "channel: { target: t }\n";
+    assert_eq!(kept(Some(plain), data), (2, steps.clone()));
+    let vars = "vars: { static: { least: { type: int, default: 5 } } }\n";
+    assert_eq!(
+        kept(Some(&format!("{plain}{vars}")), data),
+        (1, steps.clone())
+    );
+    // It reads files with another separator, and leaves out a step.
+    let options = "sources: { scans: { options: { delimiter: ';' } } }\n";
+    assert_eq!(
+        kept(Some(&format!("{plain}{options}")), &data.replace(',', ";")),
+        (2, steps)
+    );
+    let bypass = "overrides: [{ op: bypass, target: doubled }]\n";
+    assert_eq!(
+        kept(Some(&format!("{plain}{bypass}")), data),
+        (1, "scans heavy out".to_owned())
+    );
+}
+
+/// The command line fills in the names of outputs for the channel, so two of
+/// them can be one file for one channel only.
+#[test]
+fn an_output_is_named_for_the_channel() {
+    let run = |channel: Option<&str>, paths: [&str; 2]| {
+        let outputs = ["one", "two"].map(|name| sink(name, "scans"));
+        let outputs = [
+            outputs[0].replace("./one.csv", paths[0]),
+            outputs[1].replace("./two.csv", paths[1]),
+        ];
+        let request = Request {
+            text: pipeline(&format!(
+                "{}{}{}",
+                source("scans", &[("parcel", "string")]),
+                outputs[0],
+                outputs[1]
+            )),
+            inputs: [("scans".to_owned(), vec![upload("scans.csv", "parcel\na\n")])].into(),
+            schemas: Default::default(),
+            channel: channel.map(north),
+        };
+        let (report, records) = conduct(|pass| apart(MAX_RECORDS, pass, &request)).unwrap()?;
+        Ok(Capture::new(report, &records).unwrap().failure)
+    };
+    let plain = Some("channel: { target: t }\n");
+    let told = |result: Result<Option<String>, Refusal>| format!("{result:?}");
+    assert_eq!(
+        run(plain, ["'./{channel}.csv'", "./south.csv"]).unwrap(),
+        None
+    );
+    let same = told(run(plain, ["'./{channel}.csv'", "./north.csv"]));
+    assert!(same.contains("north.csv"), "{same}");
+    // The name of the channel is the name of the file here.
+    assert_eq!(run(plain, ["'./res/{channel}'", "./b.csv"]).unwrap(), None);
+}
+
+/// The fields of a schema file are there before a channel changes them.
+#[test]
+fn a_channel_changes_a_field_of_a_schema_file() {
+    let text = format!(
+        "pipeline: {{ name: t }}\nnodes:\n{}{}",
+        source("scans", &[("parcel", "string"), ("weight", "int")]),
+        sink("out", "scans"),
+    );
+    let (before, rest) = text.split_once("      schema:").unwrap();
+    let after = rest.split_once("  - type: sink").unwrap().1;
+    let text = format!("{before}      schema: scans.schema.yaml\n  - type: sink{after}");
+    let schema = "- { name: parcel, type: string }\n- { name: weight, type: int }\n";
+    let run = |overlay: &str| {
+        let request = Request {
+            text: text.clone(),
+            inputs: [(
+                "scans".to_owned(),
+                vec![upload("scans.csv", "parcel,weight\na,1.5\nb,2\n")],
+            )]
+            .into(),
+            schemas: [("scans.schema.yaml".to_owned(), schema.to_owned())].into(),
+            channel: Some(north(&format!("channel: {{ target: t }}\n{overlay}"))),
+        };
+        let (report, records) = conduct(|pass| apart(MAX_RECORDS, pass, &request)).unwrap()?;
+        let capture = Capture::new(report, &records).unwrap();
+        let all = capture.summary(&[]).unwrap();
+        Ok::<_, Refusal>((
+            capture.failure.is_some(),
+            counts(&all, "out").first().map(|c| c.1),
+        ))
+    };
+    let whole = run("").unwrap();
+    assert_ne!(whole, (false, Some(2)));
+    let sources = "sources: { scans: { schema: { weight: { type: float } } } }\n";
+    assert_eq!(run(sources).unwrap(), (false, Some(2)));
+}
+
+#[test]
+fn a_channel_that_does_not_fit_the_draft_says_why() {
+    for (overlay, reason) in [
+        (
+            "channel: { target: t }\nvars: { static: { least: { type: string, default: x } } }\n",
+            "least",
+        ),
+        (
+            "channel: { target: t }\noverrides: [{ op: bypass, target: gone }]\n",
+            "gone",
+        ),
+        ("channel: { target: other }\n", "other"),
+        ("channel: [", "t.channel.yaml"),
+    ] {
+        match weighed(Some(overlay), "parcel,weight\na,1\n") {
+            Err(Refusal::Channel(message)) => {
+                assert!(message.contains(reason), "{message}");
+                assert!(!message.contains("/klinx-"), "{message}");
+            }
+            Err(other) => panic!("{overlay}: {other:?}"),
+            Ok(_) => panic!("{overlay}: ran"),
+        }
+    }
 }

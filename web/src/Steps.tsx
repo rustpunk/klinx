@@ -99,7 +99,7 @@ export function Passing({ path, stage }: { path: Path; stage: Stage }) {
   );
 }
 
-export type Mark = { changed?: "changed" | "new"; problem?: string };
+export type Mark = { changed?: "changed" | "new"; problem?: string; /** Why it has no records. */ idle?: string };
 
 export function Steps({
   pipeline,
@@ -176,7 +176,7 @@ export function Steps({
                   ) : c && !empty ? (
                     <Outcomes stage={c} most={most} filtered={filtered} onPick={(k, alone) => onOutcome(s, k, alone)} />
                   ) : (
-                    <div className="outcomes quiet">{empty ? "The run failed before this was finished." : ""}</div>
+                    <div className="outcomes quiet">{mark?.idle ?? (empty ? "The run failed before this was finished." : "")}</div>
                   ))}
                 <span className={`out ${compact && c?.outcomes.some((o) => isProblem(o) && o.shown) ? "bad" : ""}`}>
                   {!c || empty || (filtered && c.followed === false) ? "" : `${count(c.out)} out`}

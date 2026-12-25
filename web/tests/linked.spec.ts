@@ -10,7 +10,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, serve, test } from "./server";
+import { accessible, expect, serve, test } from "./server";
 
 const repository = "team/pipelines";
 const environment = { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
@@ -54,6 +54,7 @@ async function provider(root: string) {
   const asked = new Map<string, URLSearchParams>();
   const token = `gho_${randomUUID().replaceAll("-", "")}`;
   let origin = "";
+  let granted = true;
 
   const approve = (query: URLSearchParams, response: ServerResponse) => {
     const code = randomUUID();
@@ -140,7 +141,7 @@ async function provider(root: string) {
       case "/user/repos":
         return json([known]);
       case `/repos/${repository}`:
-        return json(known);
+        return granted ? json(known) : response.writeHead(404).end();
       default:
         response.writeHead(404).end();
     }
@@ -155,7 +156,7 @@ async function provider(root: string) {
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  return { origin, failures, stop: () => server.close() };
+  return { origin, failures, revoke: () => void (granted = false), stop: () => server.close() };
 }
 
 test("a pipeline in a linked repository is tested, committed and pushed", async ({ page }) => {
@@ -169,7 +170,12 @@ test("a pipeline in a linked repository is tested, committed and pushed", async 
   git("init", "-q", "-b", "main");
   git("config", "http.receivepack", "true");
   writeFileSync(join(remote, "daily.yaml"), pipeline);
-  git("add", "daily.yaml");
+  // A channel of the repository, which only those with access to it may read.
+  mkdirSync(join(remote, "channel/north"), { recursive: true });
+  writeFileSync(join(remote, "clinker.toml"), '[catalog.pipelines]\ndaily = "daily.yaml"\n[catalog.channels]\nnorth = "channel/north"\n');
+  writeFileSync(join(remote, "channel/north/channel.cfg.yaml"), "channel: { name: north, targets: [daily] }\n");
+  writeFileSync(join(remote, "channel/north/daily.channel.yaml"), "channel: { target: daily }\noverrides: [{ op: bypass, target: private-step }]\n");
+  git("add", "daily.yaml", "clinker.toml", "channel");
   git("-c", "user.name=Someone", "-c", "user.email=someone@example.invalid", "commit", "-qm", "Add readings");
   writeFileSync(join(root, "local", "daily.yaml"), pipeline);
   // The operator assigned this file to the local pipeline.
@@ -251,6 +257,30 @@ test("a pipeline in a linked repository is tested, committed and pushed", async 
     expect(git("show", "fix/level:daily.yaml")).toBe(pipeline.replace("level > 10", "level > 100").trim());
     expect(git("log", "-1", "--format=%s", "fix/level")).toBe("Raise the level");
     expect(git("show", "main:daily.yaml")).toBe(pipeline.trim());
+
+    // Once the hosting service withdraws access, nothing reads the channel.
+    const ask = (path: string, body: object) =>
+      page.evaluate(
+        async ([path, body]) => {
+          const reply = await fetch(`/api/v1/${path}`, { method: "POST", headers: { "x-klinx": "1", "content-type": "application/json" }, body: JSON.stringify(body) });
+          return { status: reply.status, text: await reply.text() };
+        },
+        [path, body] as const,
+      );
+    const { git_ref, target } = JSON.parse((await ask("open", {})).text);
+    const { inputs_revision } = JSON.parse((await ask("channel", { document: document.id, git_ref, id: "north" })).text);
+    const requests: [string, object][] = [
+      ["compile", { identity: { document: document.id, draft_revision: "1", inputs_revision, target, channel: "north" }, text: pipeline }],
+      ["channel-check", { document: document.id, text: pipeline, query: { words: "" } }],
+      ["trial/start", { document: document.id, text: pipeline, inputs: {}, channel: "north" }],
+    ];
+    for (const [path, body] of requests) expect((await ask(path, body)).text, path).toContain("private-step");
+    host.revoke();
+    for (const [path, body] of requests) {
+      const { status, text } = await ask(path, body);
+      expect(text, path).not.toContain("private-step");
+      expect(status, path).toBe(403);
+    }
     expect(host.failures).toEqual([]);
   } finally {
     server.stop();
@@ -324,6 +354,200 @@ test("a new pipeline is saved in a file set aside for one", async ({ page }) => 
     // No free place is left, so the next one can only be downloaded.
     await start();
     await expect(page.getByRole("complementary", { name: "Details" })).toContainText("This server has no file set aside for a new pipeline.");
+    expect(host.failures).toEqual([]);
+  } finally {
+    server.stop();
+    host.stop();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a new name in a shared list says what it does where no step uses the name", async ({ page }) => {
+  page.setDefaultTimeout(5_000);
+  const root = mkdtempSync(join(tmpdir(), "klinx-named-"));
+  const local = join(root, "local");
+  mkdirSync(local);
+  mkdirSync(join(root, "remote"));
+  const source = (name: string, schema: string) => `  - type: source\n    name: ${name}\n    config: { name: ${name}, type: csv, path: ./${name}.csv, schema: ${schema} }\n`;
+  const sink = (input: string) => `  - type: sink\n    name: out\n    input: ${input}\n    config: { name: out, type: csv, path: ./out.csv }\n`;
+  const shared = source("a", "s.schema.yaml");
+  const own = source("b", "[{ name: id, type: int }, { name: qty, type: int }]");
+  const list = "- { name: id, type: int }\n- { name: qty, type: int }\n";
+  writeFileSync(join(local, "s.schema.yaml"), list);
+  writeFileSync(join(local, "plain.yaml"), `pipeline:\n  name: plain\nnodes:\n${shared}${sink("a")}`);
+  // Neither of these is a mistake to the engine, which finds nothing there.
+  const work = (name: string, work: string) => writeFileSync(join(local, `${name}.yaml`), `pipeline:\n  name: ${name}\nnodes:\n${shared}  - type: transform\n    name: work\n    input: a\n    config: { cxl: "${work}" }\n${sink("work")}`);
+  work("behind", "filter r.qty > 5");
+  work("once", "distinct by qty");
+  writeFileSync(join(local, "parts.yaml"), `pipeline:\n  name: parts\nnodes:\n${shared}${sink("a").replace("path: ./out.csv", "path: ./out.csv, split: { max_records: 2, group_key: qty }")}`);
+  writeFileSync(join(local, "merged.yaml"), `pipeline:\n  name: merged\nnodes:\n${shared}${own}  - type: merge\n    name: both\n    inputs: [a, b]\n${sink("both")}`);
+  const host = await provider(join(root, "remote"));
+  const account = { subject: "someone", root: local, pipelines: ["merged.yaml", "behind.yaml", "once.yaml", "parts.yaml", "s.schema.yaml"] };
+  writeFileSync(join(root, "config.json"), JSON.stringify({ issuer: host.origin, client_id: "klinx", port: 0, path: "plain.yaml", accounts: [account] }), { mode: 0o600 });
+  const server = await serve(["--oidc", "dist", join(root, "config.json")]);
+  const press = (name: string) => page.getByRole("button", { name, exact: true }).click();
+  const run = page.locator(".run");
+  try {
+    await page.goto(server.url);
+    await press("Continue with your account");
+    await page.getByLabel("Pipeline", { exact: true }).selectOption("s.schema.yaml");
+    await expect(run).toContainText("5 pipelines use this list.");
+    const name = page.getByLabel("Name of qty", { exact: true });
+    await name.fill("amount");
+    await name.press("Enter");
+    await expect(run).toContainText("5 pipelines use this list. 1 would stop working, and 4 may stop or give other results.");
+    const effect = (path: string) => page.locator(".effects li").filter({ hasText: path });
+    const differ = "Would stop working: The merge both needs the same fields in the same order from each input, and a and b now differ.";
+    await expect(effect("merged.yaml")).toContainText(differ);
+    await expect(effect("plain.yaml")).toContainText("May stop or give other results, because the list says something else about its columns.");
+    await expect(effect("behind.yaml")).toContainText("May stop or give other results: work may use qty, which has another name now.");
+    await expect(effect("once.yaml")).toContainText("May stop or give other results: work uses qty, which has another name now.");
+    await expect(effect("once.yaml").getByRole("button", { name: "Open work" })).toBeVisible();
+    // No step names the field, so there is nothing to rename along.
+    await press("Rename it in the 5 pipelines too");
+    await expect(effect("merged.yaml")).toContainText(`${differ} With the new name it would not do the same, so change this one yourself.`);
+    await expect(effect("plain.yaml")).toContainText("Still works");
+    await expect(effect("parts.yaml")).toContainText("May stop or give other results: out may use qty, which has another name now. Klinx cannot tell every place where out uses the name");
+    await expect(effect("once.yaml")).toContainText("Changes with the list, and works the same.");
+    await expect(effect("behind.yaml")).toContainText("May stop or give other results: work may use qty, which has another name now. Klinx cannot tell every place where work uses the name, so change this one yourself.");
+    await expect(run).toContainText("5 pipelines use this list. 1 would stop working, and 2 may stop or give other results.");
+    await page.getByLabel("Type of id").selectOption("string");
+    await expect(effect("plain.yaml")).toContainText("May stop or give other results, because the list says something else about its columns.");
+    expect(host.failures).toEqual([]);
+  } finally {
+    server.stop();
+    host.stop();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("pipelines share a list of fields, and a change to it is checked on each of them", async ({ page }) => {
+  test.setTimeout(45_000);
+  page.setDefaultTimeout(5_000);
+  const root = mkdtempSync(join(tmpdir(), "klinx-shared-"));
+  const local = join(root, "local");
+  mkdirSync(local);
+  mkdirSync(join(root, "remote"));
+  writeFileSync(join(local, "daily.yaml"), pipeline);
+  const weekly = pipeline.replace(/schema:\n.*\n.*\n/, "schema: ./readings.schema.yaml\n").replace("name: readings\nnodes", "name: weekly\nnodes");
+  writeFileSync(join(local, "weekly.yaml"), weekly);
+  const host = await provider(join(root, "remote"));
+  const account = { subject: "someone", root: local, pipelines: ["weekly.yaml"], create_pipelines: ["readings.schema.yaml", "other.schema.yaml"] };
+  writeFileSync(join(root, "config.json"), JSON.stringify({ issuer: host.origin, client_id: "klinx", port: 0, path: "daily.yaml", accounts: [account] }), { mode: 0o600 });
+  const server = await serve(["--oidc", "dist", join(root, "config.json")]);
+  const press = (name: string) => page.getByRole("button", { name, exact: true }).click();
+  const run = page.locator(".run");
+  const file = page.getByLabel("Pipeline", { exact: true });
+  const levels = { name: "levels.csv", mimeType: "text/csv", buffer: Buffer.from("sensor,level\na,5\nb,20\n") };
+  const give = () => page.locator(".form input[type=file]").first().setInputFiles(levels);
+  try {
+    await page.goto(server.url);
+    await press("Continue with your account");
+    // The other pipeline names a file that is not there yet.
+    await file.selectOption("weekly.yaml");
+    await expect(run).toContainText("readings takes its fields from ./readings.schema.yaml, which could not be opened.");
+    await press("Form");
+    await expect(page.locator(".form")).toContainText("That file could not be opened.");
+
+    // Move the fields of the first one there.
+    await file.selectOption("daily.yaml");
+    await press("Choose a file");
+    await give();
+    await expect(run).toContainText("2 from readings");
+    await page.getByText("Share the fields with other pipelines").click();
+    await page.getByLabel("File for these fields").selectOption("readings.schema.yaml");
+    await press("Move these fields to that file");
+    await expect(page.locator(".form")).toContainText("Listed in readings.schema.yaml, which other pipelines can use too.");
+    expect(readFileSync(join(local, "readings.schema.yaml"), "utf8")).toBe("- { name: sensor, type: string }\n- { name: level, type: int }\n");
+    await expect(run).toContainText("Your unsaved draft. Tested on every record: 2 from readings.");
+    await press("Review 3 lines and save");
+    await expect(page.getByRole("complementary", { name: "Details" })).toContainText("Every stage passes on the same records with this test data.");
+    await press("Save to the file");
+    await expect(page.locator("header")).toContainText("Saved");
+    expect(readFileSync(join(local, "daily.yaml"), "utf8")).toBe(pipeline.replace(/schema:\n.*\n.*\n/, "schema: readings.schema.yaml\n"));
+
+    // A change to the list says what it does to both.
+    await press("Open readings.schema.yaml");
+    await expect(run).toContainText("2 pipelines use this list.");
+    await accessible(page);
+    const name = page.getByLabel("Name of level", { exact: true });
+    await name.fill("height");
+    await name.press("Enter");
+    await expect(run).toContainText("2 pipelines use this list. 2 would stop working.");
+    await accessible(page);
+    const details = page.getByRole("complementary", { name: "Details" });
+    await expect(details).toContainText("uses level, which has another name now.");
+
+    // The pipelines can keep the old name for a column with a new one.
+    await press("Only the column in the files was renamed");
+    await expect(run).toContainText("2 pipelines use this list. 2 may stop or give other results. See the details before you save.");
+    await expect(name).toHaveValue("level");
+    await press("Undo");
+
+    // Or get the new name too, and are saved along.
+    await press("Rename it in the 2 pipelines too");
+    await expect(run).toContainText("2 pipelines change with your draft, and none stops working.");
+    await expect(details).toContainText("The data files need a column called height.");
+    await press("The files still call it level");
+    await expect(details).toContainText("The data files keep calling it level.");
+    await page.getByText("Show what changes in daily.yaml").click();
+    await expect(details.locator(".came").first()).toContainText("height");
+    await accessible(page);
+    // Someone else changes one of them meanwhile.
+    await expect(page.getByRole("button", { name: "Save the list and 2 pipelines" })).toBeEnabled();
+    const before = ["readings.schema.yaml", "daily.yaml", "weekly.yaml"].map((f) => readFileSync(join(local, f), "utf8"));
+    writeFileSync(join(local, "weekly.yaml"), `${before[2]}# checked\n`);
+    await press("Save the list and 2 pipelines");
+    await expect(details).toContainText("One of the pipelines changed after it was checked here. Nothing was saved.");
+    expect(readFileSync(join(local, "daily.yaml"), "utf8")).toBe(before[1]);
+    expect(readFileSync(join(local, "readings.schema.yaml"), "utf8")).toBe(before[0]);
+    writeFileSync(join(local, "weekly.yaml"), before[2]);
+    await press("Undo");
+    await press("Redo");
+    await expect(page.getByRole("button", { name: "Save the list and 2 pipelines" })).toBeEnabled();
+    await press("Save the list and 2 pipelines");
+    await expect(page.locator("header")).toContainText("Saved");
+    await expect(run).toContainText("2 pipelines use this list.");
+    await expect(run).not.toContainText("stop working");
+    expect(readFileSync(join(local, "readings.schema.yaml"), "utf8")).toBe("- { name: sensor, type: string }\n- { name: height, type: int, source_name: level }\n");
+    for (const [i, f] of ["daily.yaml", "weekly.yaml"].entries())
+      expect(readFileSync(join(local, f), "utf8")).toBe(before[i + 1].replace(/\blevel\b/g, "height"));
+
+    // A step that needs a decision is one press away.
+    await press("Remove height");
+    await expect(details).toContainText("uses height, which is no longer in the list.");
+    page.once("dialog", (d) => void d.accept());
+    await details.getByRole("button", { name: "Open high", exact: true }).first().click();
+    await expect(details.getByRole("heading", { name: "high" })).toBeVisible();
+    for (const [i, f] of ["readings.schema.yaml", "daily.yaml", "weekly.yaml"].entries()) writeFileSync(join(local, f), before[i]);
+    await file.selectOption("readings.schema.yaml");
+    await page.getByLabel("Type of level").selectOption("float");
+    await expect(run).toContainText("2 pipelines use this list. 2 may stop or give other results. See the details before you save.");
+    // Neither filter says what to do with an empty level.
+    await page.getByLabel("level can be empty").check();
+    await expect(run).toContainText("2 would stop working.");
+    await press("Undo");
+    await expect(run).toContainText("2 pipelines use this list. 2 may stop or give other results. See the details before you save.");
+    await press("Review and save");
+    await press("Save to the file");
+    await expect(page.locator("header")).toContainText("Saved");
+    expect(readFileSync(join(local, "readings.schema.yaml"), "utf8")).toBe("- { name: sensor, type: string }\n- { name: level, type: float }\n");
+
+    // The other pipeline works now, with the new type.
+    await press("weekly.yaml");
+    await press("Choose a file");
+    await page.locator(".form input[type=file]").first().setInputFiles({ ...levels, buffer: Buffer.from("sensor,level\na,1.5\nb,20.5\n") });
+    await expect(run).toContainText("2 from readings");
+    await press("List the fields here instead");
+    await expect(page.getByLabel("Type of level")).toHaveValue("float");
+    await expect(run).toContainText("Your unsaved draft.");
+    await press("Undo");
+
+    // A list can also start from a file.
+    await press("New pipeline");
+    await page.getByLabel("Take the fields from a file").setInputFiles(levels);
+    await expect(file).toHaveValue("other.schema.yaml");
+    await expect(run).toContainText("No pipeline uses this list yet.");
     expect(host.failures).toEqual([]);
   } finally {
     server.stop();

@@ -112,7 +112,14 @@ impl VariableLineage {
 #[serde(deny_unknown_fields)]
 pub struct ChannelProvenance {
     pub channel: String,
+    /// The groups that apply to it, from the lowest precedence.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<String>,
     pub overrides: Vec<VariableOverride>,
+    /// Variables that the channel sets for this pipeline alone, though the
+    /// pipeline has none of that name. The engine passes over them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unknown: Vec<String>,
 }
 
 /// Origin of one accepted override. Source is the group name or channel ID.

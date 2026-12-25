@@ -56,6 +56,8 @@ pub trait GitOps: Send + Sync {
     }
 
     /// Apply the optional literal repository folder before the catalog size limit.
+    /// Files of channels and groups are left out, as a workspace can have
+    /// thousands of them.
     #[cfg(target_os = "linux")]
     fn tracked_yaml_paths_in(&self, folder: Option<&str>) -> Result<Vec<String>, GitError>;
 

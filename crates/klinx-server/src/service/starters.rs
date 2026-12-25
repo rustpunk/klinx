@@ -2,7 +2,7 @@
 //! Selection remains a separate session transition with its own receipt.
 use super::*;
 use klinx_api::{WorkspacePath, WriteCondition, v1::Create};
-use klinx_core::templates::{BUNDLED_TEMPLATES, NEW_SCHEMA_SCAFFOLD, strip_template_block};
+use klinx_core::templates::{BUNDLED_TEMPLATES, SCHEMA_STARTER, strip_template_block};
 
 use compile::Description;
 
@@ -92,7 +92,7 @@ pub(super) fn templates(active: &Checkout) -> std::result::Result<Vec<Starter>, 
 pub(super) fn schema_id() -> String {
     format!(
         "schema_{}",
-        blake3::hash(NEW_SCHEMA_SCAFFOLD.as_bytes()).to_hex()
+        blake3::hash(SCHEMA_STARTER.as_bytes()).to_hex()
     )
 }
 
@@ -144,7 +144,12 @@ async fn create_file(
     }
     let schema = pipelines::schema_path(&path);
     match &source {
-        Source::Draft(_) if schema != pipelines::schema_path(&current.path) => {
+        // The fields of a pipeline can move to a file of their own, but no
+        // pipeline is written in place of a schema, or the other way around.
+        Source::Draft(text)
+            if schema != pipelines::schema_path(&current.path)
+                && !(schema && pipelines::lists_fields(text)) =>
+        {
             return Err(Error::InvalidRequest.into());
         }
         Source::Template(id) if schema && id != &schema_id() => {
@@ -172,7 +177,7 @@ async fn create_file(
             Source::Draft(text) => (text, audit::Operation::SaveAs),
             Source::Template(id) => {
                 let text = if schema {
-                    NEW_SCHEMA_SCAFFOLD.to_owned()
+                    SCHEMA_STARTER.to_owned()
                 } else if id.starts_with("workspace_") {
                     let (_, raw) = workspace(&active, Some(&id))
                         .pop()

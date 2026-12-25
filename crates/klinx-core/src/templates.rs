@@ -14,6 +14,12 @@ fields:
     type: string
 "#;
 
+/// A schema file as the engine reads it: a list of fields and nothing else.
+pub const SCHEMA_STARTER: &str = "\
+# The fields of a file, in order. Several pipelines can share this list.
+- { name: id, type: string }
+";
+
 /// Stable template identifiers and complete YAML, including gallery metadata.
 pub const BUNDLED_TEMPLATES: &[(&str, &str)] = &[
     (

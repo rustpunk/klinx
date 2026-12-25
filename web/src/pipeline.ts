@@ -329,13 +329,16 @@ export const nameable = (name: string) => /^(?!_$)[A-Za-z_]\w*$/.test(name) && !
 const RESERVED = new Set("let emit if then else and or not match use as fn trace null true false now it filter distinct by for in".split(" "));
 export const reserved = (name: string) => RESERVED.has(name);
 
-export type Test = { field: string; op: string; value: string; text: boolean; date?: boolean; decimal?: boolean };
+export type Test = { field: string; op: string; value: string; text: boolean; date?: boolean; decimal?: boolean; gaps?: boolean };
 export type Condition = { tests: Test[]; join: "and" | "or" };
 
-const TEXT = String.raw`"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'`;
+export const TEXT = String.raw`"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'`;
 const TEST = new RegExp(
-  String.raw`^\s*([A-Za-z_][\w.]*?)(?:\s*(==|!=|>=|<=|>|<)\s*("-?\d+(?:\.\d+)?"\.to_decimal\(\)|${TEXT}|-?\d+(?:\.\d+)?|#\d{4}-\d{2}-\d{2}#|true|false|\$vars\.\w+)|\.(contains|starts_with)\((${TEXT})\)|\.(is_null|is_empty)\(\))\s*(and\b|or\b|$)`,
+  String.raw`^\s*([A-Za-z_][\w.]*?)(?:\s*(==|!=|>=|<=|>|<)\s*("-?\d+(?:\.\d+)?"\.to_decimal\(\)|${TEXT}|-?\d+(?:\.\d+)?|#\d{4}-\d{2}-\d{2}#|true|false|\$vars\.\w+)|\.(contains|starts_with)\((${TEXT})\)|\.(is_null|is_empty)\(\))\s*`,
 );
+const JOIN = /^(?:(and|or)\b\s*|$)/;
+// Without a value there is nothing to compare, and the engine wants a yes or no.
+const GAPS = /^\?\?\s*false\s*\)\s*/;
 
 // The engine knows these escapes and keeps the backslash of any other.
 const ESCAPES: { [c: string]: string } = { n: "\n", t: "\t", r: "\r", "\\": "\\", '"': '"', "'": "'" };
@@ -349,8 +352,15 @@ export function condition(source: string): Condition | undefined {
   const joins = new Set<string>();
   let rest = source.trim();
   while (rest) {
-    const m = TEST.exec(rest);
+    const open = /^\s*\(/.exec(rest);
+    const m = TEST.exec(open ? rest.slice(open[0].length) : rest);
     if (!m) return;
+    rest = rest.slice((open?.[0].length ?? 0) + m[0].length);
+    const gaps = open && GAPS.exec(rest);
+    if (open && !gaps) return;
+    if (gaps) rest = rest.slice(gaps[0].length);
+    const join = JOIN.exec(rest);
+    if (!join) return;
     const raw = m[3] ?? m[5] ?? "";
     const decimal = raw.endsWith(".to_decimal()");
     const text = /^["']/.test(raw) && !decimal;
@@ -362,11 +372,12 @@ export function condition(source: string): Condition | undefined {
       text,
       ...(date && { date }),
       ...(decimal && { decimal }),
+      ...(gaps && { gaps: true }),
     });
-    rest = rest.slice(m[0].length);
-    if (m[7]) joins.add(m[7]);
+    rest = rest.slice(join[0].length);
+    if (join[1]) joins.add(join[1]);
     // A trailing "and" has nothing after it.
-    if (m[7] && !rest.trim()) return;
+    if (join[1] && !rest) return;
   }
   if (!tests.length || joins.size > 1) return;
   return { tests, join: joins.has("or") ? "or" : "and" };
@@ -374,12 +385,11 @@ export function condition(source: string): Condition | undefined {
 
 export function expression({ tests, join }: Condition) {
   return tests
-    .map(({ field, op, value, text, date, decimal }) => {
+    .map(({ field, op, value, text, date, decimal, gaps }) => {
       if (op === "is_null" || op === "is_empty") return `${field}.${op}()`;
       const written = text ? quoted(value) : date ? `#${value}#` : decimal ? `"${value}".to_decimal()` : value;
-      return op === "contains" || op === "starts_with"
-        ? `${field}.${op}(${written})`
-        : `${field} ${op} ${written}`;
+      const test = op === "contains" || op === "starts_with" ? `${field}.${op}(${written})` : `${field} ${op} ${written}`;
+      return gaps ? `(${test} ?? false)` : test;
     })
     .join(` ${join} `);
 }
@@ -401,7 +411,13 @@ export function besides(value: string, type?: string) {
 }
 
 /** Write a value the way its field's type needs it. */
-export function typed({ date: _, decimal, ...test }: Test, type?: string): Test {
+export function typed({ gaps: had, ...test }: Test, type?: string): Test {
+  // The engine compares an empty value only with == and !=.
+  const gaps = !["==", "!=", "is_null", "is_empty"].includes(test.op) && (type ? type.endsWith("?") : had);
+  return { ...valued(test, type), ...(gaps && { gaps }) };
+}
+
+function valued({ date: _, decimal, ...test }: Test, type?: string): Test {
   const value = test.value.trim();
   if (test.op === "contains" || test.op === "starts_with") return { ...test, text: true };
   if (value.startsWith("$vars.")) return { ...test, value, text: false };

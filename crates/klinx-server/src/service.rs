@@ -2,6 +2,7 @@
 //! narrow that authority, but cannot supply a checkout root or an acting user.
 mod audit;
 mod bindings;
+pub(crate) mod channels;
 mod data;
 pub(crate) mod demo;
 mod events;
@@ -47,6 +48,8 @@ pub(crate) struct Checkout {
     pub(crate) templates: Arc<[klinx_api::WorkspacePath]>,
     pub(crate) creatable: Arc<[klinx_api::WorkspacePath]>,
     pub(crate) pipelines: Arc<[klinx_api::WorkspacePath]>,
+    /// None when the user may not read the channels of the workspace.
+    pub(crate) channels: Option<Arc<channels::Shelf>>,
     pub(crate) store: Storage,
     pub(crate) document: DocumentId,
 }
@@ -68,7 +71,6 @@ struct Session {
 }
 
 pub(crate) struct Host {
-    pub(crate) channel_grant: Option<(Arc<[klinx_api::WorkspacePath]>, klinx_api::WorkspacePath)>,
     provider: Option<oidc::Provider>,
     pub(crate) github: Option<github::Provider>,
     pub(crate) tangled: Option<tangled::Provider>,
@@ -79,6 +81,9 @@ pub(crate) struct Host {
     sessions: Mutex<HashMap<blake3::Hash, Session>>,
     searches: Arc<Semaphore>,
     compilers: Arc<Semaphore>,
+    /// Checks of many channels take turns, so that they never keep all of the
+    /// compilers from everyone else.
+    checks: Arc<Semaphore>,
     #[cfg(feature = "debugger")]
     testers: Arc<Semaphore>,
     #[cfg(feature = "debugger")]
@@ -111,17 +116,9 @@ impl IntoResponse for Failure {
 }
 
 impl Host {
-    // Selection rotates the document handle but keeps the assigned catalog.
-    fn has_channels(&self, checkout: &Checkout) -> bool {
-        self.channel_grant.as_ref().is_some_and(|(catalog, path)| {
-            Arc::ptr_eq(catalog, &checkout.pipelines) && path == &checkout.document.path
-        })
-    }
-
     pub(crate) fn new(origin: String) -> Self {
         Self {
             provider: None,
-            channel_grant: None,
             github: None,
             tangled: None,
             origin,
@@ -131,6 +128,7 @@ impl Host {
             sessions: Mutex::default(),
             searches: Arc::new(Semaphore::new(2)),
             compilers: Arc::new(Semaphore::new(2)),
+            checks: Arc::new(Semaphore::new(1)),
             #[cfg(feature = "debugger")]
             testers: Arc::new(Semaphore::new(2)),
             #[cfg(feature = "debugger")]
@@ -190,6 +188,18 @@ impl Host {
             .route("/save", post(save))
             .route("/save-as", post(starters::save_as))
             .route(
+                "/schema-save",
+                post(pipelines::schema_save).layer(DefaultBodyLimit::max(4 * 1024 * 1024)),
+            )
+            .route(
+                "/channel-save",
+                post(pipelines::channel_save).layer(DefaultBodyLimit::max(2 * 1024 * 1024)),
+            )
+            .route(
+                "/channel-create",
+                post(pipelines::channel_create).layer(DefaultBodyLimit::max(64 * 1024)),
+            )
+            .route(
                 "/create",
                 post(starters::create).layer(DefaultBodyLimit::max(8192)),
             );
@@ -222,6 +232,14 @@ impl Host {
                 post(pipelines::list).layer(DefaultBodyLimit::max(4096)),
             )
             .route(
+                "/channels",
+                post(pipelines::channels).layer(DefaultBodyLimit::max(8192)),
+            )
+            .route(
+                "/channel",
+                post(pipelines::channel).layer(DefaultBodyLimit::max(8192)),
+            )
+            .route(
                 "/schema-uses",
                 post(pipelines::schema_uses).layer(DefaultBodyLimit::max(128 * 1024)),
             )
@@ -250,6 +268,10 @@ impl Host {
                 "/events",
                 post(events::poll).layer(DefaultBodyLimit::max(1024)),
             )
+            .route(
+                "/schema-check",
+                post(pipelines::schema_check).layer(DefaultBodyLimit::max(4 * 1024 * 1024)),
+            )
             .route("/composition", post(bindings::check))
             .route(
                 "/composition/saved",
@@ -268,6 +290,7 @@ impl Host {
             .route("/git/compare", post(history::compare))
             .route("/git/version", post(history::version))
             .route("/compile", post(build))
+            .route("/channel-check", post(check_channels))
             .layer(DefaultBodyLimit::max(7 * 1024 * 1024))
             .layer(middleware::from_fn_with_state(app.clone(), guard));
         let guarded = Router::new().nest(klinx_api::v1::PREFIX, guarded);
@@ -488,7 +511,7 @@ fn opened_locked(
         "git_ref":git_ref,
         "target": "$document",
         "inputs_revision": compile::INPUTS,
-        "channels":if host.has_channels(checkout){compile::channel_fixture::choices()}else{vec![]},
+        "channels": checkout.channels.is_some(),
         "engine_revision": compile::engine_revision()?,
         "history": checkout.git.is_some(),
         "events": true,
@@ -498,6 +521,10 @@ fn opened_locked(
         "clone":role == Role::Editor && github::enabled(host),
         "repository":checkout.remote.as_ref().map(|r|&r.repository.name),
     });
+    if role == Role::Editor && checkout.remote.is_none() {
+        let editable = checkout.channels.as_ref().is_some_and(|all| all.editable);
+        data["edit_channels"] = json!(editable);
+    }
     if role == Role::Editor
         && checkout.remote.is_none()
         && let Some(provider) = &host.tangled
@@ -598,15 +625,41 @@ async fn save(
     })
     .await
 }
+/// A draft to compile, with the schema files it names. The client sends their
+/// text, so that a draft of a schema can be tried before it is saved.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Build {
+    identity: klinx_api::CompileIdentity,
+    text: String,
+    #[serde(default)]
+    schemas: compile::Schemas,
+    /// A draft of the file in which the channel changes this pipeline.
+    #[serde(default)]
+    channel_text: Option<String>,
+}
+
+impl Build {
+    fn split(self) -> (CompileRequest, compile::Schemas) {
+        let request = CompileRequest {
+            identity: self.identity,
+            text: self.text,
+        };
+        (request, self.schemas)
+    }
+}
+
 async fn build(
     State(host): State<App>,
     headers: HeaderMap,
     axum::extract::RawQuery(query): axum::extract::RawQuery,
-    Json(request): Json<CompileRequest>,
+    Json(mut request): Json<Build>,
 ) -> Result<impl IntoResponse> {
+    let channel_text = request.channel_text.take();
+    let (request, schemas) = request.split();
     let checkout = host.checkout(&headers)?;
     if checkout.document != request.identity.document
-        || (request.identity.channel.is_some() && !host.has_channels(&checkout))
+        || (request.identity.channel.is_some() && checkout.channels.is_none())
     {
         return Err(Error::Forbidden.into());
     }
@@ -615,20 +668,79 @@ async fn build(
         Some("projection=raw") => compile::Projection::Raw,
         _ => return Err(Error::InvalidRequest.into()),
     };
+    // Without a channel, only what the client sent is used.
+    if request.identity.channel.is_some() {
+        github::checkout::still(&host, &headers, &checkout).await?;
+    }
     jobs::respond(
         host.clone(),
         headers,
-        checkout,
+        checkout.clone(),
         "compile",
-        run_projection(host, request, projection),
+        run_projection(
+            host,
+            request,
+            schemas,
+            projection,
+            Some((checkout.clone(), channel_text)),
+        ),
     )
     .await
 }
 
+/// A draft to compile for the channels that a search finds.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChannelCheck {
+    document: DocumentId,
+    text: String,
+    #[serde(default)]
+    schemas: compile::Schemas,
+    query: channels::Query,
+}
+
+async fn check_channels(
+    State(host): State<App>,
+    headers: HeaderMap,
+    Json(request): Json<ChannelCheck>,
+) -> Result<impl IntoResponse> {
+    let checkout = host.checkout(&headers)?;
+    if checkout.document != request.document || checkout.channels.is_none() {
+        return Err(Error::Forbidden.into());
+    }
+    if !request.query.valid()
+        || request.text.len() > compile::MAX_DRAFT
+        || !compile::schemas_fit(&request.schemas)
+    {
+        return Err(Error::InvalidRequest.into());
+    }
+    let slot = |slots: &Arc<Semaphore>| {
+        (slots.clone().try_acquire_owned()).map_err(|_| Failure(Error::Unavailable))
+    };
+    let held = (slot(&host.checks)?, slot(&host.compilers)?);
+    github::checkout::still(&host, &headers, &checkout).await?;
+    let active = checkout.clone();
+    let work = blocking(move || {
+        let _held = held;
+        channels::check(
+            &active,
+            &request.query,
+            &request.text,
+            &request.schemas,
+            &compile::channels::read,
+            &compile::channels::check,
+        )
+    });
+    jobs::respond(host.clone(), headers, checkout, "check", work).await
+}
+
 async fn run_projection(
     host: App,
-    request: CompileRequest,
+    mut request: CompileRequest,
+    schemas: compile::Schemas,
     projection: compile::Projection,
+    // Where channels are, and a draft of the one asked for.
+    checkout: Option<(Arc<Checkout>, Option<String>)>,
 ) -> Result<Json<impl serde::Serialize>> {
     let permit = host
         .compilers
@@ -637,7 +749,24 @@ async fn run_projection(
         .map_err(|_| Error::Unavailable)?;
     blocking(move || {
         let _permit = permit;
-        compile::project(request, projection)
+        let channel = match request.identity.channel.clone() {
+            None => None,
+            Some(id) => {
+                let (checkout, draft) = checkout.ok_or(Error::Forbidden)?;
+                let mut chosen = channels::select(&checkout, &id, &compile::channels::read)?;
+                if let Some(draft) = draft {
+                    // The request names the files that the draft is based on,
+                    // and the reply those that it was compiled with.
+                    if request.identity.inputs_revision != chosen.revision() {
+                        return Err(Error::StaleInputs);
+                    }
+                    chosen.redraft(draft).ok_or(Error::InvalidRequest)?;
+                    request.identity.inputs_revision = chosen.revision();
+                }
+                Some(chosen)
+            }
+        };
+        compile::project(request, schemas, projection, channel)
     })
     .await
 }

@@ -65,7 +65,7 @@ The rules live in root `AGENTS.md` (Safety Rules, Issues And Workflow Frameworks
 ## Known Limitations
 
 - No automated UI integration target was found for the desktop webview; UI validation remains cargo checks plus manual or headless screenshot review.
-- The root README and workspace manifest identify all eight Clinker dependencies at `81ab4737c`.
+- The root README and workspace manifest identify all eight Clinker dependencies at `1f8f14b99`.
 - Some UI pages and actions are partially implemented or placeholder-like. Inspect source before claiming a workflow is complete.
 
 ## First Prompt For A New Session

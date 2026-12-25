@@ -39,8 +39,12 @@ pub(crate) struct Account {
     pub(crate) create_pipelines: Vec<klinx_api::WorkspacePath>,
     #[serde(default)]
     pub(crate) pipelines: Vec<klinx_api::WorkspacePath>,
+    /// Whether the account may read every channel of its workspace.
     #[serde(default)]
-    pub(crate) test_channel_pipeline: Option<klinx_api::WorkspacePath>,
+    pub(crate) channels: bool,
+    /// Whether it may also change and add channels, if it is an editor.
+    #[serde(default)]
+    pub(crate) edit_channels: bool,
 }
 
 impl Account {
