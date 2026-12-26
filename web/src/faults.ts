@@ -1,6 +1,6 @@
 import { count, list, reason, rejection } from "./words";
 import type { Counted } from "./api";
-import type { Stage } from "./pipeline";
+import type { Pipeline, Stage } from "./pipeline";
 import { APART, BY_FIELD, CXL, GROUPS } from "./renames";
 import type { Scalar, Yaml } from "./yaml";
 
@@ -51,7 +51,32 @@ export type Fault = {
   any?: boolean;
   /** They are steps that it reads from, not fields. */
   steps?: boolean;
+  /** They do not arrive at the step. */
+  missing?: boolean;
 };
+
+/** The steps whose fields the engine cannot tell, each with the wrong step that
+ * is the reason. A split and an envelope hand on what arrives even when they
+ * are wrong, and a merge has the fields of its first input. */
+export function untold(pipeline: Pipeline, faults: Fault[]): Map<string, string> {
+  const wrong = new Set(faults.flatMap((f) => (f.first && f.step ? [f.step] : [])));
+  const lost = new Map<string, string>();
+  for (const s of pipeline.stages) {
+    const read = s.kind === "merge" || s.kind === "envelope" ? s.inputs.slice(0, 1) : s.inputs;
+    const above = read.map((i) => lost.get(i.stage)).find(Boolean);
+    const cause = above ?? (wrong.has(s.name) && s.kind !== "route" && s.kind !== "envelope" ? s.name : undefined);
+    if (cause) lost.set(s.name, cause);
+  }
+  return lost;
+}
+
+/** The step to put right before it is known whether a field is really missing. */
+export function waits({ names, missing }: Fault, stage: Stage, lost: Map<string, string>): string | undefined {
+  if (!missing || !names) return;
+  // A look-up says which of its inputs should have the field.
+  const roles = names.map((n) => (n.includes(".") ? n.slice(0, n.indexOf(".")) : undefined));
+  return stage.inputs.filter((i) => roles.some((r) => r === undefined || r === i.role)).map((i) => lost.get(i.stage)).find(Boolean);
+}
 
 /** The expressions of a step. A setting or a branch can have the name of a
  * field, and fixed words such as "first" can too. */
@@ -105,7 +130,7 @@ export function fault(message: string, arriving: (step: string) => string[] = ()
     if (!names.length && settings.length) return { step, first, says: `${step} uses ${settings.length === 1 ? "the shared setting" : "the shared settings"} ${list(settings)}, which this pipeline does not have.` };
     if (!names.length) return raw;
     const close = names.length === 1 ? meant(names[0], arriving(step)) : undefined;
-    return { step, first, names, says: `${step} uses ${list(names)}, which no step before it provides.${close ? ` Did you mean ${close}?` : ""}` };
+    return { step, first, names, missing: true, says: `${step} uses ${list(names)}, which no step before it provides.${close ? ` Did you mean ${close}?` : ""}` };
   }
   if (code === "E200" && step) {
     // Both are numbers in plain words, so the way out has to say more.
@@ -122,7 +147,7 @@ export function fault(message: string, arriving: (step: string) => string[] = ()
   if (code === "E202" && step) return { step, first, says: `An expression in ${step} cannot be read. ${/expected '\)', got (Newline|Eof|end)/i.test(rest) ? "A closing bracket is missing on the same line." : "Something is missing or in the wrong place."}` };
   if ((code === "E304" || code === "E308") && step) {
     const field = /unknown field `([^`]+)`/.exec(rest)?.[1];
-    return field ? { step, names: [field], says: `${step} ${code === "E304" ? "matches records by" : "uses"} ${field}, which does not arrive there.` } : raw;
+    return field ? { step, names: [field], missing: true, says: `${step} ${code === "E304" ? "matches records by" : "uses"} ${field}, which does not arrive there.` } : raw;
   }
   if (code === "E319" && step) return { step, says: `A record found no match at ${step}, which is set to fail the whole run then.` };
   const twice = /^composition node .* duplicate node name: "([^"]+)"/.exec(rest)?.[1];
@@ -131,7 +156,7 @@ export function fault(message: string, arriving: (step: string) => string[] = ()
   const unread = /^node "([^"]+)" input "([^"]+)" references an undeclared node/.exec(rest) ?? /^at line \d+: combine "([^"]+)" input '[^']*' references undeclared upstream "([^"]+)"/.exec(rest);
   if (code === "E004" && unread) return { step: unread[1], names: [unread[2]], steps: true, says: `${unread[1]} reads from ${unread[2]}, which is not in this pipeline.` };
   const choice = /line (\d+) column \d+: unknown variant `([^`]*)`, expected (?:one of )?(.+)$/.exec(line);
-  if (choice) return { says: `Line ${choice[1]}: ${choice[2] || "nothing"} cannot be used here. Use ${list(choice[3].replaceAll("`", "").split(/, | or /), "or")}.` };
+  if (choice) return { says: `Line ${choice[1]}: ${choice[2] && choice[2] !== "~" ? choice[2] : "an empty value"} cannot be used here. Use ${list(choice[3].replaceAll("`", "").split(/, | or /), "or")}.` };
   return raw;
 }
 

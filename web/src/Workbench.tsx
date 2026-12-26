@@ -9,7 +9,7 @@ import { Versions } from "./Versions";
 import type { Earlier } from "./Versions";
 import type { Filter } from "./Details";
 import { freeName, insertSource } from "./edits";
-import { fault, kindOf, namedAt } from "./faults";
+import { fault, kindOf, namedAt, untold, waits } from "./faults";
 import { fieldsSince } from "./fields";
 import type { Try } from "./Formula";
 import type { Edit } from "./edits";
@@ -24,7 +24,7 @@ import { explain } from "./host";
 import type { Data, Host, Opened } from "./host";
 import { Original, Pick, Tabs } from "./parts";
 import { PickFile } from "./PickFile";
-import { following, read, replaced, sameFile, stepless } from "./pipeline";
+import { read, replaced, sameFile, stepless } from "./pipeline";
 import type { Stage } from "./pipeline";
 import { fieldList, fieldsIn, schemaFile, useSchemas } from "./schemas";
 import type { Shared } from "./schemas";
@@ -287,14 +287,14 @@ export function Workbench({
   const problems = useMemo((): (Problem & { stage?: Stage })[] => {
     if (compiled?.text !== text || compiled.channel !== channel.run.channel) return [];
     const errors = compiled.result.diagnostics.filter((d) => d.severity === "error").map((d) => ({ d, told: fault(d.message, arriving) }));
-    const later = new Map(errors.flatMap(({ told }) => (told.first && told.step && pipeline ? following(pipeline, told.step).map((s) => [s.name, told.step!] as const) : [])));
+    const lost = pipeline ? untold(pipeline, errors.map((e) => e.told)) : new Map<string, string>();
     return errors
       .map(({ d, told }) => {
         let from = d.range ? character(text, d.range.start) : 0;
         let to = d.range ? character(text, d.range.end) : 0;
         const stage = d.range ? pipeline?.stages.find((s) => from >= s.from && from <= s.to) : undefined;
-        // The fields that arrive are not known while a step before it is wrong.
-        const cause = told.names && told.step ? later.get(told.step) : undefined;
+        const own = pipeline?.stages.find((s) => s.name === told.step);
+        const cause = own && waits(told, own, lost);
         const says = cause ? `${told.step} cannot be checked until ${cause} is put right.` : told.says;
         // The engine marks where the step begins. The name it means says more.
         const name = !cause && stage && told.names ? namedAt(text, stage, told) : undefined;

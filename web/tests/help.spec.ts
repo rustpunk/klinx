@@ -2,7 +2,7 @@
 // applied, problems in plain words, and which records a change affects.
 import type { Page } from "@playwright/test";
 import { reads } from "../src/Formula";
-import { fault, meant, namedAt, stopped } from "../src/faults";
+import { fault, meant, namedAt, stopped, untold, waits } from "../src/faults";
 import { fieldsSince } from "../src/fields";
 import { usedLater } from "../src/lineage";
 import type { View } from "../src/lineage";
@@ -45,6 +45,7 @@ test("messages of the engine are said in plain words", () => {
   const file = `nodes:\n  - type: combine\n    name: find\n    input:\n      shosp: sales\n      shops: shosp\n    config: {}\n`;
   expect(namedAt(file, read(file)!.stages[0], lost)).toBe(file.lastIndexOf("shosp"));
   expect(says("YAML parse error: error: line 56 column 14: unknown variant `frist`, expected one of `first`, `all`, `collect`")).toBe("Line 56: frist cannot be used here. Use first, all or collect.");
+  expect(says("YAML parse error: error: line 56 column 14: unknown variant `~`, expected one of `first`, `all`, `collect`")).toBe("Line 56: an empty value cannot be used here. Use first, all or collect.");
   // A rule inside a step has a name of its own there.
   expect(fault(`E203 CXL name resolution failed in "tidy:big:drop_group_when": unresolved identifier 'nope'`).step).toBe("tidy");
   expect(says(`E202 CXL parse error in "clean": expected ')', got Ident("b")`)).toBe("An expression in clean cannot be read. Something is missing or in the wrong place.");
@@ -639,6 +640,47 @@ test("the YAML says what is wrong below the line, and what a field is", async ({
   await expect(page.locator(".cm-says").last()).toHaveText("product_lookup cannot be checked until normalize_fields is put right.");
   await expect(page.locator(".cm-says").first()).toHaveText("normalize_fields uses unit_prices, which no step before it provides. Did you mean unit_price?");
   await expect(page.locator(".cm-problem").first()).toHaveText("unit_prices");
+});
+
+test("a step after a wrong one is unchecked only where its fields are not known", () => {
+  const pipeline = read(`nodes:
+  - { type: source, name: a }
+  - { type: source, name: b }
+  - { type: transform, name: clean, input: a }
+  - { type: route, name: split, input: clean, config: { conditions: { big: x }, default: small } }
+  - { type: merge, name: both, inputs: [split.big, b] }
+  - { type: merge, name: other, inputs: [b, split.big] }
+  - { type: combine, name: find, input: { l: both, r: b } }
+  - { type: combine, name: found, input: { l: other, r: b } }
+`)!;
+  const step = (name: string) => pipeline.stages.find((s) => s.name === name)!;
+  const wrong = (name: string) => untold(pipeline, [fault(`E203 CXL name resolution failed in "${name}": unresolved identifier 'z'`)]);
+  const lacks = (name: string, field: string) => fault(`E304 combine "${name}" where-clause references unknown field \`${field}\``);
+  expect(waits(lacks("find", "l.x"), step("find"), wrong("clean"))).toBe("clean");
+  // The other input is known, and so is the one that a merge takes its fields from.
+  expect(waits(lacks("find", "r.x"), step("find"), wrong("clean"))).toBeUndefined();
+  expect(waits(lacks("found", "l.x"), step("found"), wrong("clean"))).toBeUndefined();
+  // A wrong split still says which fields it has.
+  expect(waits(lacks("find", "l.x"), step("find"), wrong("split (branch big)"))).toBeUndefined();
+  expect(waits(fault(`E004 at line 9: combine "find" input 'l' references undeclared upstream "bth"`), step("find"), wrong("clean"))).toBeUndefined();
+});
+
+test("a mistake after a wrong split is told as what it is", async ({ page, demo }) => {
+  await page.goto(`${demo}/?pipeline=layout_benchmark_order_lifecycle.yaml`);
+  await expect(page.locator(".headline")).toBeVisible();
+  await button(page, "YAML").click();
+  // Only the lines in view are drawn.
+  await page.locator(".cm-scroller").evaluate((e) => (e.scrollTop = e.scrollHeight * 0.2));
+  await page.locator(".cm-line", { hasText: 'high_value: "line_total >= 500"' }).click();
+  await page.keyboard.press("End");
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.type(" + totl");
+  await page.locator(".cm-line", { hasText: /^\s*emit line_total = line_total$/ }).last().click();
+  await page.keyboard.press("End");
+  await page.keyboard.type("s");
+  await expect(page.locator(".cm-says", { hasText: /_work uses line_totals, which no step before it provides\. Did you mean line_total\?/ })).toHaveCount(1);
+  await expect(page.locator(".cm-says", { hasText: "cannot be checked" })).toHaveCount(0);
+  await expect(page.locator(".cm-problem", { hasText: "line_totals" })).toHaveCount(1);
 });
 
 for (const colorScheme of ["light", "dark"] as const)
