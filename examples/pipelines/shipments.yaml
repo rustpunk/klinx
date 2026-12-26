@@ -1,0 +1,42 @@
+pipeline:
+  name: shipments
+
+# Shipments from a JSON file. The records are a list inside other values, and
+# some of their fields are inside `to`.
+
+nodes:
+  - type: source
+    name: shipments
+    config:
+      name: shipments
+      type: json
+      path: ./data/shipments.json
+      options:
+        format: object
+        record_path: data.shipments
+      schema:
+        - { name: id, type: string }
+        - { name: city, source_name: "to.city", type: string }
+        - { name: country, source_name: "to.country", type: string }
+        - { name: weight_kg, type: float }
+        - { name: tags, type: string, multiple: true }
+        - { name: delivered, type: bool }
+
+  - type: transform
+    name: heavy
+    input: shipments
+    config:
+      cxl: |
+        filter weight_kg > 1.0
+        emit freight = weight_kg * 2.5
+
+  - type: sink
+    name: billed
+    input: heavy
+    config:
+      name: billed
+      type: json
+      path: ./output/billed.jsonl
+      options:
+        format: ndjson
+        pretty: false

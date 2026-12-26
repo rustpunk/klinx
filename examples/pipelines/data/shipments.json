@@ -1,0 +1,10 @@
+{
+  "sent_at": "2026-01-05",
+  "data": {
+    "shipments": [
+      { "id": "S-1", "to": { "city": "Oslo", "country": "NO" }, "weight_kg": 2.5, "tags": ["fragile", "rush"], "delivered": true },
+      { "id": "S-2", "to": { "city": "Rome", "country": "IT" }, "weight_kg": 0.4, "tags": [], "delivered": false },
+      { "id": "S-3", "to": { "city": "Lyon", "country": "FR" }, "weight_kg": 7, "tags": ["pallet"], "delivered": false }
+    ]
+  }
+}

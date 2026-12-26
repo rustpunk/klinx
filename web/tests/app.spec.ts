@@ -896,6 +896,11 @@ for (const [pipeline, stage, says] of [
   ["multi_source_session.yaml", "user_sessions", /groups/],
   ["tumbling_clicks.yaml", "hourly_clicks", /groups/],
   ["layout_benchmark_order_lifecycle.yaml", "routed_orders", /5 passed/],
+  ["purchase_orders.yaml", "purchase_orders", /4 read/],
+  ["shipments.yaml", "heavy", /1 left out by the filter/],
+  ["accounts.yaml", "active", /1 left out by the filter/],
+  ["payments.yaml", "by_type", /3 to paid.*2 to notes/s],
+  ["till.yaml", "sales", /2 left out by the filter/],
 ] as const)
   test(`every record is accounted for in ${pipeline}`, async ({ page, demo }) => {
     const problems = await open(page, demo, pipeline);

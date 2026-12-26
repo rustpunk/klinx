@@ -1,0 +1,65 @@
+pipeline:
+  name: purchase_orders
+
+# Purchase orders from an XML file with elements that repeat:
+#
+#   split_to_rows   each <LineItem> becomes a record of its own, with the
+#                   fields of its order and the number of the line
+#   multiple: true  the <Tag> elements of an order stay together in one field
+#   split_values    one <cost_centres> text holds several values
+#
+# PO-1003 has no <LineItem>. It still gives one record, with empty line fields.
+
+nodes:
+  - type: source
+    name: purchase_orders
+    config:
+      name: purchase_orders
+      type: xml
+      path: ./data/purchase_orders.xml
+      options:
+        record_path: PurchaseOrders/Order
+      split_to_rows:
+        - field: LineItem
+          mode: extract
+          position_column: line_no
+      split_values:
+        - field: cost_centres
+          delimiter: ";"
+      schema:
+        - { name: order_id, type: string }
+        - { name: customer, type: string }
+        - { name: tags, type: { nullable: string }, source_name: Tag, multiple: true }
+        - { name: cost_centres, type: { nullable: string }, multiple: true }
+        - { name: line_no, type: { nullable: int } }
+        - { name: sku, type: { nullable: string } }
+        - { name: qty, type: { nullable: int } }
+        - { name: unit_price, type: { nullable: float } }
+
+  - type: transform
+    name: priced_lines
+    description: Extend each line with its own total
+    input: purchase_orders
+    config:
+      cxl: |
+        emit order_id = order_id
+        emit customer = customer
+        emit tags = tags
+        emit cost_centres = cost_centres
+        emit line_no = line_no
+        emit sku = sku
+        emit qty = qty
+        emit unit_price = unit_price
+        emit line_total = qty * unit_price
+
+  - type: sink
+    name: lines
+    input: priced_lines
+    config:
+      name: lines
+      type: json
+      path: ./output/purchase_order_lines.json
+      include_unmapped: false
+
+error_handling:
+  strategy: fail_fast
