@@ -55,7 +55,7 @@ test("records with a problem come first, and say what they looked for", async ({
   const numbers = () => details(page).getByRole("button", { name: /^Follow record/ }).allInnerTexts();
   await expect.poll(numbers).toEqual(["3", "1", "2", "4", "5"]);
   // What the look-up goes by stands before the fields it fills.
-  await expect(details(page).getByRole("columnheader").nth(2)).toHaveText("product_code");
+  await expect(details(page).getByRole("columnheader").nth(3)).toContainText("product_code");
   await button(page, "List them in the order they came").click();
   await expect.poll(numbers).toEqual(["1", "2", "3", "4", "5"]);
   await details(page).getByTitle("Sort by quantity").click();
@@ -67,6 +67,62 @@ test("records with a problem come first, and say what they looked for", async ({
   await expect(button(page, /PROD-A/)).not.toContainText("problem");
   await button(page, "Follow record 3").click();
   await expect(details(page)).toContainText("It looked in products for product_code PROD-X and found nothing.");
+});
+
+test("the table of records is worked with from the keyboard", async ({ page, demo }) => {
+  await open(page, demo);
+  const table = details(page).getByRole("grid", { name: "Records at product_lookup" });
+  const at = (row: number, column: number) => table.getByRole("row").nth(row).locator("th, td").nth(column);
+  await expect(at(0, 1)).toHaveText("order_idstring");
+  await expect(at(0, 4)).toHaveText("product_namenew string");
+  // The table is one stop for Tab.
+  await expect(table.locator("[tabindex='0']")).toHaveCount(1);
+  await table.locator("[tabindex='0']").focus();
+  await expect(at(1, 0)).toBeFocused();
+  for (const key of ["ArrowRight", "ArrowRight", "ArrowRight"]) await page.keyboard.press(key);
+  await expect(at(1, 3)).toBeFocused();
+  await expect(details(page)).toContainText("product_code PROD-X text");
+  await page.keyboard.press("Control+End");
+  await expect(at(5, (await table.getByRole("columnheader").count()) - 1)).toBeFocused();
+  await expect(at(5, 0)).toBeInViewport();
+  await page.keyboard.press("Control+Home");
+  for (const key of ["ArrowUp", "ArrowRight"]) await page.keyboard.press(key);
+  await expect(at(0, 2)).toBeFocused();
+  // A width can be changed without dragging.
+  const width = async () => (await at(0, 1).boundingBox())!.width;
+  await page.keyboard.press("ArrowLeft");
+  const before = await width();
+  await page.keyboard.press("Shift+ArrowRight");
+  await expect.poll(width).toBeCloseTo(before + 40, 0);
+  await page.keyboard.press("Enter");
+  await expect(at(0, 1)).toHaveAttribute("aria-sort", "ascending");
+  await expect(table.getByRole("button", { name: /^Follow record/ })).toHaveText(["1", "2", "3", "4", "5"]);
+  // What is selected stays with its record when the order changes.
+  await at(1, 3).click();
+  await details(page).getByTitle("Sort by order_id").click();
+  await at(5, 3).click();
+  await details(page).getByRole("button", { name: "Show only records with this value" }).click();
+  await expect(table.getByRole("button", { name: /^Follow record/ })).toHaveCount(2);
+  await page.keyboard.press("Tab");
+  await accessible(page, "a selected value");
+});
+
+test("fields without a column stay chosen while one record is looked at", async ({ page, demo }) => {
+  await open(page, demo);
+  const table = details(page).getByRole("grid");
+  await button(page, "Choose fields").click();
+  await accessible(page, "the fields to show");
+  await button(page, "Only what this step sets").click();
+  await expect(table.getByRole("columnheader")).toHaveText([/^#/, /^order_id/, /^what happened/, /^product_name/, /^category/, /^weight_kg/, /^is_high_value/, /^shipping_cost/]);
+  await page.getByRole("checkbox", { name: /^category/ }).uncheck();
+  await page.keyboard.press("Escape");
+  await expect(button(page, /^\d of \d+ fields$/)).toBeFocused();
+  await expect(table.getByRole("columnheader", { name: /^category/ })).toHaveCount(0);
+  await button(page, "Follow record 1").click();
+  await expect(details(page).getByRole("heading")).toContainText("Record 1 at product_lookup");
+  await expect(table).toHaveCount(0);
+  await button(page, "Show all").click();
+  await expect(table.getByRole("columnheader")).toHaveCount(7);
 });
 
 test("a form change is tested, compared and undone without touching other lines", async ({ page, demo }) => {
@@ -1468,6 +1524,58 @@ nodes:
 `);
 });
 
+const wide = Array.from({ length: 70 }, (_, i) => `f${i + 1}`);
+test("spaces, decimals and a value that was refused can be seen in the table", async ({ page }) => {
+  await workspace(async (at) => {
+    await signIn(page, at);
+    await button(page, "Choose a file").first().click();
+    const line = (...first: string[]) => [...first, ...wide.map(() => "x")].join(",");
+    await page.locator("input[type=file]").first().setInputFiles({ name: "stock.csv", mimeType: "text/csv", buffer: Buffer.from([["code", "price", ...wide].join(","), line("  A 1 ", "2"), line("", "10.25"), line("B", "cheap")].join("\n")) });
+    await tested(page);
+    await button(page, "Steps").click();
+    await row(page, "stock").locator(".stage-name").click();
+    const view = details(page);
+    await button(page, "Records").click();
+    const table = view.getByRole("grid");
+    const cell = (record: number, column: number) => table.locator("tr", { has: page.getByRole("button", { name: `Follow record ${record}`, exact: true }) }).locator("td").nth(column);
+    // Order of the columns: number, code, what happened, price.
+    await expect(cell(3, 0).getByRole("img", { name: "Has a problem" })).toBeVisible();
+    await expect(cell(3, 3)).toHaveText("cheap");
+    await expect(cell(3, 3)).toHaveClass(/cause/);
+    await expect(cell(1, 1).locator(".space")).toHaveCount(2);
+    expect(await cell(1, 1).textContent()).toBe("  A 1 ");
+    await cell(1, 1).click();
+    await expect(view).toContainText("2 spaces in front · 1 space behind");
+    // The points of 2.0 and 10.25 are below each other.
+    const end = (record: number) => cell(record, 3).locator("span").evaluate((el) => el.getBoundingClientRect().right);
+    expect(await end(1)).toBe(await end(2));
+    await expect(cell(1, 3).locator("[data-pad]")).toHaveAttribute("data-pad", "0");
+    // Seventy-two fields and what happened, of which the first sixty are drawn.
+    await expect(table.getByRole("columnheader")).toHaveCount(62);
+    await button(page, "Show all 72 fields").click();
+    await expect(table.getByRole("columnheader")).toHaveCount(74);
+  }, `pipeline: { name: t }
+nodes:
+  - type: source
+    name: stock
+    config:
+      name: stock
+      type: csv
+      path: ./stock.csv
+      schema:
+        - { name: code, type: string }
+        - { name: price, type: float }
+${wide.map((f) => `        - { name: ${f}, type: string }`).join("\n")}
+  - type: sink
+    name: out
+    input: stock
+    config: { name: out, type: csv, path: ./out.csv }
+error_handling:
+  strategy: continue
+  dlq: { path: ./errors.csv }
+`);
+});
+
 test("records that all end at one step still show their values", async ({ page }) => {
   await workspace(async (at) => {
     await signIn(page, at);
@@ -1478,7 +1586,7 @@ test("records that all end at one step still show their values", async ({ page }
     await row(page, "grown").locator(".stage-name").click();
     const view = details(page);
     await button(page, "Records").click();
-    const table = view.getByRole("region", { name: /^Records/ }).getByRole("table");
+    const table = view.getByRole("grid", { name: /^Records/ });
     await expect(table.getByRole("row")).toHaveCount(3);
     await expect(table).toContainText("ada");
     await table.getByRole("row").nth(1).getByRole("button").click();

@@ -639,6 +639,7 @@ export function Workbench({
           opened={opened}
           trial={shown.result}
           stage={stage}
+          fields={fieldsOf(stage.name)}
           counted={here}
           certain={certain}
           stale={stale}

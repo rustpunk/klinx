@@ -545,3 +545,76 @@ input.places { width: 90px; }
 .label-row > input { flex: 1 1 100px; min-width: 0; }
 .channel-settings { padding: 8px 0; max-height: 45vh; overflow: auto; }
 .channel-settings textarea { width: 100%; resize: vertical; }
+
+/* The records as a table to work in. The head and the first field stay in view. */
+.gridbox { position: relative; display: flex; flex-direction: column; min-width: 0; border: 1px solid var(--line-1); border-radius: 6px; background: var(--surface); }
+.grid { max-height: min(620px, 70dvh); border-radius: 6px 6px 0 0; }
+.grid table { border-collapse: separate; border-spacing: 0; font-size: 13px; line-height: 20px; }
+.grid :is(th, td) { padding: 5px 12px; background: var(--surface); }
+.grid tbody tr:last-child td { border-bottom: 0; }
+.grid thead th { position: sticky; top: 0; z-index: 2; padding: 6px 12px; vertical-align: top; border-bottom: 1px solid var(--control-line); }
+.grid td { position: relative; cursor: default; }
+.grid .nr { position: sticky; left: 0; z-index: 1; width: 68px; min-width: 68px; max-width: 68px; color: var(--text-2); }
+.grid [data-first] { position: sticky; left: 68px; z-index: 1; box-shadow: 1px 0 0 var(--line-1); }
+.grid thead :is(.nr, [data-first]) { z-index: 3; }
+.grid .name { display: flex; gap: 6px; align-items: center; min-height: 24px; font-weight: 600; }
+.grid .digits .name { flex-direction: row-reverse; margin-left: auto; }
+.grid .sorted { width: 1ch; }
+.grid .type { display: block; min-height: 18px; font: 13px/18px var(--sans); }
+.grid .type em { font-style: normal; font-weight: 600; color: var(--text); }
+.grid th.nr { line-height: 24px; }
+.grid td.nr { padding-block: 3px; }
+.grid [data-pad]::after { content: attr(data-pad); visibility: hidden; }
+.grid .cross { margin-right: 6px; }
+.cross { fill: none; stroke: var(--problem-text); stroke-width: 2; }
+.nil { padding: 0 5px; border: 1px dashed var(--control-line); border-radius: 3px; font: 13px/18px var(--sans); color: var(--text-3); }
+/* A dot for each space, which stays a space when it is copied. */
+.space { white-space: pre; background: radial-gradient(circle, var(--problem-text) 1px, transparent 1.5px) 0 0 / 1ch 100%; }
+.grid tr.ended td { color: var(--text-2); }
+.grid tbody tr:hover td { background: var(--fill-1); }
+.grid tr.bad td { background: var(--problem-row); }
+.grid tbody tr.at td { background: var(--fill-1); }
+.grid tbody tr.bad:is(.at, :hover) td { background: var(--problem-tint); }
+.grid td.cause { color: var(--problem-text); font-weight: 600; }
+.grid td.why { font-family: var(--sans); }
+.grid tr.bad td.why { color: var(--problem-text); }
+.grid :is(td, th):focus-visible { outline: 0; }
+.grid :is(td[aria-selected="true"], :is(td, th):focus-visible)::after { content: ""; position: absolute; inset: 0; border: 2px solid var(--draft-text); pointer-events: none; }
+.grip { position: absolute; top: 0; right: 0; width: 9px; height: 100%; cursor: col-resize; touch-action: none; }
+.grip::after { content: ""; position: absolute; inset: 8px 0 8px auto; width: 1px; background: var(--line-1); }
+.grip:is(:hover, :active)::after { inset-block: 0; width: 3px; background: var(--draft-text); }
+.under { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; min-height: 42px; padding: 4px 6px 4px 12px; border-top: 1px solid var(--line-1); }
+.cell-says { flex: 1 1 280px; min-width: 0; max-height: 82px; overflow: auto; overflow-wrap: anywhere; }
+.cell-says .code { margin-right: 6px; color: var(--text-2); }
+.cell-says .is { font: 600 13px/20px var(--mono); white-space: pre-wrap; }
+.cell-says small { margin-left: 6px; font-size: 13px; color: var(--text-2); }
+.choose { position: relative; margin-left: auto; }
+.choose > button { min-height: 30px; padding-block: 3px; }
+.pop { position: absolute; right: 0; bottom: calc(100% + 6px); z-index: 6; display: flex; flex-direction: column; width: max-content; min-width: 240px; max-width: calc(100vw - 40px); max-height: 340px; overflow: auto; padding: 10px 14px; border: 1px solid var(--control-line); border-radius: 6px; background: var(--surface); box-shadow: 0 8px 24px oklch(0 0 0 / .16); }
+.pop .row { gap: 4px 16px; padding-bottom: 6px; }
+.pop label { display: flex; gap: 8px; align-items: center; min-height: 28px; }
+.pop input { width: 16px; height: 16px; min-height: 0; margin: 0; }
+.pop small { margin-left: auto; padding-left: 16px; font-size: 13px; color: var(--text-3); }
+.pop .link:disabled { color: var(--text-3); text-decoration: none; background: none; }
+/* Answers that come at once would only flash these. */
+.on-its-way { position: absolute; inset: 0 0 auto; z-index: 5; height: 2px; background: linear-gradient(90deg, transparent, var(--draft-text), transparent) 0 0 / 40% 100% no-repeat; animation: appear .1s .15s backwards, pass 1.1s .15s linear infinite; }
+.bones { border: 1px solid var(--line-1); border-radius: 6px; animation: appear .1s .15s backwards; }
+.bones > div { display: flex; gap: 40px; align-items: center; height: 31px; padding: 0 12px; overflow: hidden; }
+.bones > div + div { border-top: 1px solid var(--line-2); }
+.bones i { flex: none; height: 9px; border-radius: 2px; background: var(--fill-2); }
+@media (prefers-reduced-motion: reduce) {
+  .on-its-way { background-position: 0 0; background-size: 100% 100%; animation: appear .1s .15s backwards; }
+}
+@keyframes appear { from { opacity: 0; } }
+@keyframes pass { from { background-position: -70% 0; } to { background-position: 170% 0; } }
+table.fields { font-size: 13px; line-height: 20px; }
+table.fields :is(th, td) { padding-inline: 12px; }
+table.fields tbody th small { margin-left: 8px; font: 13px/20px var(--sans); }
+@media (max-width: 620px) {
+  .grid .nr { width: 52px; min-width: 52px; max-width: 52px; padding-inline: 8px; }
+  .grid .cross { margin-right: 3px; }
+  .grid [data-first] { position: relative; left: auto; box-shadow: none; }
+  .grid thead [data-first] { position: sticky; }
+  .choose { margin-left: 0; }
+  .pop { right: auto; left: 0; }
+}

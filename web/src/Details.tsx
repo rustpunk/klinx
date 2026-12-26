@@ -1,6 +1,8 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import type { Clause, Counted, Effect, Groups, Outcome, Record_, Row, Rows, Totals, Trial } from "./api";
 import { diff } from "./diff";
+import { Grid, Waiting } from "./Grid";
+import type { Shape } from "./Grid";
 import type { Host, Opened } from "./host";
 import { Pager, Pick } from "./parts";
 import { AS_IS, expressions, rewrites, usedBeyond, uses } from "./lineage";
@@ -10,7 +12,7 @@ import { driver, lookedUp, rewritten, unread } from "./pipeline";
 import type { Pipeline, Stage } from "./pipeline";
 import { Passing, passes } from "./Steps";
 import { useAnswer } from "./useRuns";
-import { count, doubt, fails, isDigits, isProblem, isQuiet, list, outcome, share, kindOfCell, show, unit } from "./words";
+import { count, doubt, fails, isProblem, isQuiet, list, outcome, share, kindOfCell, show, unit } from "./words";
 
 export type Filter = { id: string; label: string; clause: Clause };
 
@@ -26,8 +28,6 @@ type Shared = {
   /** The test ran for a channel, which can have replaced the rules of a step. */
   channel?: string;
 };
-
-const MOST_COLUMNS = 60;
 
 function headline(counted: Counted, rows: Rows | undefined, filtered: boolean, failed: boolean, certain: boolean): [string, string] {
   const { name, kind } = counted;
@@ -75,8 +75,8 @@ export function consequence(o: Outcome, stage: Stage, { failure, varies }: Total
   if (o.reason === "filter") return `${they} did not fit the rule in ${stage.name}, which does not pass ${them} on.`;
 }
 
-export function Records(props: Shared & { certain: boolean; stale: boolean; onFix: () => void; onErrors: () => void }) {
-  const { host, opened, trial, stage, counted, certain, stale, filters, onFilter, gone, channel, onFix, onErrors } = props;
+export function Records(props: Shared & { /** The fields of the step in the draft. */ fields: { name: string; type?: string }[]; certain: boolean; stale: boolean; onFix: () => void; onErrors: () => void }) {
+  const { fields, host, opened, trial, stage, counted, certain, stale, filters, onFilter, gone, channel, onFix, onErrors } = props;
   const only = useMemo(() => filters.map((f) => f.clause), [filters]);
   const key = JSON.stringify([trial.trial, stage.name, only]);
   const [long, setLong] = useState(false);
@@ -86,6 +86,10 @@ export function Records(props: Shared & { certain: boolean; stale: boolean; onFi
   /** Without a field, the order in which the records came. */
   const [sort, setSort] = useState<{ stage: string; field?: string; descending: boolean }>();
   const [by, setBy] = useState<{ stage: string; field: string }>();
+  const [shape, setShape] = useState<Shape>({ hidden: [], widths: {} });
+  // A draft that is not tested yet can have other types than these records.
+  const types = useRef(new Map<string, string | undefined>());
+  if (!stale) types.current = new Map(fields.map((f) => [f.name, f.type]));
   const at = page.key === key ? Math.floor(page.from / size) : 0;
   const sorted = sort?.stage === stage.name ? sort : undefined;
   const order = sorted?.field ? { field: sorted.field, descending: sorted.descending } : null;
@@ -104,11 +108,27 @@ export function Records(props: Shared & { certain: boolean; stale: boolean; onFi
   const effect = focus && consequence(focus, stage, trial);
 
   if (single) return <One {...props} row={single} />;
+  if (!data)
+    return (
+      <>
+        <h2>{head}</h2>
+        {rows.current ? (
+          <p className="problem-text">
+            These records could not be loaded.{" "}
+            <button className="link" onClick={gone}>
+              Test again
+            </button>
+          </p>
+        ) : (
+          <Waiting says="Loading the records" />
+        )}
+      </>
+    );
   return (
     <>
       <div className="stack tight">
         <h2>{head}</h2>
-        {!!data?.total && (
+        {data.total > 0 && (
           <p className="hint">
             {counted.traced || counted.kind === "source"
               ? `Choose a number to follow that ${unit(counted.kind, 1)} through every step.`
@@ -119,7 +139,7 @@ export function Records(props: Shared & { certain: boolean; stale: boolean; onFi
         )}
       </div>
       {doubt(counted) && <p className="hint">{doubt(counted)}</p>}
-      {stage.kind === "sink" && !!data?.total && <p className="hint">These are the records as they arrive. The settings of this output decide which fields the file gets.</p>}
+      {stage.kind === "sink" && data.total > 0 && <p className="hint">These are the records as they arrive. The settings of this output decide which fields the file gets.</p>}
       {effect && (
         <div className="notice">
           <span>{effect}</span>
@@ -127,7 +147,7 @@ export function Records(props: Shared & { certain: boolean; stale: boolean; onFi
           {focus.kind === "stopped" && <button onClick={onErrors}>See every error</button>}
         </div>
       )}
-      {!!data?.total && groups.value && (groups.value.field || field) && (
+      {data.total > 0 && groups.value && (groups.value.field || field) && (
         <div className="stack tight">
           <label className="row strong">
             Break down by
@@ -136,7 +156,7 @@ export function Records(props: Shared & { certain: boolean; stale: boolean; onFi
           <Breakdown groups={groups.value} stage={stage.name} onFilter={onFilter} />
         </div>
       )}
-      {!!data && wrong > 0 && (wrong < data.total || kinds > 1) && (
+      {wrong > 0 && (wrong < data.total || kinds > 1) && (
         <p className="hint">
           {first ? "Those with a problem are listed first. " : order ? `Sorted by ${order.field}. ` : "In the order they came. "}
           <button className="link" onClick={() => (setSort(first ? { stage: stage.name, descending: false } : undefined), setPage({ key, from: 0 }))}>
@@ -144,9 +164,23 @@ export function Records(props: Shared & { certain: boolean; stale: boolean; onFi
           </button>
         </p>
       )}
-      {!!data?.total && <Table keys={(!stale && !channel && soughtBy(stage)) || []} data={data} counted={counted} order={order} onSort={(f) => setSort({ stage: stage.name, field: f, descending: order?.field === f && !order.descending })} onFilter={onFilter} stage={stage.name} dim={!rows.current} />}
-      <Pager at={at} size={size} total={data?.total ?? 0} onPage={(p) => setPage({ key, from: p * size })}>
-        {(long || (data?.total ?? 0) > size) && <button onClick={() => setLong(!long)}>{long ? "Show 10 at a time" : "Show 50 at a time"}</button>}
+      {data.total > 0 && (
+        <Grid
+          keys={(!stale && !channel && soughtBy(stage)) || []}
+          data={data}
+          counted={counted}
+          stage={stage.name}
+          types={types.current}
+          order={order}
+          onSort={(f) => setSort({ stage: stage.name, field: f, descending: order?.field === f && !order.descending })}
+          onFilter={onFilter}
+          busy={!rows.current}
+          shape={shape}
+          onShape={setShape}
+        />
+      )}
+      <Pager at={at} size={size} total={data.total} onPage={(p) => setPage({ key, from: p * size })}>
+        {(long || data.total > size) && <button onClick={() => setLong(!long)}>{long ? "Show 10 at a time" : "Show 50 at a time"}</button>}
       </Pager>
     </>
   );
@@ -210,97 +244,6 @@ function soughtBy(stage: Stage) {
   // What it writes is not known, so a field can have another value here.
   if (unread(stage)) return [];
   return lookedUp(stage)?.map((k) => k.field).filter((f) => !made.has(f) || new RegExp(`^(?:${driver(stage)?.role}\\.)?${f}$`).test(made.get(f)!));
-}
-
-function Table({
-  keys,
-  data,
-  counted,
-  stage,
-  order,
-  onSort,
-  onFilter,
-  dim,
-}: {
-  /** What a lookup goes by, which tells why a record found no match. */
-  keys: string[];
-  data: Rows;
-  counted: Counted;
-  stage: string;
-  order: { field: string; descending: boolean } | null;
-  onSort: (field: string) => void;
-  onFilter: (f: Filter) => void;
-  dim: boolean;
-}) {
-  const [all, setAll] = useState(false);
-  const fresh = new Set(counted.fields.filter((f) => f.new).map((f) => f.name));
-  // The first field, then what a lookup goes by and what this stage made, then the rest.
-  const places = data.fields.map((name, at) => ({ name, at }));
-  const kept = places.filter((p) => !fresh.has(p.name));
-  const early = (p: { name: string }) => keys.includes(p.name);
-  const columns = [...kept.slice(0, 1), ...kept.slice(1).filter(early), ...places.filter((p) => fresh.has(p.name)), ...kept.slice(1).filter((p) => !early(p))];
-  const visible = all ? columns : columns.slice(0, MOST_COLUMNS);
-  const bad = new Set(counted.outcomes.filter(isProblem).map((o) => o.key));
-  const ends = new Map(counted.outcomes.map((o) => [o.key, o.ends ? outcome(o, counted.kind) : ""]));
-  // When every record shown ended the same way, the heading already says so.
-  const anyEnds = counted.outcomes.filter((o) => o.shown).length > 1 && data.rows.some((r) => ends.get(r.outcome));
-  return (
-    <>
-      <div className={`table ${dim ? "stale" : ""}`} tabIndex={0} role="region" aria-label={`Records at ${stage}`}>
-        <table>
-          <thead>
-            <tr>
-              <th scope="col" className="digits">
-                #
-              </th>
-              {anyEnds && <th scope="col">what happened</th>}
-              {visible.map((c) => (
-                <th key={c.name} scope="col" className={data.rows.some((r) => isDigits(r.cells[c.at])) ? "digits" : ""} aria-sort={order?.field === c.name ? (order.descending ? "descending" : "ascending") : undefined}>
-                  <button onClick={() => onSort(c.name)} title={`Sort by ${c.name}`}>
-                    {c.name}
-                    {fresh.has(c.name) && <small> new</small>}
-                    {order?.field === c.name && <span aria-hidden="true">{order.descending ? " ↓" : " ↑"}</span>}
-                  </button>
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {data.rows.map((r) => (
-              <tr key={r.id} className={bad.has(r.outcome) ? "bad" : ends.get(r.outcome) ? "ended" : ""}>
-                <td className="digits">
-                  <button
-                    className="link"
-                    aria-label={`Follow ${unit(counted.kind, 1)} ${r.id + 1}`}
-                    onClick={() =>
-                      onFilter({
-                        id: `${stage} #${r.id}`,
-                        label: `${stage}: ${unit(counted.kind, 1)} ${count(r.id + 1)}`,
-                        clause: { stage, record: r.id },
-                      })
-                    }
-                  >
-                    {r.id + 1}
-                  </button>
-                </td>
-                {anyEnds && <td className="why">{ends.get(r.outcome) || ""}</td>}
-                {visible.map((c) => (
-                  <td key={c.name} className={`${isDigits(r.cells[c.at]) ? "digits" : ""} ${isQuiet(r.cells[c.at]) ? "quiet" : ""}`}>
-                    {show(r.cells[c.at])}
-                  </td>
-                ))}
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-      {columns.length > visible.length && (
-        <button onClick={() => setAll(true)}>
-          Show all {count(columns.length)} fields
-        </button>
-      )}
-    </>
-  );
 }
 
 /** One record as it came in and as it went out. */
