@@ -19,6 +19,7 @@ This file is lightweight architecture/change memory for future agents. It should
 - **The difference between two runs counts every way at a step** (`ways`), and each example carries its first fields (`record`), so the client shows records without asking for each of them.
 - **The editor marks lines that differ from the saved file** with `edits` in `web/src/diff.ts`, the same comparison as in Changes.
 - **A pipeline of more than eight steps is shown whole at first** if its names are at least half their size then.
+- **The page above the data is kept low.** From 1281 px the choice of records and the search share one row, `.choosing`, which is the part that stays in view. Rejected, Changes and YAML have headings of their own, so what the test found is there only for screen readers.
 
 ## 2026-12-25: The Public Demo Runs the Browser Client
 

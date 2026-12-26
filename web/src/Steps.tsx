@@ -157,6 +157,7 @@ export function Steps({
   journeys,
   filtered,
   stale,
+  testing,
   failed,
   certain,
   selected,
@@ -175,6 +176,8 @@ export function Steps({
   journeys?: Journeys;
   filtered: boolean;
   stale: boolean;
+  /** Newer numbers are on their way. */
+  testing: boolean;
   failed: boolean;
   /** No chosen record came to a step that counts none. */
   certain: boolean;
@@ -263,6 +266,7 @@ export function Steps({
         <span aria-hidden="true">Went on</span>
       </div>
       <div className="band">
+        {testing && <div className="on-its-way" aria-hidden="true" />}
         <ol ref={list} className={`steps ${away.length ? "sliding" : ""}`}>
           {pipeline.stages.map((s, i) => {
             const on = s.name === selected;

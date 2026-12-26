@@ -574,6 +574,7 @@ export function Changes({
   fresh,
   edited,
   readAt,
+  onOpen,
   onSelect,
   children,
 }: {
@@ -591,6 +592,7 @@ export function Changes({
   edited: Set<string>;
   /** The fields that a step goes by. */
   readAt: (stage: string) => string[];
+  onOpen: (view: "steps" | "yaml") => void;
   onSelect: (stage: string) => void;
   children?: React.ReactNode;
 }) {
@@ -612,6 +614,12 @@ export function Changes({
           <h2>{since ? "Nothing changed since that version" : "No unsaved changes"}</h2>
           {!since && <p className="hint">Change a step in Form or YAML. What it does to the records appears here before you save.</p>}
         </div>
+        {!since && (
+          <div className="row">
+            <button onClick={() => onOpen("steps")}>Go to the steps</button>
+            <button onClick={() => onOpen("yaml")}>Go to the YAML</button>
+          </div>
+        )}
         {pick}
         {git}
       </>
@@ -620,11 +628,12 @@ export function Changes({
     <>
       <div className="stack tight">
         <h2>{since ? "What changed since that version" : "What your changes do"}</h2>
-        <p className="hint">{effects ? `Compared with ${since ?? "the saved version"}, on the same test data. This covers the records each step passes on, not how files are written or which records are rejected.` : running ? "Testing both versions…" : "The effect on records is known once both versions can be tested on the files you chose."}</p>
+        <p className="hint">{effects ? `Compared with ${since ?? "the saved version"}, on the same test data. This covers the records each step passes on, not how files are written or which records are rejected.` : running ? "The effect on records appears here once both versions are tested." : "The effect on records is known once both versions can be tested on the files you chose."}</p>
       </div>
       {pick}
       {effects && !effects.length && <p>Every step passes on the same records with this test data.</p>}
       {outputs.length > 0 && <p>What a real run writes can differ, because other fields or settings now apply to {list(outputs)}.</p>}
+      {!effects && running && <Waiting says="Testing both versions" />}
       {!!effects?.length && <Effects effects={effects} edited={edited} readAt={readAt} onSelect={onSelect} />}
       <DiffLines before={before} after={after} />
       {children}
