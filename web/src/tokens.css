@@ -31,6 +31,18 @@
   --strand-dot: oklch(0.44 0.1 168);
   --healthy-tint: oklch(0.94 0.031 166.7);
   --on-healthy-tint: oklch(0.36 0.07 166.7);
+  /* Light in the 3D view: records, their branches, looked-up ones, left out, no match, stopped. */
+  --night: oklch(0.165 0.014 262);
+  --light: oklch(0.8 0.1 247);
+  --light-1: oklch(0.96 0.018 255);
+  --light-2: oklch(0.72 0.14 290);
+  --light-3: oklch(0.68 0.15 253);
+  --light-4: oklch(0.82 0.09 200);
+  --light-5: oklch(0.6 0.12 275);
+  --light-side: oklch(0.66 0.03 265);
+  --light-out: oklch(0.55 0.02 265);
+  --light-unmatched: oklch(0.82 0.16 76);
+  --light-stopped: oklch(0.68 0.21 27);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -68,7 +80,8 @@
   }
 }
 
-:root[data-theme="dark"] {
+/* The 3D view is always dark, because its solids are made of light. */
+:root[data-theme="dark"], .night {
   color-scheme: dark;
   --text: oklch(0.95 0.008 225);
   --on-text: oklch(0.2 0.016 225);

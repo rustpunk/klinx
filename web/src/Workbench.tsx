@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { Failed } from "./api";
 import type { Along, Clause, Followed, Record_, Refused, Trial, Unfit } from "./api";
@@ -41,7 +41,10 @@ import { YamlPane, units } from "./YamlPane";
 import type { Problem } from "./YamlPane";
 import { at } from "./yaml";
 
-type View = "steps" | "graph" | "yaml" | "rejected" | "changes";
+/** Fetched when it is first opened, because it is large and not everyone needs it. */
+const Holo = lazy(() => import("./Holo"));
+
+type View = "steps" | "graph" | "holo" | "yaml" | "rejected" | "changes";
 /** What the open step shows. */
 type Part = "records" | "fields" | "form";
 
@@ -253,6 +256,9 @@ export function Workbench({
     () => (shown?.result.failure ? new Map<string, never>() : counted),
     [counted, shown?.result.failure],
   );
+
+  /** The steps with a result. A failed run has none for those it did not finish. */
+  const reached = useMemo(() => (failure ? new Map([...counted].filter(([, c]) => c.outcomes.some((o) => o.total))) : counted), [counted, failure]);
 
   const stage =
     pipeline?.stages.find((s) => s.name === selected) ??
@@ -814,6 +820,7 @@ export function Workbench({
             options={[
               ["steps", "Steps"],
               ["graph", "Graph"],
+              ["holo", "3D"],
               ["rejected", "Rejected"],
               ["changes", "Changes"],
               ["yaml", "YAML"],
@@ -830,10 +837,10 @@ export function Workbench({
             {said}
           </p>
         )}
-        {journeys && told.length > 0 && !broken && (view === "steps" || view === "graph") && (
+        {journeys && told.length > 0 && !broken && (view === "steps" || view === "graph" || view === "holo") && (
           <JourneyBar journeys={some === 0 ? { ...journeys, list: journeys.list.map((j) => ({ ...j, shown: 0 })) } : journeys} records={result?.ends?.records ?? 0} told={told} filtered={filtered} copies={copies} picked={picked} onPick={journey} />
         )}
-        {stages && !journeys && !failure && !broken && !withheld && (view === "steps" || view === "graph") && <p className="hint more">The journeys of these records take too much room to list.</p>}
+        {stages && !journeys && !failure && !broken && !withheld && (view === "steps" || view === "graph" || view === "holo") && <p className="hint more">The journeys of these records take too much room to list.</p>}
         <div className="choosing">
           {listing && shown && (
             <Choice filters={active} stages={fitting?.stages} copies={copies} failed={!!failure} hint={!broken && (!failure || [...counted.values()].some((c) => c.outcomes.some((o) => o.total))) && !withheld && view !== "yaml"} onRemove={toggle} onClear={() => setFilters([])} />
@@ -968,7 +975,7 @@ export function Workbench({
             <main aria-label="Steps">
               <Graph
                 pipeline={pipeline}
-                counted={failure ? new Map([...counted].filter(([, c]) => c.outcomes.some((o) => o.total))) : counted}
+                counted={reached}
                 filtered={filtered}
                 stale={stale && !!shown}
                 failure={failure}
@@ -984,6 +991,30 @@ export function Workbench({
                 onOutcome={pickOutcome}
                 onPin={follow}
               />
+            </main>
+            {details}
+          </div>
+        ) : view === "holo" && pipeline && stage ? (
+          <div className="split deep">
+            <main aria-label="Steps">
+              <Suspense fallback={<p className="empty">Drawing the steps</p>}>
+                <Holo
+                  pipeline={pipeline}
+                  counted={reached}
+                  journeys={journeys}
+                  before={saw}
+                  filtered={filtered}
+                  stale={stale && !!shown}
+                  failure={failure}
+                  copies={copies}
+                  selected={stage.name}
+                  picked={pickedOutcome}
+                  marks={marks}
+                  onSelect={(s) => setSelected(s.name)}
+                  onOutcome={pickOutcome}
+                  onGraph={() => setView("graph")}
+                />
+              </Suspense>
             </main>
             {details}
           </div>

@@ -35,6 +35,10 @@ npm test        # editing rules, then every screen against the real server
 | `Flow.tsx` | The dots that go along those lines: all records for a moment or until stopped, or the one that is followed |
 | `Graph.tsx`, `layout.ts` | The same stages as cards from left to right, with what happened to the records on each card and the lines between them. `layout.ts` is the whole layout; it uses no library |
 | `girth.ts` | How thick the lines of the graph are, and where they lie when several meet at a card |
+| `Holo.tsx` | The same stages in 3D: names, pointer, keyboard and what is said beside the picture. Fetched when it is first opened |
+| `solids.ts` | Which block and which stream stands where, how high it is, and which records an edit moved. It is the whole layout and draws nothing |
+| `scene.ts` | Draws those solids with WebGL 2 and moves them. It uses no library and knows nothing about pipelines |
+| `orbit.ts`, `tags.ts` | The camera of the 3D view, and which names it shows and where |
 | `lineage.ts` | The way of one field through the whole pipeline |
 | `StageForm.tsx`, `AddStep.tsx` | Forms for one stage and for a new one |
 | `Formula.tsx` | The box for an expression: fields to insert, ways to begin, and what it gives for the test data before it is applied |
