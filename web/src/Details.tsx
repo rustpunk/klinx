@@ -3,13 +3,13 @@ import type { Clause, Counted, Effect, Groups, Outcome, Record_, Row, Rows, Tota
 import { diff } from "./diff";
 import type { Host, Opened } from "./host";
 import { Pager, Pick } from "./parts";
-import { expressions } from "./lineage";
+import { expressions, uses } from "./lineage";
 import type { Path, Pin, View } from "./lineage";
 import { driver, rewritten, unread } from "./pipeline";
 import type { Pipeline, Stage } from "./pipeline";
 import { Passing, passes } from "./Steps";
 import { useAnswer } from "./useRuns";
-import { count, doubt, fails, isDigits, isProblem, isQuiet, list, outcome, share, show, unit } from "./words";
+import { count, doubt, fails, isDigits, isProblem, isQuiet, list, outcome, share, kindOfCell, show, unit } from "./words";
 
 export type Filter = { id: string; label: string; clause: Clause };
 
@@ -418,12 +418,7 @@ export function FieldsLens({
     return from ? { stage: from.stage, field } : body ? { made: body } : undefined;
   };
   const rows = names.map((name) => {
-    const out = view?.field_edges.filter((e) => e.from_node === at && e.from_field === name && !e.to_field.startsWith("$")) ?? [];
-    // The same field can feed a later stage in several ways. Name each once.
-    const uses = new Map<string, string[]>();
-    for (const e of out)
-      if (e.kind !== "passthrough") uses.set(label(e.to_node), [...new Set([...(uses.get(label(e.to_node)) ?? []), e.to_field])]);
-    return { name, from: origin(name), uses: [...uses] };
+    return { name, from: origin(name), uses: view ? uses(view, at, name, pipeline) : [] };
   });
   return (
     <>
@@ -432,7 +427,7 @@ export function FieldsLens({
         <h2>
           {count(names.length)} {names.length === 1 ? "field" : "fields"} at {stage.name}
         </h2>
-        <p className="hint">Where each field comes from, and what later steps make from it. Select a field to follow it through the whole pipeline.</p>
+        <p className="hint">Where each field comes from, and what the next steps do with it. Select a field to follow it through the whole pipeline.</p>
       </div>
       <div className="table" tabIndex={0} role="region" aria-label={`Fields at ${stage.name}`}>
         <table className="fields">
@@ -440,7 +435,7 @@ export function FieldsLens({
             <tr>
               <th scope="col">field</th>
               <th scope="col">comes from</th>
-              <th scope="col">later used for</th>
+              <th scope="col">in the next steps</th>
             </tr>
           </thead>
           <tbody>
@@ -465,10 +460,9 @@ export function FieldsLens({
                 </td>
                 <td>
                   {r.uses.length ? (
-                    r.uses.map(([to, fields]) => (
+                    r.uses.map(({ to, says }) => (
                       <button key={to} className="link block" onClick={() => onSelect(to)}>
-                        {to}: {fields.slice(0, 4).join(", ")}
-                        {fields.length > 4 && ` and ${fields.length - 4} more`}
+                        {to}: {says}
                       </button>
                     ))
                   ) : (
@@ -507,6 +501,16 @@ export function DiffLines({ before, after }: { before: string; after: string }) 
       </div>
       <p className="hint">Every other line stays as it is.</p>
     </div>
+  );
+}
+
+function Told({ open, children }: { open: boolean; children: React.ReactNode }) {
+  if (open) return children;
+  return (
+    <details>
+      <summary>Show some of these records</summary>
+      {children}
+    </details>
   );
 }
 
@@ -568,7 +572,7 @@ export function Changes({
       {outputs.length > 0 && <p>What a real run writes can differ, because other fields or settings now apply to {list(outputs)}.</p>}
       {!!effects?.length && (
         <ul className="effects">
-          {effects.map((e) => (
+          {effects.map((e, n) => (
             <li key={e.stage}>
               {e.change === "removed" ? <strong>{e.stage}</strong> : (
                 <button className="link" onClick={() => onSelect(e.stage)}>
@@ -593,6 +597,26 @@ export function Changes({
                           : "No other difference"}
                 {e.timed && `. Not compared, because it is new in every run, such as the time: ${list(e.timed)}`}
               </span>
+              {!!e.examples?.length && (
+                // The same change goes on through later steps, so those only tell when asked.
+                <Told open={n === effects.findIndex((x) => x.examples?.length)}>
+                <ul className="examples">
+                  {e.examples.map((x, i) => (
+                    <li key={i}>
+                      <strong>{x.group ? (x.group.length ? `Group ${x.group.map(([field, v]) => `${field} ${show(v)}`).join(", ")}` : "The group") : `Record ${count(x.row!)} of ${x.of}`}:</strong>{" "}
+                      {!x.was ? x.group ? "comes here now" : `comes here now, ${outcome(x.now!, "")}` : !x.now ? "no longer comes here" : null}
+                      {x.was && x.now && x.was.key !== x.now.key && `${outcome(x.was, "")} → ${outcome(x.now, "")}`}
+                      {x.cells?.map(([field, was, now]) => (
+                        <span key={field}>
+                          {field} <span className="code">{show(was)}</span>{show(was) === show(now) && ` (${kindOfCell(was)})`} → <span className="code">{show(now)}</span>{show(was) === show(now) && ` (${kindOfCell(now)})`}
+                        </span>
+                      ))}
+                      {!!x.more && <span>and {count(x.more)} more {x.more === 1 ? "field" : "fields"}</span>}
+                    </li>
+                  ))}
+                </ul>
+                </Told>
+              )}
             </li>
           ))}
         </ul>

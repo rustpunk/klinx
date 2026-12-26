@@ -273,10 +273,10 @@ test("an output is written in any format", async ({ page, demo }) => {
 test("a file of segments is written with the settings it needs", async ({ page, demo }) => {
   const content = (name: string) => direct.find(([n]) => n === name)![1];
   const cases: [from: string, label: string, name: string, asks: [string, string, string][], lines: string[]][] = [
-    ["order.x12", "X12", "x", [["Sender", "ACME", "Enter the receiver."], ["Receiver", "SHOP", "Enter the number of the transaction set"], ["Transaction set", "850", "The test runs again"]], ['set_type: "850"', '["PO", "ACME", "SHOP"', "exclude: [extra]"]],
-    ["order.edi", "EDIFACT", "e", [["Sender", "ACME", "Enter the receiver."], ["Receiver", "SHOP", "Enter the message type"], ["Message type", "ORDERS:D:96A:UN", "The test runs again"]], ['message_type: "ORDERS:D:96A:UN"']],
+    ["order.x12", "X12", "x", [["Sender", "ACME", "Enter the receiver."], ["Receiver", "SHOP", "Enter the number of the transaction set"], ["Transaction set", "850", "With the test data: 3 would be written."]], ['set_type: "850"', '["PO", "ACME", "SHOP"', "exclude: [extra]"]],
+    ["order.edi", "EDIFACT", "e", [["Sender", "ACME", "Enter the receiver."], ["Receiver", "SHOP", "Enter the message type"], ["Message type", "ORDERS:D:96A:UN", "With the test data: 3 would be written."]], ['message_type: "ORDERS:D:96A:UN"']],
     ["admit.hl7", "HL7", "h", [], ["type: hl7"]],
-    ["pay.fin", "SWIFT", "s", [["Basic header", "F01BANKBEBBAXXX0000000000", "The test runs again"]], ['basic_header: "F01BANKBEBBAXXX0000000000"']],
+    ["pay.fin", "SWIFT", "s", [["Basic header", "F01BANKBEBBAXXX0000000000", "With the test data: 3 would be written."]], ['basic_header: "F01BANKBEBBAXXX0000000000"']],
   ];
   for (const [from, label, name, asks, lines] of cases) {
     await begin(page, demo, from, content(from));

@@ -527,6 +527,8 @@ test("pipelines share a list of fields, and a change to it is checked on each of
     // Neither filter says what to do with an empty level.
     await page.getByLabel("level can be empty").check();
     await expect(run).toContainText("2 would stop working.");
+    await press("Review and save");
+    await expect(page.getByRole("button", { name: /, though 2 pipelines stop working$/ })).not.toHaveClass(/primary/);
     await press("Undo");
     await expect(run).toContainText("2 pipelines use this list. 2 may stop or give other results. See the details before you save.");
     await press("Review and save");

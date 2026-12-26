@@ -1,6 +1,6 @@
 // Where pipelines come from: the bundled demo, or a signed-in workspace.
 import { Failed, patient, post } from "./api";
-import type { Channel, ChannelPage, ChannelTurn, Clause, Compiled, Document, Id, Ref, Refused, SchemaCheck, Trial } from "./api";
+import type { Channel, ChannelPage, ChannelTurn, Clause, Compiled, Document, Id, Ref, Refused, Sample, SchemaCheck, Trial } from "./api";
 import type { Schemas } from "./schemas";
 
 export type Opened = {
@@ -66,6 +66,8 @@ export type Host = {
     schemas: Schemas,
     signal: AbortSignal,
   ) => Promise<Trial | Refused>;
+  /** Run a draft that is still being written, for a few records of one step. */
+  sample: (from: Opened, text: string, inputs: { [stage: string]: Data }, schemas: Schemas, step: string, signal: AbortSignal) => Promise<{ sample: Sample } | Refused>;
   versions: (id: Id) => Promise<Version[]>;
   version: (id: Id, revision: string) => Promise<string>;
   ask: <T>(id: Id, trial: string, ask: unknown, only: Clause[], signal?: AbortSignal) => Promise<T>;
@@ -111,6 +113,9 @@ export function host(demo: boolean): Host {
     createChannel: ({ document }, id, labels) => post("channel-create", { document: document.id, id, labels }),
     start: ({ document, channel, channel_text }, text, inputs, schemas, signal) =>
       post(`${at}trial/start`, { document: document.id, text, inputs, schemas, channel, channel_text }, signal),
+    sample: ({ document, channel, channel_text }, text, inputs, schemas, sample, signal) =>
+      // The test of the draft itself can be using the places for tests.
+      patient(() => post(`${at}trial/start`, { document: document.id, text, inputs, schemas, channel, channel_text, sample }, signal)),
     versions: (document) => post<{ details: Version[] }>("git/history", { document }).then((r) => r.details),
     version: (document, revision) => post<{ text: string }>("git/version", { document, revision }).then((r) => r.text),
     ask: (document, trial, ask, only, signal) =>

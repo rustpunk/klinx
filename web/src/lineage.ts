@@ -27,6 +27,26 @@ export type Path = {
 
 const DECIDES = new Set(["filter", "join_key", "conditional", "group_by", "time_window"]);
 
+/** The later steps that use a field of a stage for more than passing it on.
+ * `next` leaves out the steps that read another branch of the stage. `named`
+ * says whether a step that passes a field on names it for that. None while the
+ * stage is not known. */
+export function usedLater(view: View | undefined, stage: string, field: string, next?: string[], named?: (step: string, from: string, field: string) => boolean): string[] | undefined {
+  const start = view?.stages.findIndex((s) => s.id === stage) ?? -1;
+  if (!view || start < 0) return;
+  const users = new Set<string>();
+  const met = new Set([`${start} ${field}`]);
+  for (const at of met)
+    for (const e of view.field_edges) {
+      if (`${e.from_node} ${e.from_field}` !== at) continue;
+      if (next && e.from_node === start && !next.includes(view.stages[e.to_node].id)) continue;
+      const to = view.stages[e.to_node].id;
+      if (e.kind !== "passthrough" || named?.(to, view.stages[e.from_node].id, e.from_field)) users.add(to);
+      if (e.kind === "passthrough") met.add(`${e.to_node} ${e.to_field}`);
+    }
+  return view.stages.flatMap((s) => (users.has(s.id) ? [s.id] : []));
+}
+
 export function trace(view: View | undefined, pin: Pin, pipeline?: Pipeline): Path | undefined {
   const start = view?.stages.findIndex((s) => s.id === pin.stage) ?? -1;
   if (!view || !view.stages[start]?.fields?.some((f) => f.name === pin.field)) return;
@@ -120,6 +140,23 @@ export function how(path: Path, stage: Stage, field: string): string {
   if (expression && !/^([\w-]+\.)?\w+$/.test(expression)) return expression;
   const names = [...new Set(made.map((l) => l.field))];
   return names.length === 1 && expression ? `was ${names[0]}` : `made from ${list(names)}`;
+}
+
+/** What the next steps do with a field: the fields they make from its value, or
+ * what it decides there. Where they do neither, it only goes on. */
+export function uses(view: View, at: number, field: string, pipeline: Pipeline): { to: string; says: string }[] {
+  const all = new Map<number, FieldEdge[]>();
+  for (const e of view.field_edges) if (e.from_node === at && e.from_field === field) all.set(e.to_node, [...(all.get(e.to_node) ?? []), e]);
+  return [...all].map(([to, edges]) => {
+    const { id } = view.stages[to];
+    const stage = pipeline.stages.find((s) => s.name === id);
+    const made = [...new Set(edges.filter((e) => e.kind !== "passthrough" && !DECIDES.has(e.kind) && !e.to_field.startsWith("$")).map((e) => e.to_field))];
+    const kinds = [...new Set(edges.filter((e) => DECIDES.has(e.kind)).map((e) => e.kind))];
+    const none: Path = { values: [], decisions: kinds.map((kind) => ({ from: view.stages[at].id, field, to: id, kind })), fields: new Map(), deciders: new Map(), unwritten: new Map(), unsure: false };
+    const decides = stage ? decided(none, stage) : [];
+    const parts = [made.length ? `${list(made.slice(0, 4))}${made.length > 4 ? ` and ${made.length - 4} more` : ""}` : "", ...decides.map((d) => (d.startsWith(field) ? d : d.replace(/^./, (c) => c.toLowerCase())))].filter(Boolean);
+    return { to: id, says: parts.join(". ") || "goes on as it is" };
+  });
 }
 
 /** What the fields of a path decide at a stage, in words. */

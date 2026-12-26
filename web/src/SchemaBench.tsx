@@ -365,7 +365,7 @@ export function SchemaBench({
                 schema={root}
                 text={text}
                 readOnly={!editable}
-                onEdit={edit}
+                onEdit={(next) => edit(next)}
               />
             </div>
           ) : (
@@ -433,8 +433,9 @@ export function SchemaBench({
             {editable && dirty && along.length > 0 && opened.git_ref && <p className="hint">Each file is committed on its own. After you save, open each pipeline to commit it.</p>}
             {editable && dirty && (
               <div className="row">
-                <button className="primary" disabled={save.busy || !check.current || !!check.result?.problem} onClick={() => save.act(text, {}, along)}>
-                  {save.busy || !along.length ? save.label : `Save the list and ${files}`}
+                <button className={broken.length ? "" : "primary"} disabled={save.busy || !check.current || !!check.result?.problem} onClick={() => save.act(text, {}, along)}>
+                  {save.busy ? save.label : along.length ? `Save the list and ${files}` : save.label}
+                  {!save.busy && broken.length > 0 && `, though ${broken.length === 1 ? `${broken[0].use.pipeline} stops` : `${count(broken.length)} pipelines stop`} working`}
                 </button>
               </div>
             )}

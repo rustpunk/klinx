@@ -2,7 +2,7 @@
 // here. Any other noun comes from the pipeline itself.
 import type { Cell, Counted, Journey, Ends, Outcome, Varies } from "./api";
 import { apart, condition, driver, matches, statements, unread } from "./pipeline";
-import type { Condition, Pipeline, Stage } from "./pipeline";
+import type { Condition, Pipeline, Setting, Stage } from "./pipeline";
 import { at, string, strings } from "./yaml";
 
 export const count = (n: number) => n.toLocaleString("en-US");
@@ -12,9 +12,9 @@ export function namesFile(path: string) {
   return !/(^|\/)\.{0,2}$/.test(path.trim());
 }
 
-export function list(names: string[]) {
+export function list(names: string[], word = "and") {
   if (names.length < 2) return names.join("");
-  return `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+  return `${names.slice(0, -1).join(", ")} ${word} ${names.at(-1)}`;
 }
 
 /** What a channel changes, and the value if there is one to show. Places are
@@ -66,11 +66,12 @@ export const OPS: [string, string][] = [
 
 export const noValue = (op: string) => op === "is_empty" || op === "is_null";
 
-export function sayCondition(c: Condition) {
+export function sayCondition(c: Condition, settings: Setting[] = []) {
   return c.tests
     .map((t) => {
       const op = OPS.find((o) => o[0] === t.op)?.[1] ?? t.op;
-      const value = t.value.replace(/^\$vars\./, "");
+      const shared = t.text ? undefined : settings.find((s) => t.value === `$vars.${s.name}`);
+      const value = shared?.value !== undefined ? `${shared.value} (${shared.name})` : t.value.replace(/^\$vars\./, "");
       return `${t.field} ${op}${noValue(t.op) ? "" : ` ${value || "blank"}`}`;
     })
     .join(` ${c.join} `);
@@ -116,7 +117,7 @@ export function does(stage: Stage, pipeline: Pipeline): string {
   if (filters.length) {
     // One after the other, filters keep what fits all of them.
     const plain = filters.every((c) => c && (filters.length === 1 || c.join === "and"));
-    return plain ? `Keeps records where ${filters.map((c) => sayCondition(c!)).join(" and ")}` : "Keeps some of the records";
+    return plain ? `Keeps records where ${filters.map((c) => sayCondition(c!, pipeline.settings)).join(" and ")}` : "Keeps some of the records";
   }
   if (cxl.some((s) => s.word === "distinct")) return "Leaves out repeats";
   if (unread(stage)) return "Runs an expression";
@@ -225,6 +226,13 @@ export function repeated(stages: Counted[], failed = false): Set<string> {
  * a group stops are still records, and only its groups are new ones. */
 export const doubled = ({ name, kind, inputs }: Counted, copies: Set<string>) =>
   copies.has(name) || (kind === "aggregate" && inputs.some((i) => !i.lookup && copies.has(i.stage)));
+
+/** The step that a failed run names as the one it failed at. */
+export function broke(failure: string, stages: string[]) {
+  // The word for a kind of step can also stand before something else.
+  const named = [...failure.split("\n")[0].matchAll(/\b(?:source|combine|transform|aggregate|aggregation|route|merge|cull|reshape|envelope|sink|output|node|composition)[ =:]+["'`]?([\w.-]*\w)/gi)].map((m) => m[1]);
+  return named.find((s) => stages.includes(s));
+}
 
 /** What happened at a stage, for those chosen and for the others. `twice` says
  * that one record can be counted there several times. */
@@ -354,6 +362,10 @@ export function show(cell: Cell): string {
   if ("j" in cell) return cell.j;
   return "not set";
 }
+
+/** What kind of value it is, where two of them look the same. */
+export const kindOfCell = (cell: Cell) =>
+  cell === null || (typeof cell === "object" && "missing" in cell) ? "no value" : typeof cell === "string" ? "text" : "n" in cell ? "number" : "b" in cell ? "true or false" : "list or group";
 
 export const isQuiet = (cell: Cell) =>
   cell === null || cell === "" || (typeof cell === "object" && "missing" in cell);

@@ -205,6 +205,8 @@ export type Record_ = {
   before_fields?: string[];
   before?: Row;
 };
+/** A few records of one stage, from a run that was not kept. */
+export type Sample = { stage: Counted; records: Record_[]; failure: string | null };
 export type Followed = Record_ & { stage: string };
 export type Effect = {
   stage: string;
@@ -215,6 +217,19 @@ export type Effect = {
   before?: number;
   after?: number;
   differ?: number;
+  examples?: Example[];
+};
+/** A record that a change affects, by its row at a source or the values of its
+ * group. It came only before, or only after, where the other is missing. */
+export type Example = {
+  of: string;
+  row?: number;
+  group?: [string, Cell][];
+  was?: Outcome;
+  now?: Outcome;
+  cells?: [string, Cell, Cell][];
+  /** Other fields that differ. */
+  more?: number;
 };
 
 /** What a draft of a shared list of fields does to a pipeline that uses it. */

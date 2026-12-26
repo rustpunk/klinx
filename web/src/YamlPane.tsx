@@ -1,17 +1,20 @@
 import { useEffect, useRef } from "react";
+import { acceptCompletion, autocompletion } from "@codemirror/autocomplete";
 import { defaultKeymap, indentWithTab } from "@codemirror/commands";
 import { yaml } from "@codemirror/lang-yaml";
 import { HighlightStyle, bracketMatching, indentOnInput, syntaxHighlighting } from "@codemirror/language";
 import { highlightSelectionMatches, search, searchKeymap } from "@codemirror/search";
 import { Compartment, EditorState, RangeSetBuilder, StateEffect, StateField, Text, Transaction } from "@codemirror/state";
-import { Decoration, EditorView, WidgetType, drawSelection, highlightActiveLine, keymap, lineNumbers } from "@codemirror/view";
+import { Decoration, EditorView, WidgetType, drawSelection, highlightActiveLine, hoverTooltip, keymap, lineNumbers } from "@codemirror/view";
 import type { DecorationSet } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
 import type { Counted } from "./api";
 import type { Pipeline } from "./pipeline";
+import { offers } from "./suggest";
+import type { Field } from "./suggest";
 import { LOST, doubled, doubt, isProblem, repeated, tally } from "./words";
 
-export type Problem = { from: number; to: number; message: string };
+export type Problem = { from: number; to: number; /** As the engine says it. */ message: string; /** In plain words. */ says: string };
 type Notes = { selected: string; pipeline?: Pipeline; counted: Map<string, Counted>; stale: boolean; failed: boolean; problems: Problem[] };
 
 /** The same counts as in Steps, above each stage of the file. */
@@ -27,7 +30,8 @@ class CountsWidget extends WidgetType {
   }
   toDOM() {
     const row = document.createElement("div");
-    row.className = `cm-counts ${this.stale ? "stale" : ""}`;
+    row.className = "cm-counts";
+    if (this.stale) row.append("Before your change:");
     if (this.stage.followed === false) {
       row.append(LOST);
       return row;
@@ -43,6 +47,23 @@ class CountsWidget extends WidgetType {
     }
     const why = doubt(this.stage);
     if (why) row.append(why);
+    return row;
+  }
+}
+
+/** What is wrong, below the line it is about. */
+class ProblemWidget extends WidgetType {
+  constructor(private says: string, private raw: string) {
+    super();
+  }
+  eq(other: ProblemWidget) {
+    return other.says === this.says && other.raw === this.raw;
+  }
+  toDOM() {
+    const row = document.createElement("div");
+    row.className = "cm-says";
+    row.textContent = this.says;
+    if (this.raw !== this.says) row.title = `Message from Clinker: ${this.raw}`;
     return row;
   }
 }
@@ -79,9 +100,12 @@ function decorate(state: EditorState, { selected, pipeline, counted, stale, fail
       for (let n = first.number; n <= s.lastLine; n++)
         found.push({ from: doc.line(n).from, to: doc.line(n).from, deco: Decoration.line({ class: "cm-selected-stage" }) });
   }
-  for (const p of problems)
-    if (p.to <= doc.length && p.to > p.from)
-      found.push({ from: p.from, to: p.to, deco: Decoration.mark({ class: "cm-problem", attributes: { title: p.message } }) });
+  for (const p of problems) {
+    if (p.to > doc.length || p.to <= p.from) continue;
+    found.push({ from: p.from, to: p.to, deco: Decoration.mark({ class: "cm-problem" }) });
+    const end = doc.lineAt(p.from).to;
+    found.push({ from: end, to: end, deco: Decoration.widget({ widget: new ProblemWidget(p.says, p.message), block: true, side: 1 }) });
+  }
   found.sort((a, b) => a.from - b.from || a.deco.startSide - b.deco.startSide);
   const builder = new RangeSetBuilder<Decoration>();
   for (const f of found) builder.add(f.from, f.to, f.deco);
@@ -104,6 +128,8 @@ export function YamlPane({
   onRedo,
   readOnly,
   jump,
+  about,
+  fieldsOf,
   label = "Pipeline YAML",
   ...notes
 }: Notes & {
@@ -115,12 +141,20 @@ export function YamlPane({
   readOnly: boolean;
   /** Changes when the selection was made elsewhere and should come into view. */
   jump: number;
+  /** What to say about a word at a step, if it is a field. `of` is the word
+   * before its dot. */
+  about?: (stage: string, word: string, of?: string) => Promise<string | undefined>;
+  /** The fields that a step hands on, to offer while someone types. */
+  fieldsOf?: (stage: string) => Field[];
   label?: string;
 }) {
   const place = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView>(undefined);
-  const latest = useRef({ onChange, onSelect, onUndo, onRedo, notes, text });
-  latest.current = { onChange, onSelect, onUndo, onRedo, notes, text };
+  const latest = useRef({ onChange, onSelect, onUndo, onRedo, notes, text, about, fieldsOf });
+  latest.current = { onChange, onSelect, onUndo, onRedo, notes, text, about, fieldsOf };
+  // A half typed file has no steps, but the ones before it still help.
+  const known = useRef(notes.pipeline);
+  if (notes.pipeline) known.current = notes.pipeline;
 
   useEffect(() => {
     const now = () => latest.current;
@@ -149,12 +183,54 @@ export function YamlPane({
           yaml(),
           syntaxHighlighting(colours),
           marks,
+          hoverTooltip(
+            async (editor, at) => {
+              const word = editor.state.wordAt(at);
+              const line = editor.state.doc.lineAt(at).number;
+              // After a dot stands a field of the input before it, or a function.
+              const lead = word ? editor.state.sliceDoc(editor.state.doc.lineAt(at).from, word.from) : "";
+              const of = /([\w$]+)\.$/.exec(lead)?.[1];
+              const stage = now().notes.pipeline?.stages.find((s) => line >= s.firstLine && line <= s.lastLine);
+              const says = word && stage && (await now().about?.(stage.name, editor.state.sliceDoc(word.from, word.to), of));
+              if (!says) return null;
+              return {
+                pos: word.from,
+                end: word.to,
+                above: true,
+                create: () => {
+                  const dom = document.createElement("div");
+                  dom.className = "cm-about";
+                  dom.textContent = says;
+                  return { dom };
+                },
+              };
+            },
+            { hideOnChange: true },
+          ),
+          EditorState.phrases.of({ Completions: "Names" }),
+          readOnly
+            ? []
+            : autocompletion({
+                icons: false,
+                // In the order of the file, which people know.
+                compareCompletions: () => 0,
+                override: [
+                  ({ state, pos, explicit }) => {
+                    // Within a word, the rest of it would stay behind the name.
+                    if (/[\w$-]/.test(state.sliceDoc(pos, pos + 1))) return null;
+                    const fields = now().fieldsOf;
+                    const found = known.current && fields && offers(state.doc.sliceString(0, pos, "\n"), known.current, fields, explicit);
+                    return found ? { from: found.from, options: found.names.map(({ name, about }) => ({ label: name, detail: about })) } : null;
+                  },
+                ],
+              }),
           // Undo belongs to the whole workspace, so a form change and a typed
           // one are undone in the order they were made.
           keymap.of([
             { key: "Mod-z", run: () => (now().onUndo(), true), preventDefault: true },
             { key: "Mod-Shift-z", run: () => (now().onRedo(), true), preventDefault: true },
             { key: "Mod-y", run: () => (now().onRedo(), true), preventDefault: true },
+            { key: "Tab", run: acceptCompletion },
             indentWithTab,
             ...searchKeymap,
             ...defaultKeymap,
@@ -218,7 +294,7 @@ export function YamlPane({
     <>
       <div ref={place} className="yaml" />
       <p id="yaml-keys" className="yaml-keys">
-        Tab indents. To leave the editor with the keyboard, press Escape and then Tab.
+        {readOnly ? "" : fieldsOf ? "Names are offered as you type, or with Ctrl and Space. Enter or Tab takes one. " : ""}Tab indents. To leave the editor with the keyboard, press Escape{!readOnly && fieldsOf ? ", twice while names are offered," : ""} and then Tab.
       </p>
     </>
   );

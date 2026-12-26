@@ -288,6 +288,186 @@ fn a_changed_rule_reports_the_stages_it_affects() {
     assert_eq!(before.compare(&readings(80)), json!([]));
 }
 
+#[test]
+fn a_changed_rule_names_some_of_the_records_it_affects() {
+    let text = |rate: i32, least: i32| {
+        pipeline(
+            &[
+                source("sales", &[("town", "string"), ("price", "int")]),
+                format!("  - type: transform\n    name: taxed\n    input: sales\n    config:\n      cxl: |\n        filter price > {least}\n        emit town = town\n        emit price = price\n        emit tax = price * {rate}\n"),
+                "  - type: aggregate\n    name: by_town\n    input: taxed\n    config:\n      group_by: [town]\n      cxl: |\n        emit total = sum(tax)\n".into(),
+                sink("report", "by_town"),
+            ]
+            .concat(),
+        )
+    };
+    let data = "town,price\nHull,1\nYork,2\nHull,3\nLeeds,4\nLeeds,5\nBath,6\nBath,7\n";
+    let run = |rate, least| run(&text(rate, least), &[("sales", data)]);
+    let old = run(2, 1);
+    let effects = old.compare(&run(3, 2));
+    let at = |stage: &str| {
+        let all = effects.as_array().unwrap();
+        all.iter().find(|e| e["stage"] == stage).unwrap()["examples"].clone()
+    };
+    let taxed = at("taxed");
+    assert_eq!(taxed.as_array().unwrap().len(), 5);
+    // York passed before, and is left out now.
+    assert_eq!(
+        (
+            &taxed[0]["row"],
+            &taxed[0]["was"]["kind"],
+            &taxed[0]["now"]["kind"]
+        ),
+        (&json!(2), &json!("passed"), &json!("left_out"))
+    );
+    assert_eq!(
+        (&taxed[1]["of"], &taxed[1]["row"]),
+        (&json!("sales"), &json!(3))
+    );
+    assert_eq!(taxed[1]["cells"], json!([["tax", {"n": "6"}, {"n": "9"}]]));
+    assert_eq!(taxed[1]["more"], 0);
+    let towns = at("by_town");
+    let gone = towns.as_array().unwrap().last().unwrap();
+    assert_eq!(gone["group"], json!([["town", "York"]]));
+    assert!(gone["now"].is_null(), "{gone}");
+    // Another name for the steps that records start at makes no new records.
+    let renamed = text(3, 1)
+        .replace("sales", "sold")
+        .replace("by_town", "towns");
+    let renamed = renamed.replace("report", "towns_report");
+    let renamed = format!("{renamed}{}", step("next", "towns", "emit twice = total"));
+    let first = format!(
+        "{}{}",
+        text(2, 1),
+        step("next", "by_town", "emit twice = total")
+    );
+    let effects =
+        (self::run(&first, &[("sales", data)])).compare(&self::run(&renamed, &[("sold", data)]));
+    for (stage, field) in [("taxed", "tax"), ("next", "twice")] {
+        let of = effects.as_array().unwrap().iter();
+        let of = of.clone().find(|e| e["stage"] == stage).unwrap();
+        for example in of["examples"].as_array().unwrap() {
+            assert!(example["was"].is_object() && example["now"].is_object());
+            let changed = example["cells"].as_array().unwrap();
+            assert!(changed.iter().any(|c| c[0] == field), "{example}");
+        }
+        assert_ne!(of["examples"], json!([]));
+    }
+    // Copies of one record cannot be told apart, so none of them is named.
+    let copied = |rate| {
+        let text = format!(
+            "{}  - type: merge\n    name: both\n    inputs: [taxed, taxed_too]\n    config: {{ mode: concat }}\n",
+            [
+                source("sales", &[("price", "int")]),
+                step("taxed", "sales", &format!("emit price = price * {rate}")),
+                step(
+                    "taxed_too",
+                    "sales",
+                    &format!("emit price = price * {rate}")
+                )
+            ]
+            .concat()
+        );
+        self::run(
+            &pipeline(&format!("{text}{}", sink("report", "both"))),
+            &[("sales", "price\n1\n2\n")],
+        )
+    };
+    let effects = copied(2).compare(&copied(3));
+    let both = effects
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["stage"] == "both")
+        .unwrap();
+    assert_eq!(both["examples"], json!([]));
+}
+
+#[test]
+fn another_source_with_the_same_fields_is_not_taken_for_a_renamed_one() {
+    let read = |name: &str, data: &str| {
+        let text = [
+            source(name, &[("k", "string"), ("v", "int")]),
+            step("next", name, "emit w = v"),
+            sink("report", "next"),
+        ];
+        run(&pipeline(&text.concat()), &[(name, data)])
+    };
+    let old = read("a", "k,v\nx,1\n");
+    let told = |new: &Capture| {
+        let effects = old.compare(new);
+        let next = (effects.as_array().unwrap().iter()).find(|e| e["stage"] == "next");
+        next.map(|e| e["examples"].clone())
+    };
+    let examples = told(&read("c", "k,v\nq,70\n")).unwrap();
+    let examples = examples.as_array().unwrap();
+    assert_eq!(examples.len(), 2);
+    assert_eq!(
+        (&examples[0]["of"], &examples[0]["was"]),
+        (&json!("c"), &json!(null))
+    );
+    assert_eq!(
+        (&examples[1]["of"], &examples[1]["now"]),
+        (&json!("a"), &json!(null))
+    );
+    assert_eq!(told(&read("c", "k,v\nx,1\n")), None);
+}
+
+#[test]
+fn records_that_begin_to_come_twice_are_not_said_to_be_gone() {
+    let examples = |old: &Capture, new: &Capture, stage: &str| {
+        let effects = old.compare(new);
+        let of = (effects.as_array().unwrap().iter()).find(|e| e["stage"] == stage);
+        of.unwrap_or_else(|| panic!("{stage}: {effects}"))["examples"].clone()
+    };
+    let merged = |inputs: &str| {
+        let text = [
+            source("sales", &[("price", "int")]),
+            step("taxed", "sales", "emit price = price * 2"),
+            step("free", "sales", "emit price = price"),
+            format!(
+                "  - type: merge\n    name: both\n    inputs: [{inputs}]\n    config: {{ mode: concat }}\n"
+            ),
+            sink("report", "both"),
+        ];
+        run(&pipeline(&text.concat()), &[("sales", "price\n1\n2\n")])
+    };
+    let split = |mode: &str| {
+        let text = [
+            source("sales", &[("price", "int")]),
+            format!("  - type: route\n    name: sizes\n    input: sales\n    config:\n      mode: {mode}\n      conditions: {{ some: 'price > 0', many: 'price > 1' }}\n      default: none\n"),
+            "  - type: merge\n    name: both\n    inputs: [sizes.some, sizes.many, sizes.none]\n    config: { mode: concat }\n".into(),
+            sink("report", "both"),
+        ];
+        run(&pipeline(&text.concat()), &[("sales", "price\n1\n2\n")])
+    };
+    let looked = |matches: &str| {
+        let text = look_up(matches, "r.w");
+        run(
+            &text,
+            &[("a", "k,v\na,1\nb,2\n"), ("b", "k,w\na,1\na,2\nb,3\n")],
+        )
+    };
+    for (once, twice, stage) in [
+        (merged("taxed"), merged("taxed, free"), "both"),
+        (split("exclusive"), split("inclusive"), "both"),
+        (looked("first"), looked("all"), "c"),
+    ] {
+        assert_eq!(examples(&once, &twice, stage), json!([]));
+        assert_eq!(examples(&twice, &once, stage), json!([]));
+    }
+}
+
+#[test]
+fn a_sample_shows_the_first_records_of_one_stage() {
+    let capture = readings(80);
+    let sample = capture.sample("usable").unwrap();
+    assert_eq!(sample["stage"]["name"], "usable");
+    assert_eq!(sample["records"].as_array().unwrap().len(), 3);
+    assert_eq!(sample["records"][0]["from"], "readings");
+    assert!(capture.sample("nowhere").is_none());
+}
+
 /// Library loans: a lookup, both ways of treating a loan without a member.
 #[test]
 fn a_lookup_tells_matched_records_from_unmatched_ones() {
@@ -2721,7 +2901,20 @@ fn values_from_the_time_of_the_run_are_not_called_an_effect_of_a_change() {
     let inputs = [("a", "id,v\n1,5\n2,6\n")];
     let compared = |old: (&str, &str), new: (&str, &str)| {
         let old = run(&nodes(old.0, old.1), &inputs);
-        old.compare(&run(&nodes(new.0, new.1), &inputs))
+        let mut effects = old.compare(&run(&nodes(new.0, new.1), &inputs));
+        for effect in effects.as_array_mut().unwrap() {
+            // Nor do the examples tell of such a value.
+            if let Some(examples) = effect.as_object_mut().unwrap().remove("examples") {
+                for example in examples.as_array().unwrap() {
+                    let cells = example["cells"].as_array().unwrap();
+                    assert!(
+                        cells.iter().all(|c| c[0] == "w" || c[0] == "x"),
+                        "{example}"
+                    );
+                }
+            }
+        }
+        effects
     };
     for clock in [
         "now",

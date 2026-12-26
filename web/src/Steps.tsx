@@ -6,6 +6,7 @@ import type { Rail } from "./lanes";
 import { decided, how } from "./lineage";
 import type { Path } from "./lineage";
 import type { Pipeline, Stage } from "./pipeline";
+import { Original } from "./parts";
 import { Strands } from "./Strands";
 import { draw } from "./strands";
 import { LOST, absent, became, count, does, doubled, doubt, isProblem, isQuiet, show, repeated, tally } from "./words";
@@ -113,7 +114,7 @@ export function Passing({ path, stage }: { path: Path; stage: Stage }) {
   );
 }
 
-export type Mark = { changed?: "changed" | "new"; problem?: string; /** Why it has no records. */ idle?: string };
+export type Mark = { changed?: "changed" | "new"; problem?: string; /** The words of the engine, where those above are others. */ raw?: string; /** Why it has no records. */ idle?: string };
 
 export function Steps({
   pipeline,
@@ -224,7 +225,12 @@ export function Steps({
                       {c && s.kind === "aggregate" && c.kind === "aggregate" && !!c.out && !filtered && !failed && <p className="hint">{became(c)}</p>}
                       {c && doubt(c) && !empty && <p className="hint">{doubt(c)}</p>}
                       {c?.unsaid && !empty && <p className="hint">Records go on from here with or without a match, and it is not known which found one.</p>}
-                      {mark?.problem && <p className="stage-problem">{mark.problem}</p>}
+                      {mark?.problem && (
+                        <div className="stage-problem">
+                          {mark.problem}
+                          {mark.raw && <Original says={mark.problem} message={mark.raw} />}
+                        </div>
+                      )}
                       {path && passes(path, s) && <Passing path={path} stage={s} />}
                     </div>
                     <span className="out">

@@ -9,7 +9,7 @@ import type { Mapping, Sequence } from "./yaml";
 const TYPES = ["string", "int", "float", "decimal", "bool", "date", "date_time"];
 
 /** The fields of a file, in its own list or in one that pipelines share. */
-export function SchemaFields({ schema, text, onEdit, readOnly = false }: { schema: Sequence; text: string; onEdit: (next: Edit) => void; readOnly?: boolean }) {
+export function SchemaFields({ schema, text, onEdit, readOnly = false }: { schema: Sequence; text: string; /** Also says which field went. */ onEdit: (next: Edit, removed?: string) => void; readOnly?: boolean }) {
   const names = fieldList(schema).map((f) => f.name);
   if (readOnly) return <FieldNames fields={fieldList(schema)} />;
   return (
@@ -39,7 +39,16 @@ export function SchemaFields({ schema, text, onEdit, readOnly = false }: { schem
                   or empty
                 </label>
               )}
-              <button aria-label={`Remove ${name.value}`} disabled={schema.items.length < 2} onClick={() => onEdit(removeItem(text, schema, i))}>
+              <button
+                className="link remove"
+                aria-label={`Remove ${name.value}`}
+                disabled={schema.items.length < 2}
+                onClick={(e) => {
+                  // The next row takes this place, unless it was the last.
+                  if (i === schema.items.length - 1) e.currentTarget.parentElement?.previousElementSibling?.querySelector<HTMLElement>(".remove")?.focus();
+                  onEdit(removeItem(text, schema, i), name.value);
+                }}
+              >
                 Remove
               </button>
             </div>
@@ -96,7 +105,7 @@ export function SourceFields({
 }: {
   config?: Mapping;
   text: string;
-  onEdit: (next: Edit) => void;
+  onEdit: (next: Edit, removed?: string) => void;
   schemas?: Schemas;
   /** The folder that file names start from. */
   folder?: string;

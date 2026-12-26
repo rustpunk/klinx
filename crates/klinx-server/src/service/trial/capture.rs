@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+mod examples;
 mod journeys;
 use journeys::{Ends, Journeys};
 
@@ -1883,7 +1884,8 @@ impl Capture {
                 json!({"stage": name, "change": "time"})
             } else {
                 json!({"stage": name, "change": if before == after {"values"} else {"count"},
-                    "before": before, "after": after, "differ": differ})
+                    "before": before, "after": after, "differ": differ,
+                    "examples": self.examples(old, draft, level, &fields)})
             };
             if !timed.is_empty() {
                 effect["timed"] = json!(timed);

@@ -61,15 +61,15 @@ export function onlyColumn(text: string, { from, to }: Rename): string | undefin
 }
 
 // Settings that hold an expression, or a group of them by name.
-const CXL = new Set(["cxl", "where", "when", "condition", "drop_group_when", "on"]);
-const GROUPS = new Set(["conditions", "header", "footer"]);
+export const CXL = new Set(["cxl", "where", "when", "condition", "drop_group_when", "on"]);
+export const GROUPS = new Set(["conditions", "header", "footer"]);
 /** Groups of them by the field that each one sets. */
-const BY_FIELD = new Set(["set", "overrides"]);
+export const BY_FIELD = new Set(["set", "overrides"]);
 /** Settings that hold the names of fields. */
-const FIELDS = new Set(["group_by", "partition_by", "order_by", "sort_by", "sort_order", "correlation_key", "field", "fields", "column"]);
+export const FIELDS = new Set(["group_by", "partition_by", "order_by", "sort_by", "sort_order", "correlation_key", "field", "fields", "column"]);
 /** Settings of an input that take a value apart. They name columns as the files
  * do, not as the list does. */
-const APART = new Set(["split_to_rows", "split_values"]);
+export const APART = new Set(["split_to_rows", "split_values"]);
 /** Settings that never do, whatever they say. */
 const OTHER = new Set(["name", "type", "path", "paths", "glob", "regex", "url", "schema", "description", "default", "removed_to", "drive", "source", "message", "strategy", "order", "null_order", "encoding", "delimiter", "format", "match", "on_miss", "copy_from"]);
 
@@ -202,12 +202,29 @@ function places(text: string, { stage, roles, carries }: Reach, rename: Rename):
       }
       return;
     }
+    // The order in which files are read.
+    if (p.key === "files" && stage.kind === "source") return;
+    // When and how to tell something are fixed words.
+    if (p.key === "log" && stage.kind === "transform" && p.value?.kind === "seq") {
+      for (const { value } of p.value.items)
+        if (value?.kind === "map") value.pairs.filter((q) => q.key !== "when" && q.key !== "level").forEach((q) => settings(q, sort));
+        else walk(value, "unknown");
+      return;
+    }
     if (p.key === "exclude") return walk(p.value, stage.kind === "sink" ? "field" : "unknown");
     if (OTHER.has(p.key)) return p.value?.kind === "scalar" || p.key === "schema" || p.key === "paths" ? undefined : walk(p.value, "unknown");
     walk(p.value, CXL.has(p.key) || GROUPS.has(p.key) ? "cxl" : FIELDS.has(p.key) ? "field" : "unknown");
   };
   stage.config?.pairs.forEach((p) => settings(p, "unknown"));
   return found;
+}
+
+/** Whether a step names a field that it reads from another, even if it only
+ * writes it on. */
+export function namesField(text: string, stage: Stage, source: string, field: string): boolean {
+  const role = (i: Stage["inputs"][number]) => i.role ?? i.stage;
+  const roles = { all: stage.inputs.map(role), same: stage.inputs.filter((i) => i.stage === source).map(role) };
+  return places(text, { stage, roles, carries: false }, { from: field, to: "" }).places.length > 0;
 }
 
 const from = (folder: string | undefined, path: string) => (stage: Stage) => {

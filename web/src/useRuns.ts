@@ -106,6 +106,8 @@ export function useRuns(host: Host, opened: Opened, draft: string, inputs: Input
     /** The saved version on the same data, for the same channel. */
     base: base.last?.text === saved && base.last.inputs === inputs && base.last.schemas === schemas && base.last.on === on ? base.last.result : undefined,
     waiting,
+    /** Too slow to follow each edit. */
+    slow,
     start,
     stale: shown?.text !== draft || shown.inputs !== inputs || shown.schemas !== schemas || shown.on !== on,
     effects: key && effects?.key === key ? effects.list : undefined,

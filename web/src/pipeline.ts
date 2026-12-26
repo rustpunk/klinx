@@ -308,7 +308,9 @@ export function unread(stage: Stage) {
 
 export function setStatement(cxl: string, s: Statement, next: string | null) {
   const lines = cxl.split("\n");
-  lines.splice(s.from, s.to - s.from, ...(next === null ? [] : next.split("\n")));
+  // Spaces at the end are not part of what is edited, so they stay.
+  const end = /\s*$/.exec(lines[s.to - 1])![0];
+  lines.splice(s.from, s.to - s.from, ...(next === null ? [] : (next + end).split("\n")));
   return lines.join("\n");
 }
 
@@ -324,6 +326,9 @@ export function rename(cxl: string, s: Statement, name: string) {
 /** Whether an expression can name a field. The engine has no way to write
  * a name with a space or a dot in it, or one of its own words. */
 export const nameable = (name: string) => /^(?!_$)[A-Za-z_]\w*$/.test(name) && !reserved(name);
+
+/** The functions that work out a value for a whole group. */
+export const TOTALS = new Set(["sum", "count", "avg", "min", "max", "collect", "weighted_avg"]);
 
 /** Words that mean something else in an expression. */
 const RESERVED = new Set("let emit if then else and or not match use as fn trace null true false now it filter distinct by for in".split(" "));

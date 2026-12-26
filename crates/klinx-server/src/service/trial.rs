@@ -132,6 +132,10 @@ struct Start {
     /// A draft of the file in which that channel changes this pipeline.
     #[serde(default)]
     channel_text: Option<String>,
+    /// Answer with a few records of this stage only, and keep nothing. For a
+    /// draft that is still being written.
+    #[serde(default)]
+    sample: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -464,19 +468,32 @@ async fn execute(
                         Err(Problem::TooLarge) => return Ok(json!({"refused": "limit"})),
                         Err(Problem::Unreadable) => return Err(Error::Unavailable),
                     };
+                    let session = owner.session;
+                    // It may have ended while the test ran.
+                    let ended = || {
+                        let Some(key) = session else { return Ok(false) };
+                        let open = host.sessions.lock().map_err(|_| Error::Unavailable)?;
+                        Ok::<_, Error>(!open.contains_key(&key))
+                    };
+                    if let Some(stage) = &input.sample {
+                        if ended()? {
+                            return Err(Error::Unauthenticated);
+                        }
+                        return Ok(match capture.withheld() {
+                            Some(why) => json!({"refused": {"together": why}}),
+                            None => {
+                                json!({"sample": capture.sample(stage).ok_or(Error::InvalidRequest)?})
+                            }
+                        });
+                    }
                     let mut result = match capture.withheld() {
                         // Stages cannot be described, but the errors can.
                         Some(why) => json!({"refused": {"together": why}}),
                         None => capture.summary(&[]).ok_or(Error::Unavailable)?,
                     };
-                    let session = owner.session;
                     let id = host.trials.keep(owner, capture).map_err(|f| f.0)?;
-                    // It may have ended while the test ran.
-                    if let Some(key) = session
-                        && !(host.sessions.lock().map_err(|_| Error::Unavailable)?)
-                            .contains_key(&key)
-                    {
-                        host.trials.end(key);
+                    if ended()? {
+                        session.inspect(|key| host.trials.end(*key));
                         return Err(Error::Unauthenticated);
                     }
                     result["trial"] = json!(id);
