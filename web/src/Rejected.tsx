@@ -1,15 +1,16 @@
 // Every record a run would not carry through: the ones that failed, as the
 // engine lists them, and the ones held back by the pipeline's own rules.
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import type { Counted, Errors, Outcome, Totals } from "./api";
 import type { Filter } from "./Details";
 import type { Edit } from "./edits";
 import { onError } from "./edits";
+import { Cross, Value, Waiting } from "./Grid";
 import type { Host, Opened } from "./host";
 import { Entry, Line, Pager, Pick } from "./parts";
 import type { Pipeline, Stage } from "./pipeline";
 import { useAnswer } from "./useRuns";
-import { again, count, does, doubt, fails, isDigits, isQuiet, list, namesFile, place, reason, rejection, sayRoute, show } from "./words";
+import { again, count, does, doubt, fails, isDigits, list, namesFile, place, reason, rejection, sayRoute, show } from "./words";
 import { at, stated, string } from "./yaml";
 
 type Props = {
@@ -67,7 +68,20 @@ function ErrorList({ host, opened, pipeline, trial, gone, onFilter, stale }: Pro
   const data = answer.value;
   const stops = strategy(pipeline) === "fail_fast";
   if (!trial) return <Heading title="Errors">Errors appear here after a test run.</Heading>;
-  if (!data) return <Heading title="Errors">{answer.current ? "The errors could not be loaded." : "Loading…"}</Heading>;
+  if (!data)
+    return answer.current ? (
+      <Heading title="Errors">
+        The errors could not be loaded.{" "}
+        <button className="link" onClick={gone}>
+          Test again
+        </button>
+      </Heading>
+    ) : (
+      <>
+        <h2>Errors</h2>
+        <Waiting says="Loading the errors" />
+      </>
+    );
   const choose = (id: number) => {
     setKind(kind === id ? null : id);
     setFrom(0);
@@ -77,7 +91,11 @@ function ErrorList({ host, opened, pipeline, trial, gone, onFilter, stale }: Pro
   const unlisted = data.files.filter((f) => !f.path).reduce((n, f) => n + f.rows, 0);
   const sources = new Set(data.rows.map((r) => r.origin)).size > 1 || pipeline.stages.filter((s) => s.kind === "source").length > 1;
   const mixed = kind === null && data.kinds.length > 1;
-  const values = data.rows.some((r) => r.value);
+  // A value that stands in the field it was meant for is marked there. Others,
+  // such as one that was worked out on the way, need a column of their own.
+  const stands = (r: Errors["rows"][number]) => !!r.value && data.fields.some((f, i) => f === r.field && show(r.cells[i]) === r.value);
+  const values = data.rows.some((r) => r.value && !stands(r));
+  const wide = 2 + [sources, mixed, values].filter(Boolean).length + data.fields.length;
   const reads = (name: string | null) => pipeline.stages.some((s) => s.name === name && s.kind === "source");
   if (!data.all)
     return (
@@ -110,7 +128,7 @@ function ErrorList({ host, opened, pipeline, trial, gone, onFilter, stale }: Pro
       {data.rows.some((r) => r.reason === "aggregate_finalize") && (
         <p className="hint">When a total cannot be worked out, Clinker does not say for which group. The record listed for it can belong to another group, and other groups can be missing as well.</p>
       )}
-      <div className={`table ${stale || !answer.current ? "stale" : ""}`} tabIndex={0} role="region" aria-label="Records with errors">
+      <div className={`table errors ${stale || !answer.current ? "stale" : ""}`} tabIndex={0} role="region" aria-label="Records with errors">
         <table>
           <thead>
             <tr>
@@ -130,46 +148,64 @@ function ErrorList({ host, opened, pipeline, trial, gone, onFilter, stale }: Pro
           </thead>
           <tbody>
             {data.rows.map((r) => (
-              <tr key={r.id} className={r.own ? "bad" : "ended"}>
-                {sources && <td>{r.origin}</td>}
-                <td className="digits">
-                  {r.at ? (
-                    <button
-                      className="link"
-                      aria-label={`Follow row ${r.row} of ${r.origin}`}
-                      onClick={() =>
-                        onFilter({
-                          id: `${r.at!.stage} #${r.at!.record}`,
-                          label: `${r.origin}: row ${count(r.row)}`,
-                          clause: { stage: r.at!.stage, record: r.at!.record },
-                        })
-                      }
-                    >
-                      {r.row}
-                    </button>
-                  ) : (
-                    r.row
-                  )}
-                </td>
-                {mixed && (
-                  <td className="why">
-                    {place(r.stage)}: {sayKind(r, !!r.value)}
+              <Fragment key={r.id}>
+                <tr className={r.own ? "" : "ended"}>
+                  {sources && <td>{r.origin}</td>}
+                  <td className="digits">
+                    {r.at ? (
+                      <button
+                        className="link"
+                        aria-label={`Follow row ${r.row} of ${r.origin}`}
+                        onClick={() =>
+                          onFilter({
+                            id: `${r.at!.stage} #${r.at!.record}`,
+                            label: `${r.origin}: row ${count(r.row)}`,
+                            clause: { stage: r.at!.stage, record: r.at!.record },
+                          })
+                        }
+                      >
+                        {r.row}
+                      </button>
+                    ) : (
+                      r.row
+                    )}
                   </td>
+                  {mixed && (
+                    <td className="why">
+                      {place(r.stage)}: {sayKind(r, !!r.value)}
+                    </td>
+                  )}
+                  {values && <td className={r.value ? "" : "quiet"}>{stands(r) ? "–" : r.value || "–"}</td>}
+                  {r.cells.map((c, i) => (
+                    <td key={i} className={isDigits(c) ? "digits" : ""}>
+                      {typeof c === "object" && c && "missing" in c ? (
+                        "–"
+                      ) : stands(r) && data.fields[i] === r.field ? (
+                        <mark>
+                          <Cross says="Bad value" />
+                          <Value cell={c} />
+                        </mark>
+                      ) : (
+                        <Value cell={c} />
+                      )}
+                    </td>
+                  ))}
+                  <td className="message">
+                    {r.detail && (
+                      <button className="link" aria-expanded={read === r.id} onClick={() => setRead(read === r.id ? undefined : r.id)}>
+                        {read === r.id ? "Hide the message" : "Read the message"}
+                      </button>
+                    )}
+                  </td>
+                </tr>
+                {read === r.id && (
+                  <tr className="full">
+                    <td colSpan={wide}>
+                      <p>{r.detail}</p>
+                    </td>
+                  </tr>
                 )}
-                {values && <td className={r.value ? "" : "quiet"}>{r.value || "–"}</td>}
-                {r.cells.map((c, i) => (
-                  <td key={i} className={`${isDigits(c) ? "digits" : ""} ${isQuiet(c) ? "quiet" : ""}`}>
-                    {typeof c === "object" && c && "missing" in c ? "–" : show(c)}
-                  </td>
-                ))}
-                <td className="message">
-                  {r.detail && (
-                    <button className="link" aria-expanded={read === r.id} onClick={() => setRead(read === r.id ? undefined : r.id)}>
-                      {r.detail}
-                    </button>
-                  )}
-                </td>
-              </tr>
+              </Fragment>
             ))}
           </tbody>
         </table>

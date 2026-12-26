@@ -226,7 +226,7 @@ legend { padding: 0 0 6px; font-weight: 600; }
 .line-body { flex: 1 1 240px; min-width: 0; display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
 .line-body > .entry, .line-body > .entry > :is(input, textarea) { width: 100%; max-width: 420px; }
 .entry { display: inline-flex; flex-direction: column; gap: 2px; min-width: 0; }
-.test { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+:is(.test, .matching) { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .assign { display: grid; grid-template-columns: minmax(90px, 210px) auto minmax(0, 1fr) auto; gap: 8px; align-items: start; }
 .assign > [aria-hidden] { line-height: 32px; }
 .formula { gap: 6px; }
@@ -437,7 +437,7 @@ dialog::backdrop { background: oklch(0 0 0 / 0.45); }
   .narrow { position: sticky; top: 0; z-index: 2; }
 }
 @media (forced-colors: active) {
-  :is(.group-bar, .parts i) { background: CanvasText; }
+  :is(.group-bar, .parts i, .takes i) { background: CanvasText; }
   .group-bar span { background: Highlight; }
   :is(.journeys li, .counts) button[aria-pressed="true"] { outline: 3px solid Highlight; outline-offset: -4px; }
 }
@@ -446,9 +446,8 @@ dialog::backdrop { background: oklch(0 0 0 / 0.45); }
 .handling { display: grid; gap: 8px; padding: 10px 0; border-block: 1px solid var(--line-2); }
 .rules.stale :is(p, span, strong, li):not([aria-pressed="true"] *) { color: var(--text-3); }
 .table .why { max-width: 440px; }
-.table .message { max-width: 420px; padding-block: 3px; }
-.message .link { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; font-weight: 400; }
-.message .link[aria-expanded="true"] { white-space: pre-wrap; overflow-wrap: anywhere; }
+.table .message { padding-block: 3px; }
+.message .link { font: 14px/20px var(--sans); }
 @media (max-width: 380px) { .tabs button { padding-inline: 7px; } }
 
 .following { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; justify-content: space-between; padding: 8px 20px; border-bottom: 1px solid var(--line-1); background: var(--surface); }
@@ -610,6 +609,33 @@ input.places { width: 90px; }
 .pop input { width: 16px; height: 16px; min-height: 0; margin: 0; }
 .pop small { margin-left: auto; padding-left: 16px; font-size: 13px; color: var(--text-3); }
 .pop .link:disabled { color: var(--text-3); text-decoration: none; background: none; }
+/* Errors: only the value that went wrong has the colour of a problem. */
+.errors { container-type: inline-size; max-height: 70dvh; }
+.errors table { border-collapse: separate; border-spacing: 0; font-size: 13px; line-height: 20px; }
+.errors thead th { position: sticky; top: 0; z-index: 1; background: var(--surface); }
+.errors :is(th, td):first-child { padding-left: 0; }
+.errors tbody tr:not(.full):hover td { background: var(--fill-1); }
+.errors tr:has(+ .full) td { border-bottom: 0; }
+.errors mark { display: inline-flex; gap: 5px; align-items: center; padding: 0 7px; border-radius: 3px; background: var(--problem-tint); color: var(--on-problem-tint); font-weight: 600; white-space: pre; }
+.errors .full td { max-width: none; overflow: visible; padding: 0 0 6px; white-space: normal; }
+/* In view however far the table is scrolled. */
+.errors .full p { position: sticky; left: 0; width: min(110ch, 100cqw); padding: 8px 12px; border-radius: 4px; background: var(--fill-1); overflow-wrap: anywhere; }
+/* The conditions of a form line up below each other, and say what they take. */
+.form { container-type: inline-size; }
+.form .test { display: grid; grid-template-columns: minmax(120px, 190px) minmax(110px, 170px) minmax(110px, 220px) auto; align-items: start; }
+.form .test:has(> :nth-child(5)) { grid-template-columns: minmax(120px, 190px) minmax(110px, 170px) minmax(110px, 180px) minmax(80px, 120px) auto; }
+.form .test > span { align-self: center; }
+.form .test > :is(select, .entry), .form .test .entry > input { width: 100%; min-width: 0; max-width: none; }
+.form .test > button { justify-self: start; border-color: transparent; background: none; color: var(--text-2); }
+.form .test > button:hover { border-color: var(--control-line); color: var(--text); }
+.rule { padding-bottom: 16px; border-bottom: 1px solid var(--line-1); }
+.rule-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; align-items: baseline; }
+.rule-head .hint { font-variant-numeric: tabular-nums; }
+.takes { grid-column: 1 / -1; height: 8px; background: var(--fill-2); }
+.takes i { display: block; height: 100%; background: var(--strand); }
+@container (max-width: 520px) {
+  .form .test, .form .test:has(> :nth-child(5)) { grid-template-columns: 1fr 1fr; }
+}
 /* Answers that come at once would only flash these. */
 .on-its-way { position: absolute; inset: 0 0 auto; z-index: 5; height: 2px; background: linear-gradient(90deg, transparent, var(--draft-text), transparent) 0 0 / 40% 100% no-repeat; animation: appear .1s .15s backwards, pass 1.1s .15s linear infinite; }
 .bones { border: 1px solid var(--line-1); border-radius: 6px; animation: appear .1s .15s backwards; }
@@ -618,7 +644,7 @@ input.places { width: 90px; }
 .bones i { flex: none; height: 9px; border-radius: 2px; background: var(--fill-2); }
 @media (prefers-reduced-motion: no-preference) {
   .parts i { transition: flex-grow .28s cubic-bezier(.23, 1, .32, 1); }
-  :is(.group-all, .group-bar) { transition: width .28s cubic-bezier(.23, 1, .32, 1); }
+  :is(.group-all, .group-bar, .takes i) { transition: width .28s cubic-bezier(.23, 1, .32, 1); }
 }
 @media (prefers-reduced-motion: reduce) {
   .on-its-way { background-position: 0 0; background-size: 100% 100%; animation: appear .1s .15s backwards; }

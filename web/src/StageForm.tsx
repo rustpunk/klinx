@@ -562,7 +562,7 @@ function LookUp(props: FormProps) {
               onEdit(setScalar(text, where, rule.map((r, j) => (j === i ? `${left} == ${right}` : `${r[0]} == ${r[1]}`)).join(" and ")));
             const [left, right] = [a.split(".")[0], b.split(".")[0]];
             return (
-              <div className="test" key={i}>
+              <div className="matching" key={i}>
                 <Pick label={`Field from ${left}`} value={a} options={sideFields(a).map((f) => [`${left}.${f.name}`, f.name] as const)} onChange={(v) => put(v, b)} code />
                 <span>
                   from {stage.inputs.find((n) => n.role === left)?.stage ?? left} is the same as
@@ -615,26 +615,41 @@ function Split(props: FormProps & { settings: Setting[] }) {
     return o && `${count(o.total)} ${o.total === 1 ? "record" : "records"}`;
   };
   const rest = string(stage.config, "default");
+  const all = counted?.outcomes.reduce((n, o) => n + o.total, 0);
+  /** What part of the records goes to a port. */
+  const bar = (port: string) => {
+    const taken = counted?.outcomes.find((x) => x.port === port)?.total;
+    return (
+      <span className="takes" aria-hidden="true">
+        <i style={{ width: taken && all ? `max(3px, ${(taken / all) * 100}%)` : 0 }} />
+      </span>
+    );
+  };
   return (
     <>
       {conditions?.kind === "map" &&
         conditions.pairs.map((p) =>
           p.value?.kind === "scalar" ? (
-            <div className="stack" key={p.key}>
-              <div className="row">
+            <div className="stack rule" key={p.key}>
+              <div className="rule-head">
                 <h3 className="grow">
                   Send to <span className="code">{p.key}</span> where
                 </h3>
                 <span className="hint">{n(p.key)}</span>
+                {bar(p.key)}
               </div>
               <Conditions source={p.value.value} fields={fields} settings={props.settings} onChange={(v) => onEdit(setScalar(text, p.value as Scalar, v))} />
             </div>
           ) : null,
         )}
       {rest && (
-        <p>
-          The rest go to <span className="code">{rest}</span>. <span className="hint">{n(rest)}</span>
-        </p>
+        <div className="rule-head">
+          <h3>
+            The rest go to <span className="code">{rest}</span>
+          </h3>
+          <span className="hint">{n(rest)}</span>
+          {bar(rest)}
+        </div>
       )}
       <Option
         props={props}
