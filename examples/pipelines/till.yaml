@@ -1,0 +1,50 @@
+pipeline:
+  name: till
+
+# Two kinds of row in one CSV file. The first cell of a row says whether it
+# starts a shift or is a sale, and each kind has columns of its own.
+
+nodes:
+  - type: source
+    name: till
+    config:
+      name: till
+      type: csv
+      path: ./data/till.csv
+      options:
+        has_header: false
+      schema:
+        discriminator: { field: kind }
+        records:
+          - id: shift
+            tag: S
+            columns:
+              - { name: kind, type: string }
+              - { name: cashier, type: string }
+          - id: sale
+            tag: V
+            columns:
+              - { name: kind, type: string }
+              - { name: item, type: string }
+              - { name: price, type: float }
+
+  - type: transform
+    name: sales
+    input: till
+    config:
+      cxl: |
+        filter record_type == "sale"
+        emit item = item
+        emit price = price
+
+  - type: sink
+    name: sold
+    input: sales
+    config:
+      name: sold
+      type: xml
+      path: ./output/sold.xml
+      include_unmapped: false
+      options:
+        root_element: sales
+        record_element: sale

@@ -1,0 +1,40 @@
+pipeline:
+  name: accounts
+
+# Accounts from a file without separators. Each value starts at a fixed byte of
+# its line. The output is written the same way, with other places.
+
+nodes:
+  - type: source
+    name: accounts
+    config:
+      name: accounts
+      type: fixed_width
+      path: ./data/accounts.dat
+      schema:
+        - { name: account_id, type: string, start: 0, width: 8 }
+        - { name: holder, type: string, start: 8, width: 16 }
+        - { name: opened, type: date, format: "%Y%m%d", start: 24, width: 8 }
+        - { name: balance, type: decimal, scale: 2, start: 32, width: 10 }
+        - { name: status, type: string, start: 42, width: 1 }
+
+  - type: transform
+    name: active
+    input: accounts
+    config:
+      cxl: |
+        filter status == "A"
+        emit account_id = account_id
+        emit balance = balance
+
+  - type: sink
+    name: statement
+    input: active
+    config:
+      name: statement
+      type: fixed_width
+      path: ./output/statement.dat
+      include_unmapped: false
+      schema:
+        - { name: account_id, type: string, start: 0, width: 10 }
+        - { name: balance, type: decimal, scale: 2, start: 10, width: 12, justify: right, pad: "0" }

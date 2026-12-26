@@ -36,6 +36,11 @@ const EXAMPLES: &[(&str, &str)] = examples![
     "tumbling_clicks.yaml",
     "layout_benchmark_order_lifecycle.yaml",
     "customer_clean.yaml",
+    "purchase_orders.yaml",
+    "shipments.yaml",
+    "accounts.yaml",
+    "payments.yaml",
+    "till.yaml",
     "compositions/clean_names.comp.yaml",
     "compositions/validate_email.comp.yaml",
     "compositions/shipping_cost.comp.yaml",
@@ -74,6 +79,11 @@ pub(super) fn data(path: &str, stage: &str) -> Option<(&'static str, &'static st
         ("multi_source_session.yaml", "src_web") => file!("session_logins.csv"),
         ("multi_source_session.yaml", "src_mobile") => file!("session_mobile.csv"),
         ("tumbling_clicks.yaml", "clicks") => file!("tumbling_clicks.csv"),
+        ("purchase_orders.yaml", "purchase_orders") => file!("purchase_orders.xml"),
+        ("shipments.yaml", "shipments") => file!("shipments.json"),
+        ("accounts.yaml", "accounts") => file!("accounts.dat"),
+        ("payments.yaml", "payments") => file!("payments.dat"),
+        ("till.yaml", "till") => file!("till.csv"),
         _ => return None,
     })
 }

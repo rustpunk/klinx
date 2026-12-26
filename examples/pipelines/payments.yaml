@@ -1,0 +1,78 @@
+pipeline:
+  name: payments
+
+# Several kinds of line in one file. The first letter of a line says which kind
+# it is, and each kind has places of its own. The first line names the batch,
+# and the last one says how many lines are between them.
+
+nodes:
+  - type: source
+    name: payments
+    config:
+      name: payments
+      type: fixed_width
+      path: ./data/payments.dat
+      schema:
+        discriminator: { start: 0, width: 1 }
+        records:
+          - id: batch
+            tag: H
+            columns:
+              - { name: batch_id, type: string, start: 1, width: 9 }
+          - id: payment
+            tag: P
+            columns:
+              - { name: payment_id, type: int, start: 1, width: 5 }
+              - { name: amount, type: int, start: 6, width: 6 }
+          - id: note
+            tag: N
+            columns:
+              - { name: payment_id, type: int, start: 1, width: 5 }
+              - { name: text, type: string, start: 6, width: 20 }
+          - id: trailer
+            tag: T
+            columns:
+              - { name: count, type: int, start: 1, width: 5 }
+        structure:
+          - { record: trailer, count: count }
+      envelope:
+        sections:
+          batch:
+            extract: { record_type: H }
+            fields:
+              batch_id: string
+
+  - type: route
+    name: by_type
+    input: payments
+    config:
+      mode: exclusive
+      conditions:
+        paid: 'record_type == "payment"'
+      default: notes
+
+  - type: transform
+    name: stamp
+    input: by_type.paid
+    config:
+      cxl: |
+        emit batch_id = $doc.batch.batch_id
+        emit payment_id = payment_id
+        emit amount = amount
+
+  - type: sink
+    name: paid
+    input: stamp
+    config:
+      name: paid
+      type: csv
+      path: ./output/paid.csv
+      include_unmapped: false
+
+  - type: sink
+    name: notes
+    input: by_type.notes
+    config:
+      name: notes
+      type: json
+      path: ./output/notes.json
