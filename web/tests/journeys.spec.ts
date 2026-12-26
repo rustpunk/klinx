@@ -426,7 +426,7 @@ test("the keyboard stays with the choice as conditions are removed", async ({ pa
   await page.goto(`${demo}/?pipeline=order_fulfillment.yaml`);
   await number(page, "product_lookup", /4 matched/).click();
   await page.getByRole("button", { name: /^Follow record/ }).first().click();
-  await choice(page).getByRole("button", { name: /^Stop showing only product_lookup: record/ }).press("Enter");
+  await choice(page).getByRole("button", { name: /^Stop showing only orders: record/ }).press("Enter");
   await expect(choice(page)).toContainText("Showing 4 of 5 records");
   await expect(choice(page).getByRole("button", { name: "Show all" })).toBeFocused();
 });

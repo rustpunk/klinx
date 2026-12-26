@@ -88,7 +88,7 @@ function First({ sample, source, name, inputs, taken = [], group }: Reading & { 
   const once = read.filter(({ f }, i) => read.findIndex((r) => r.f === f) === i);
   return (
     <span>
-      {at ? `${group ? "Group" : "Record"} ${at + 1}` : group ? "First group" : "First record"}: {once.map(({ f, v }, i) => (
+      {at ? `${group ? "Group" : "Record"} ${count(record.after.from.number)}` : group ? "First group" : "First record"}: {once.map(({ f, v }, i) => (
         <span key={f}>
           {i > 0 && ", "}
           {f} <span className="code">{show(v)}</span>

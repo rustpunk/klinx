@@ -1994,6 +1994,65 @@ fn rules_read_the_file_name_the_pipeline_states() {
     );
 }
 
+/// What the records of a stage are called, in the order it had them.
+fn called(capture: &Capture, stage: &str) -> Vec<String> {
+    let page = capture.rows(stage, &[], None, 0, 99).unwrap();
+    let from = |row: &Value| {
+        let (of, number) = (&row["from"]["of"], &row["from"]["number"]);
+        format!("{} {number}", of.as_str().unwrap())
+    };
+    page["rows"].as_array().unwrap().iter().map(from).collect()
+}
+
+#[test]
+fn a_record_has_one_number_at_every_step() {
+    let text = pipeline(&format!(
+        "{}{}{}{}{}{}",
+        source("visits", &[("shop", "string"), ("n", "string")]),
+        step("few", "visits", "filter n != \"0\""),
+        step("sized", "few", "emit shop = shop\nemit n = n.to_int()"),
+        sink("all", "sized"),
+        "  - type: aggregate\n    name: totals\n    input: sized\n    config:\n      group_by: [shop]\n      cxl: |\n        emit shop = shop\n        emit total = sum(n)\n",
+        step("big", "totals", "filter total > 5") + &sink("out", "big"),
+    ));
+    let data = [("visits", "shop,n\na,0\na,1\nb,x\nb,9\n")];
+    let capture = run(&text, &data);
+    assert_eq!(
+        called(&capture, "few")[1..],
+        ["visits 2", "visits 3", "visits 4"]
+    );
+    assert_eq!(called(&capture, "all"), ["visits 2", "visits 4"]);
+    let failed = &capture.errors(None, 0, 9).unwrap()["rows"][0];
+    assert_eq!(
+        (&failed["origin"], &failed["row"]),
+        (&json!("visits"), &json!(3))
+    );
+    // A group keeps its place among the groups behind the grouping.
+    let groups = capture.rows("totals", &[], None, 0, 9).unwrap();
+    let b = groups["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|r| r["cells"][0] == "b");
+    let b = format!("totals {}", b.unwrap() + 1);
+    assert_eq!(called(&capture, "out"), [b]);
+}
+
+#[test]
+fn records_of_several_files_have_numbers_of_their_own() {
+    let files = [upload("b.csv", "id\n3\n"), upload("a.csv", "id\n1\n2\n")];
+    let text = found_by("glob: ./*.csv");
+    let capture = given(
+        MAX_RECORDS,
+        &text,
+        [("visits".to_owned(), files.to_vec())].into(),
+    );
+    assert_eq!(
+        called(&capture.unwrap(), "out"),
+        ["visits 1", "visits 2", "visits 3"]
+    );
+}
+
 /// A source with these settings in place of its path, and rules that keep the
 /// name of the file each record came from.
 fn found_by(settings: &str) -> String {

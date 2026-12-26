@@ -20,6 +20,9 @@ This file is lightweight architecture/change memory for future agents. It should
 - **The editor marks lines that differ from the saved file** with `edits` in `web/src/diff.ts`, the same comparison as in Changes.
 - **A pipeline of more than eight steps is shown whole at first** if its names are at least half their size then.
 - **The page above the data is kept low.** From 1281 px the choice of records and the search share one row, `.choosing`, which is the part that stays in view. Rejected, Changes and YAML have headings of their own, so what the test found is there only for screen readers.
+- **A record has one number in every view**, `from.number` of the server: its row at its source, or its place among the groups. `id` is its place at one stage and is never shown.
+- **Compact rows are kept in `localStorage`** under `klinx-compact-rows`. It is the only thing the client stores there. The least height is 24 px, because the numbers are buttons.
+- **Rejected names look-ups that search several inputs** (`unsaid`), because the engine does not say which records found nothing.
 
 ## 2026-12-25: The Public Demo Runs the Browser Client
 

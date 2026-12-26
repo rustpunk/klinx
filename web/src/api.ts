@@ -212,7 +212,11 @@ export type Test =
   | { field: { name: string; op: "is" | "same" | "contains" | "above" | "below" | "empty"; value: string } };
 export type Clause = { stage: string } & Test;
 
-export type Row = { id: number; outcome: string; cells: Cell[]; value?: string; detail?: string; listed?: boolean };
+/** Where a record started: a source, or a step that makes new ones. It has the
+ * same number at every step. For a source that is its row, as in the errors. */
+export type From = { of: string; kind: string; number: number };
+/** `id` is its place at the stage, for requests and never to be shown. */
+export type Row = { id: number; from: From; outcome: string; cells: Cell[]; value?: string; detail?: string; listed?: boolean };
 export type Rows = { total: number; of: number; fields: string[]; rows: Row[] };
 /** `of` counts all records of the stage, whichever are chosen. */
 export type Groups = { field: string | null; total: number; of: number; distinct: number; top: { value: Cell; count: number; bad?: number; of: number }[] };

@@ -134,7 +134,7 @@ function ErrorList({ host, opened, pipeline, trial, gone, onFilter, stale }: Pro
             <tr>
               {sources && <th scope="col">read from</th>}
               <th scope="col" className="digits">
-                row
+                record
               </th>
               {mixed && <th scope="col">what went wrong</th>}
               {values && <th scope="col">bad value</th>}
@@ -155,11 +155,11 @@ function ErrorList({ host, opened, pipeline, trial, gone, onFilter, stale }: Pro
                     {r.at ? (
                       <button
                         className="link"
-                        aria-label={`Follow row ${r.row} of ${r.origin}`}
+                        aria-label={`Follow record ${r.row} of ${r.origin}`}
                         onClick={() =>
                           onFilter({
                             id: `${r.at!.stage} #${r.at!.record}`,
-                            label: `${r.origin}: row ${count(r.row)}`,
+                            label: `${r.origin}: record ${count(r.row)}`,
                             clause: { stage: r.at!.stage, record: r.at!.record },
                           })
                         }
@@ -273,10 +273,12 @@ function Rules({ pipeline, totals, onFilter, onStage, dim }: Props & { totals: T
   const splits: { stage: Stage; counted: Counted }[] = [];
   const missed: { stage: Stage; outcome: Outcome }[] = [];
   const unknown: string[] = [];
+  const unsaid: { stage: Stage; outcome: Outcome; among: string[] }[] = [];
   for (const stage of pipeline.stages) {
     const c = counted.get(stage.name);
     if (!c) continue;
     for (const outcome of c.outcomes) if (outcome.kind === "unmatched" && outcome.total) missed.push({ stage, outcome });
+    if (c.unsaid) for (const outcome of c.outcomes) if (outcome.kind === "passed" && outcome.total) unsaid.push({ stage, outcome, among: c.inputs.filter((i) => i.lookup).map((i) => i.stage) });
     if (stage.kind === "route") splits.push({ stage, counted: c });
     for (const outcome of c.outcomes)
       if (outcome.total && (outcome.kind === "left_out" || (stage.kind === "cull" && outcome.kind === "to"))) held.push({ stage, outcome });
@@ -291,7 +293,7 @@ function Rules({ pipeline, totals, onFilter, onStage, dim }: Props & { totals: T
   const short = !!totals.failure && pipeline.stages.some((s) => !counted.has(s.name));
   const unsure = [...held, ...missed, ...splits].map((h) => counted.get(h.stage.name)!).find((c) => c.varies || c.by_time || !c.seen);
   const total = held.reduce((n, h) => n + h.outcome.total, 0);
-  if (!held.length && !splits.length && !missed.length && !unknown.length) return null;
+  if (!held.length && !splits.length && !missed.length && !unsaid.length && !unknown.length) return null;
   const follow = (stage: Stage, o: Outcome, label: string) => onFilter({ id: `${stage.name} ${o.key}`, label, clause: { stage: stage.name, outcome: o.key } });
   const goes = (stage: Stage, port?: string) => {
     const readers = pipeline.stages.filter((s) => s.inputs.some((i) => i.stage === stage.name && i.port === port));
@@ -341,6 +343,29 @@ function Rules({ pipeline, totals, onFilter, onStage, dim }: Props & { totals: T
                 </span>
                 <span className="row">
                   <button className="link" onClick={() => follow(stage, outcome, `no match at ${stage.name}`)}>
+                    Show {records(outcome.total)}
+                  </button>
+                  <button className="link" onClick={() => onStage(stage.name)}>
+                    Change what happens
+                  </button>
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {unsaid.length > 0 && (
+        <div className="stack tight">
+          <h3>Can have gone on without a match</h3>
+          <ul className="entries">
+            {unsaid.map(({ stage, outcome, among }) => (
+              <li key={stage.name}>
+                <strong className="amount" aria-hidden="true">?</strong>
+                <span className="grow">
+                  <strong className="code">{stage.name}</strong> looks in {list(among)}. Clinker does not say which records found nothing in the last one it searched. <span className="hint">{outcome.total === 1 ? "The record that went on can be one of them." : `Any of the ${count(outcome.total)} that went on can be one of them.`}</span>
+                </span>
+                <span className="row">
+                  <button className="link" onClick={() => follow(stage, outcome, `went on from ${stage.name}`)}>
                     Show {records(outcome.total)}
                   </button>
                   <button className="link" onClick={() => onStage(stage.name)}>

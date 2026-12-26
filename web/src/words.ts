@@ -1,6 +1,6 @@
 // Every sentence about stages and records. Only the built-in words appear
 // here. Any other noun comes from the pipeline itself.
-import type { Cell, Counted, Journey, Ends, Outcome, Varies } from "./api";
+import type { Cell, Counted, Journey, Ends, From, Outcome, Varies } from "./api";
 import { apart, condition, driver, matches, statements, unread } from "./pipeline";
 import type { Condition, Pipeline, Setting, Stage } from "./pipeline";
 import { at, string, strings } from "./yaml";
@@ -344,6 +344,9 @@ export const place = (stage: string | null) => (stage === null ? "a split" : /^(
 
 export const unit = (kind: string, n: number) =>
   kind === "aggregate" ? (n === 1 ? "group" : "groups") : n === 1 ? "record" : "records";
+
+/** What a record is called at every step, in each view. */
+export const called = ({ of, kind, number }: From) => `${of}: ${unit(kind, 1)} ${count(number)}`;
 
 export function share(n: number, of: number) {
   const p = (n / of) * 100;

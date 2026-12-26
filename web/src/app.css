@@ -646,6 +646,9 @@ input.places { width: 90px; }
 .grid .type em { font-style: normal; font-weight: 600; color: var(--text); }
 .grid th.nr { line-height: 24px; }
 .grid td.nr { padding-block: 3px; }
+/* No lower than 24 px, the least for something to press. */
+.grid.dense tbody td { padding-block: 1px; line-height: 21px; }
+.grid.dense td.nr .link { min-height: 0; }
 .grid [data-pad]::after { content: attr(data-pad); visibility: hidden; }
 .grid .cross { margin-right: 6px; stroke: var(--problem-text); }
 .nil { padding: 0 5px; border: 1px dashed var(--control-line); border-radius: 3px; font: 13px/18px var(--sans); color: var(--text-3); }
@@ -680,7 +683,9 @@ input.places { width: 90px; }
 .cell-says .code { margin-right: 6px; color: var(--text-2); }
 .cell-says .is { font: 600 13px/20px var(--mono); white-space: pre-wrap; }
 .cell-says small { margin-left: 6px; font-size: 13px; color: var(--text-2); }
-.choose { position: relative; margin-left: auto; }
+.rows-size { margin-left: auto; min-height: 30px; padding-block: 3px; }
+.rows-size[aria-pressed="true"]:is(*, :hover) { background: var(--text); color: var(--on-text); }
+.choose { position: relative; }
 .choose > button { min-height: 30px; padding-block: 3px; }
 .pop { position: absolute; right: 0; bottom: calc(100% + 6px); z-index: 6; display: flex; flex-direction: column; width: max-content; min-width: 240px; max-width: calc(100vw - 40px); max-height: 340px; overflow: auto; padding: 10px 14px; border: 1px solid var(--control-line); border-radius: 6px; background: var(--surface); box-shadow: 0 8px 24px oklch(0 0 0 / .16); }
 .pop .row { gap: 4px 16px; padding-bottom: 6px; }
@@ -753,6 +758,6 @@ table.fields tbody th small { margin-left: 8px; font: 13px/20px var(--sans); }
   .grid .cross { margin-right: 3px; }
   .grid [data-first] { position: relative; left: auto; box-shadow: none; }
   .grid thead [data-first] { position: sticky; }
-  .choose { margin-left: 0; }
+  .rows-size { margin-left: 0; }
   .pop { right: auto; left: 0; }
 }
