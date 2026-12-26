@@ -104,6 +104,9 @@ impl Capture {
             }
             let row = || self.number(self.tables[event.table as usize].row[event.row as usize]);
             let number = (level.stage.kind == Kind::Source).then(row).flatten();
+            // A record that a step made, such as a total, has no row. It can
+            // still be what a call of shared steps starts with.
+            let number = number.filter(|row| *row > 0);
             return Some(json!({
                 "of": level.stage.name, "kind": level.stage.kind,
                 "number": number.unwrap_or(u64::from(id) + 1),

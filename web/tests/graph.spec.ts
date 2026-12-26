@@ -112,8 +112,8 @@ test("a failed run and a step with a mistake are told on their cards", async ({ 
   await page.getByRole("radio", { name: /Fail the whole run/ }).check();
   await expect(page.locator(".run")).toContainText("This run would fail.");
   await expect(card(page, "product_lookup")).toContainText("The run failed here.");
-  await expect(card(page, "priority_report")).toContainText("The run failed before this was finished.");
-  await expect(page.locator(".graph-tools")).toContainText("not finished when the run failed");
+  await expect(card(page, "priority_report")).toContainText("Did not run, because the run failed first.");
+  await expect(page.locator(".graph-tools")).toContainText("no records are known to have gone this way");
   await accessible(page, "failed run");
   await button(page, "Undo").click();
   await button(page, "YAML").click();

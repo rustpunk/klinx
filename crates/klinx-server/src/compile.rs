@@ -14,6 +14,7 @@ mod variable_projection;
 mod channel_projection;
 pub(crate) mod channels;
 mod elsewhere;
+mod shared;
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, Write};
@@ -147,11 +148,13 @@ impl Projection {
     }
 }
 
-/// The text of schema files, by the path that a pipeline names them with.
+/// The text of the files that a pipeline takes fields and shared steps from, by
+/// the path it names them with. One that only shared steps name has its path
+/// from the folder of the pipeline.
 pub(crate) type Schemas = std::collections::BTreeMap<String, String>;
 
-/// The most that one pipeline can name.
-pub(crate) const MAX_SCHEMAS: usize = 16;
+/// The most that one pipeline can name: 16 schemas and 8 files of shared steps.
+pub(crate) const MAX_SCHEMAS: usize = 24;
 
 /// Whether these can be sent to a worker along with a pipeline.
 pub(crate) fn schemas_fit(schemas: &Schemas) -> bool {
@@ -518,12 +521,24 @@ fn cannot_check(stage: Option<&str>, needs: klinx_core::snapshot::Needs) -> Stri
     use klinx_core::snapshot::Needs;
     let who = stage.unwrap_or("This pipeline");
     match needs {
-        Needs::SharedSteps => "The single-file canvas cannot bind composition calls. Check open composition drafts separately.".into(),
-        Needs::OtherData => format!("{who} reads from somewhere other than files, which cannot be checked here."),
-        Needs::Path => format!("{who} uses a path that cannot be checked here. Write it from the pipeline's folder or from the top of a drive, without .. in it."),
-        Needs::Schema => format!("{who} describes its fields in a form that cannot be checked here."),
-        Needs::Rules => format!("{who} takes rules from another file, which cannot be checked here."),
-        Needs::Environment => format!("{who} takes values from the machine it runs on, which cannot be checked here."),
+        Needs::SharedSteps => {
+            format!("{who} runs shared steps from another file, which cannot be checked here.")
+        }
+        Needs::OtherData => {
+            format!("{who} reads from somewhere other than files, which cannot be checked here.")
+        }
+        Needs::Path => format!(
+            "{who} uses a path that cannot be checked here. Write it from the pipeline's folder or from the top of a drive, without .. in it."
+        ),
+        Needs::Schema => {
+            format!("{who} describes its fields in a form that cannot be checked here.")
+        }
+        Needs::Rules => {
+            format!("{who} takes rules from another file, which cannot be checked here.")
+        }
+        Needs::Environment => {
+            format!("{who} takes values from the machine it runs on, which cannot be checked here.")
+        }
     }
 }
 
@@ -592,9 +607,15 @@ fn prepare(
     // The engine looks for the files a pipeline names. It must not find those of
     // this machine.
     elsewhere::move_in(&mut config);
-    match klinx_core::snapshot::needs_beside_files(text, &config) {
-        Some((stage, needs)) => Err(Stop::Unable(cannot_check(stage, needs))),
-        None => Ok((config, resolution)),
+    if let Some((stage, needs)) = klinx_core::snapshot::needs_beside_shared(text, &config) {
+        return Err(Stop::Unable(cannot_check(stage, needs)));
+    }
+    match shared::put(text, &config, schemas, root) {
+        Ok(_) => Ok((config, resolution)),
+        Err(problem @ klinx_core::snapshot::SharedProblem::Unreadable { .. }) => {
+            Err(Stop::Wrong(vec![shared::message(&problem)]))
+        }
+        Err(problem) => Err(Stop::Unable(shared::message(&problem))),
     }
 }
 
@@ -895,6 +916,42 @@ mod tests {
         assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 0);
         let result = elsewhere::outside_json(&serde_json::to_string(&result).unwrap());
         decode_worker(result.as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn shared_steps_compile_with_the_files_sent_along() {
+        let text = include_str!("../../../examples/pipelines/customer_clean.yaml");
+        let steps = include_str!("../../../examples/pipelines/compositions/clean_names.comp.yaml");
+        let compiled = |file: Option<&str>| {
+            let root = std::env::temp_dir().join(format!("klinx-test-{}", uuid::Uuid::new_v4()));
+            fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+            let scratch = Scratch(root);
+            let path = "compositions/clean_names.comp.yaml".to_owned();
+            let files = file.map(|text| (path, text.to_owned())).into_iter();
+            let (input, files) = (request(text), files.collect());
+            let result = evaluate_with(input, &files, &scratch.0, Projection::Default, None, None);
+            let result = result.unwrap();
+            let messages: Vec<_> = (result.diagnostics.into_iter())
+                .map(|found| found.message)
+                .collect();
+            let resolved = matches!(result.outcome, CompileOutcome::Resolved(_));
+            (resolved, messages.join("\n"))
+        };
+        assert_eq!(compiled(Some(steps)), (true, String::new()));
+        let (resolved, message) = compiled(None);
+        assert!(!resolved);
+        assert_eq!(
+            message,
+            "Klinx could not open the shared steps in compositions/clean_names.comp.yaml."
+        );
+        let (resolved, message) = compiled(Some("_compose: 4\n"));
+        assert!(!resolved);
+        assert!(
+            message.starts_with(
+                "The file compositions/clean_names.comp.yaml does not hold shared steps"
+            ),
+            "{message}"
+        );
     }
 
     #[test]

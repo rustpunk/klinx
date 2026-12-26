@@ -84,6 +84,7 @@ export function does(stage: Stage, pipeline: Pipeline): string {
   const cxl = statements(string(stage.config, "cxl") ?? "");
   switch (stage.kind) {
     case "source":
+      if (stage.given !== undefined) return stage.given ? `The records of ${stage.given}` : "Gets no records";
       return `Reads ${file(string(stage.config, "path")) ?? string(stage.config, "glob") ?? "records"}`;
     case "sink":
       return `Writes ${file(string(stage.config, "path")) ?? "records"}`;
@@ -227,8 +228,10 @@ export function repeated(stages: Counted[], failed = false): Set<string> {
 export const doubled = ({ name, kind, inputs }: Counted, copies: Set<string>) =>
   copies.has(name) || (kind === "aggregate" && inputs.some((i) => !i.lookup && copies.has(i.stage)));
 
-/** The step that a failed run names as the one it failed at. */
-export function broke(failure: string, stages: string[]) {
+/** The step that a failed run failed at. */
+export function broke(failure: string, stages: string[], counted = new Map<string, Counted>()) {
+  const told = stages.find((s) => counted.get(s)?.state === "failed");
+  if (told) return told;
   // The word for a kind of step can also stand before something else.
   const named = [...failure.split("\n")[0].matchAll(/\b(?:source|combine|transform|aggregate|aggregation|route|merge|cull|reshape|envelope|sink|output|node|composition)[ =:]+["'`]?([\w.-]*\w)/gi)].map((m) => m[1]);
   return named.find((s) => stages.includes(s));
@@ -280,16 +283,49 @@ export const sure = (stages: Counted[], failed: boolean, copies: Set<string>, se
 export const absent = (certain: boolean) => `None of the chosen records ${certain ? "came" : "is counted"} here.`;
 
 /** Why the counts of a stage are not the whole story, if they are not. */
-export const doubt = (c: Pick<Counted, "seen" | "varies" | "by_time">) =>
+export const doubt = (c: Pick<Counted, "seen" | "varies" | "by_time" | "mixed">) =>
   c.varies === "order"
     ? "A real run can keep other records here. This goes by the order of the records, and a step before it passes them on in no fixed order."
     : c.varies
       ? "These counts can differ in a real run, because a total could not be worked out."
-      : !c.seen
-        ? "Some records could not be counted here."
-        : c.by_time
-          ? "This goes by a value that is new in every run, such as the time, so a later run can give other records here."
-          : undefined;
+      : c.mixed
+        ? "These shared steps have several outputs. Clinker hands on the records of the first one for each of them, so what goes on from here can be wrong."
+        : !c.seen
+          ? "Some records could not be counted here."
+          : c.by_time
+            ? "This goes by a value that is new in every run, such as the time, so a later run can give other records here."
+            : undefined;
+
+/** Whether a failed run tells how many records were at a step. None is an
+ * answer only where the step was finished. */
+export const answered = (c?: Counted) => !!c && (c.outcomes.some((o) => o.total > 0) || (c.state === "finished" && c.seen));
+
+/** What became of a step in a failed run that does not have all of its numbers,
+ * in full and in few words. */
+export function ending(c?: Counted): { says: string; short: string } | undefined {
+  if (c?.state === "failed") return { says: answered(c) ? "The run failed here, so these are not all records." : "The run failed here.", short: "failed here" };
+  if (c?.state === "stopped") return { says: answered(c) ? "The run stopped while this was at work, so these are not all records." : "The run stopped while this was at work.", short: "stopped halfway" };
+  if (c?.state === "finished") return answered(c) ? undefined : { says: "This was finished, but its records could not be counted.", short: "not counted" };
+  return { says: "Did not run, because the run failed first.", short: "did not run" };
+}
+
+/** The same as a heading about the step. */
+export function endedAt(name: string, c?: Counted) {
+  if (c?.state === "failed") return `The run failed at ${name}`;
+  if (c?.state === "stopped") return `The run stopped while ${name} was at work`;
+  if (c?.state === "finished") return `The records at ${name} could not be counted`;
+  return `${name} did not run`;
+}
+
+/** The calls that an error inside shared steps names, outermost first, and the error. */
+function insideOf(message: string): [string, string] {
+  const calls: string[] = [];
+  const rest = message.replace(/^(?:in composition "[^"]*": )+/, (all) => {
+    calls.push(...[...all.matchAll(/"([^"]*)"/g)].map((m) => m[1]));
+    return "";
+  });
+  return [calls.join(" › "), rest];
+}
 
 /** That a grouping hands on its groups and not the records behind them. */
 export const became = ({ received, out }: Counted) =>
@@ -316,8 +352,9 @@ const NEEDED: { [type: string]: string } = {
 
 /** Why a run ended. The engine reports a value of the wrong type as a list of
  * details; any other message is a sentence already. */
-export function reason(failure: string) {
-  const line = failure.split("\n")[0];
+export function reason(failure: string): string {
+  const [calls, line] = insideOf(failure.split("\n")[0]);
+  if (calls) return `In ${calls}: ${reason(line)}`;
   const m = /\[E126\] source="([^"\\]*)" file="([^"\\]*)" row=(\d+) .*?field="([^"\\]*)" declared_type=(?:Nullable\()?(\w+)\)? preview="([^"\\]*)" original_bytes=(\d+):/.exec(line);
   const type = m && NEEDED[m[5]];
   if (!type) return line;
@@ -340,7 +377,8 @@ export const hasProblem = (s?: Counted) => !!s?.outcomes.some(isProblem);
 
 /** Where a record failed. The engine does not say which of several splits it
  * was, and a check of whole groups is no step of the pipeline. */
-export const place = (stage: string | null) => (stage === null ? "a split" : /^(__)?correlation_commit/.test(stage) ? "the check of whole groups" : stage);
+export const place = (stage: string | null, inside: string[] = []) =>
+  stage === null ? "a split" : /^(__)?correlation_commit/.test(stage) ? "the check of whole groups" : [stage, ...inside].join(" › ");
 
 export const unit = (kind: string, n: number) =>
   kind === "aggregate" ? (n === 1 ? "group" : "groups") : n === 1 ? "record" : "records";

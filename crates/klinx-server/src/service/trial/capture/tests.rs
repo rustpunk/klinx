@@ -1,4 +1,5 @@
 use super::*;
+mod shared;
 use crate::compile::trial::{
     MAX_RECORDS, Pass, Refusal, Request, Unfit, Upload, conduct, evaluate_within,
 };
@@ -727,6 +728,7 @@ fn records_that_share_no_fields_cannot_use_up_memory() {
             varies: false,
             by_time: false,
             failure: None,
+            within: vec![],
         };
         Capture::within(4 << 20, report, rows.as_bytes()).err()
     };
@@ -2882,10 +2884,11 @@ fn counts_after_a_total_that_cannot_be_worked_out_are_not_vouched_for() {
 }
 
 /// The engine totals records as they arrive from a step that nothing else
-/// reads, and then a total that cannot be worked out ends the run. An attached
-/// output is another reader, so only the draft as written shows it.
+/// reads, and an attached output is another reader. A total that cannot be
+/// worked out is one rejected group either way, and ends a run that is to stop
+/// at the first problem.
 #[test]
-fn a_total_that_ends_the_real_run_is_a_failure() {
+fn a_total_that_cannot_be_worked_out_is_a_rejected_group_or_a_failure() {
     let draft = |input: &str| {
         listed(&pipeline(
             &[
@@ -2898,16 +2901,22 @@ fn a_total_that_ends_the_real_run_is_a_failure() {
         ))
     };
     let data = [("sales", "shop,weight\na,1\nb,0\nc,3\n")];
-    let failure =
-        |input| attempt(&draft(input), &data).unwrap().summary(&[]).unwrap()["failure"].clone();
-    let failed = failure("kept");
-    assert!(
-        failed
-            .as_str()
-            .is_some_and(|why| why.contains("accumulator finalize failed")),
-        "{failed}"
-    );
-    assert_eq!(failure("sales"), json!(null));
+    for input in ["kept", "sales"] {
+        let run = attempt(&draft(input), &data).unwrap();
+        assert_eq!(run.summary(&[]).unwrap()["failure"], json!(null), "{input}");
+        let errors = run.errors(None, 0, 9).unwrap();
+        assert_eq!(errors["rows"].as_array().unwrap().len(), 1, "{errors}");
+        assert_eq!(errors["rows"][0]["stage"], "totals");
+
+        let strict = draft(input).replace("strategy: continue", "strategy: fail_fast");
+        let failed = attempt(&strict, &data).unwrap().summary(&[]).unwrap()["failure"].clone();
+        assert!(
+            failed
+                .as_str()
+                .is_some_and(|why| why.contains("accumulator finalize failed")),
+            "{input}: {failed}"
+        );
+    }
 }
 
 /// What a run had finished when it failed is the same each time.

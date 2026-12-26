@@ -26,6 +26,8 @@ export type Stage = {
   inputs: Input[];
   /** It reads something this module cannot name, such as an alias. */
   hidden: boolean;
+  /** For an input of shared steps, what the call hands them. */
+  given?: string;
   /** Named outputs. Empty when the stage has a single unnamed one. */
   ports: string[];
   note?: string;
@@ -158,6 +160,28 @@ export function read(text: string): Pipeline | undefined {
     ];
   });
   return { root, list, stages, settings };
+}
+
+export type Shared = Pipeline & {
+  /** The outputs, each with the step whose records it hands on. */
+  gives: [string, string][];
+};
+
+/** The text of shared steps as a pipeline of its own, in which the inputs are
+ * the first steps. `given` tells what the call hands to each. */
+export function readShared(text: string, given: Yaml | null | undefined): Shared | undefined {
+  const pipeline = read(text);
+  const ports = at(pipeline?.root, "_compose", "inputs");
+  if (!pipeline || ports?.kind !== "map") return;
+  const line = (at: number) => lineOf(text, at);
+  const first = ports.pairs.map((p): Stage => {
+    const to = p.value ? contentEnd(text, p.value) : p.from + p.key.length;
+    const from = string(given, p.key);
+    return { name: p.key, kind: "source", index: -1, node: ports, locked: false, inputs: [], hidden: false, given: from ?? "", ports: [], from: p.from, to, firstLine: line(p.from), lastLine: line(to) };
+  });
+  const outputs = at(pipeline.root, "_compose", "outputs");
+  const gives = outputs?.kind === "map" ? outputs.pairs.flatMap((p): [string, string][] => (p.value?.kind === "scalar" ? [[p.key, p.value.value]] : [])) : [];
+  return { ...pipeline, stages: [...first, ...pipeline.stages], gives };
 }
 
 /** Whether a text has no steps at all, rather than steps that `read` cannot

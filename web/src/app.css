@@ -513,6 +513,19 @@ dialog::backdrop { background: oklch(0 0 0 / 0.45); }
 .way > li > button { flex: 0 0 170px; overflow-wrap: anywhere; }
 .way .passing { flex: 1 1 220px; min-width: 0; margin: 0; padding: 0; border: 0; background: none; }
 
+.inside { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 20px; align-items: center; margin-top: 12px; padding: 10px 28px 12px; border-top: 1px solid var(--line-1); background: var(--surface); }
+.inside > button { grid-area: 1 / 2 / span 2; }
+.inside > p { overflow-wrap: anywhere; color: var(--text-2); }
+.inside ol { display: flex; flex-wrap: wrap; gap: 0 8px; align-items: baseline; list-style: none; }
+.inside li { min-width: 0; overflow-wrap: anywhere; }
+.inside li + li::before { content: "›" / ""; margin-right: 8px; color: var(--text-3); }
+.inside li h2 { display: inline; }
+.its-yaml > pre { margin-top: 6px; padding: 10px 12px; overflow: auto; border-radius: 4px; background: var(--fill-1); font: 400 13px/20px var(--mono); }
+@media (max-width: 620px) {
+  .inside { grid-template-columns: minmax(0, 1fr); padding-inline: 14px; }
+  .inside > button { grid-area: auto; justify-self: start; margin-top: 6px; }
+}
+
 .graph-tools { display: flex; flex-wrap: wrap; gap: 4px 20px; align-items: center; padding: 8px 20px; border-bottom: 1px solid var(--line-2); }
 .graph-tools label { display: inline-flex; gap: 8px; align-items: center; min-height: 24px; }
 .graph-tools input { width: 16px; height: 16px; min-height: 0; margin: 0; }

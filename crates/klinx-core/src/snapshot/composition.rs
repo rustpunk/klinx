@@ -37,6 +37,15 @@ pub fn composition_bindings(
     root: &PipelineConfig,
     contracts: &BTreeMap<String, String>,
 ) -> Option<CompositionBindings> {
+    bind(root_text, root, contracts, Files::Named)
+}
+
+fn bind(
+    root_text: &str,
+    root: &PipelineConfig,
+    contracts: &BTreeMap<String, String>,
+    sources: Files,
+) -> Option<CompositionBindings> {
     let mut first_outputs = BTreeMap::new();
     if !(1..=8).contains(&contracts.len())
         || !literal(root_text)
@@ -74,11 +83,14 @@ pub fn composition_bindings(
             );
         }
         let folder = key.rfind('/').map_or("", |i| &key[..=i]);
-        bodies.insert(key.clone(), direct_calls(text, &body.nodes, folder)?);
+        bodies.insert(
+            key.clone(),
+            direct_calls(text, &body.nodes, folder, sources)?,
+        );
     }
     let mut result = Vec::new();
     expand(
-        &direct_calls(root_text, &root.nodes, "")?,
+        &direct_calls(root_text, &root.nodes, "", sources)?,
         &bodies,
         &mut vec![],
         &mut vec![],
@@ -88,6 +100,116 @@ pub fn composition_bindings(
     (used.len() == contracts.len()).then_some(CompositionBindings {
         calls: result,
         first_outputs,
+    })
+}
+
+/// The files of shared steps that a pipeline runs, directly or through others.
+pub struct SharedSteps {
+    /// Every call with the names of the calls around it, outermost first, and
+    /// the file it runs. A call comes before those inside it.
+    pub calls: Vec<Call>,
+    /// By their path from the folder of the pipeline.
+    pub files: BTreeMap<String, SharedFile>,
+}
+
+pub struct SharedFile {
+    pub text: String,
+    /// The names of its inputs, and of its outputs with the step each reads.
+    pub inputs: Vec<String>,
+    pub outputs: Vec<(String, String)>,
+    pub nodes: Vec<Spanned<PipelineNode>>,
+}
+
+/// Why the shared steps of a pipeline cannot be put to use.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SharedProblem {
+    /// This file was not given.
+    Missing(String),
+    /// This file does not hold shared steps.
+    Unreadable { path: String, detail: String },
+    /// This file, or the pipeline, needs more than its own text or calls shared
+    /// steps in a way that is not known to be safe without the workspace.
+    Unfit(Option<String>),
+}
+
+/// Find the shared steps that a pipeline runs among `files`, which can hold
+/// others too. Their sources would open files, so none may have one. The
+/// pipeline itself may find its files by a pattern. Reads nothing from the disk.
+///
+/// # Errors
+///
+/// The first file, in the order of the calls, that cannot be used.
+pub fn shared_steps(
+    text: &str,
+    config: &PipelineConfig,
+    files: &BTreeMap<String, String>,
+) -> Result<SharedSteps, SharedProblem> {
+    let calls =
+        |node: &Spanned<PipelineNode>| matches!(node.value, PipelineNode::Composition { .. });
+    // A channel can have changed the steps, which then are not those of the text.
+    if !config.nodes.iter().any(calls) {
+        return Ok(SharedSteps {
+            calls: vec![],
+            files: BTreeMap::new(),
+        });
+    }
+    let unfit = |path: &str| SharedProblem::Unfit(Some(path.to_owned()));
+    let direct = |text: &str, nodes: &[Spanned<PipelineNode>], folder: &str| {
+        let calls = direct_calls(text, nodes, folder, Files::Found)?;
+        Some(calls.into_iter().map(|(_, path)| path))
+    };
+    let mut waiting: Vec<String> = direct(text, &config.nodes, "")
+        .ok_or(SharedProblem::Unfit(None))?
+        .collect();
+    let (mut used, mut read) = (BTreeMap::new(), BTreeMap::new());
+    let mut sources = SourceDb::new();
+    let mut at = 0;
+    while let Some(path) = waiting.get(at).cloned() {
+        at += 1;
+        if used.contains_key(&path) {
+            continue;
+        }
+        let text = (files.get(&path)).ok_or_else(|| SharedProblem::Missing(path.clone()))?;
+        if !literal(text) {
+            return Err(unfit(&path));
+        }
+        let id = sources.insert_in_memory(path.clone().into(), text.clone());
+        let body = CompositionFile::parse(text, id, path.clone().into()).map_err(|error| {
+            SharedProblem::Unreadable {
+                path: path.clone(),
+                detail: error.to_string(),
+            }
+        })?;
+        let opens =
+            |node: &Spanned<PipelineNode>| matches!(node.value, PipelineNode::Source { .. });
+        // Records of a step and of an input could not be told apart.
+        let hidden = |node: &Spanned<PipelineNode>| {
+            (body.signature.inputs.keys()).any(|port| port == node.value.name())
+        };
+        let odd = body.nodes.iter().any(|node| opens(node) || hidden(node));
+        if odd || !current_schema_syntax(text) {
+            return Err(unfit(&path));
+        }
+        let folder = path.rfind('/').map_or("", |i| &path[..=i]);
+        let calls = direct(text, &body.nodes, folder).ok_or_else(|| unfit(&path))?;
+        waiting.extend(calls);
+        used.insert(path.clone(), text.clone());
+        let outputs = body.signature.outputs.into_iter();
+        let file = SharedFile {
+            text: text.clone(),
+            inputs: body.signature.inputs.into_keys().collect(),
+            outputs: outputs
+                .map(|(port, alias)| (port, alias.internal_ref.value))
+                .collect(),
+            nodes: body.nodes,
+        };
+        read.insert(path, file);
+    }
+    let bound = bind(text, config, &used, Files::Found).ok_or(SharedProblem::Unfit(None))?;
+    Ok(SharedSteps {
+        calls: bound.calls,
+        files: read,
     })
 }
 
@@ -102,13 +224,13 @@ pub fn direct_composition_paths(text: &str, contract: bool) -> Option<Vec<String
         let name = "body.comp.yaml";
         let id = files.insert_in_memory(name.into(), text.to_owned());
         let body = CompositionFile::parse(text, id, name.into()).ok()?;
-        direct_calls(text, &body.nodes, "")?
+        direct_calls(text, &body.nodes, "", Files::Named)?
     } else {
         let root = clinker_plan::config::parse_config(text).ok()?;
         if !root.body_source_patches.is_empty() || settings_need(text, &root).is_some() {
             return None;
         }
-        direct_calls(text, &root.nodes, "")?
+        direct_calls(text, &root.nodes, "", Files::Named)?
     };
     Some(calls.into_iter().map(|(_, path)| path).collect())
 }
@@ -130,7 +252,14 @@ fn valid_path(key: &str) -> bool {
 
 type Direct = Vec<(String, String)>;
 
-fn direct_calls(text: &str, nodes: &[Spanned<PipelineNode>], folder: &str) -> Option<Direct> {
+/// `sources` tells what those of the pipeline may read. Where they may find their
+/// files, the pipeline is about to be compiled, so it can still have faults.
+fn direct_calls(
+    text: &str,
+    nodes: &[Spanned<PipelineNode>],
+    folder: &str,
+    sources: Files,
+) -> Option<Direct> {
     // PathBuf preserves the spelling but loses the location of a YAML alias.
     #[derive(serde::Deserialize)]
     struct Document {
@@ -178,14 +307,15 @@ fn direct_calls(text: &str, nodes: &[Spanned<PipelineNode>], folder: &str) -> Op
                 return None;
             }
             calls.push((name.to_owned(), format!("{folder}{child}")));
-        } else if node_needs(&node.value, Files::Named).is_some() {
+        } else if node_needs(&node.value, sources).is_some() {
             return None;
         }
     }
-    collect_direct_imports(&fields)
-        .ok()?
-        .is_empty()
-        .then_some(calls)
+    match collect_direct_imports(&fields) {
+        Ok(found) => found.is_empty().then_some(calls),
+        // The engine says what is wrong with an expression.
+        Err(_) => (sources == Files::Found).then_some(calls),
+    }
 }
 
 fn expand(
@@ -370,5 +500,76 @@ mod tests {
         let inputs = [("clean.comp.yaml", LEAF)];
         assert_eq!(check(&root, &inputs).unwrap().len(), 32);
         assert!(check(&format!("{root}{CALL}"), &inputs).is_none());
+    }
+
+    const BODY: &str = "_compose:\n  name: a\n  inputs: { rows: { schema: [{ name: n, type: int }] } }\n  outputs: { done: last }\n  config_schema: {}\nnodes:\n";
+
+    fn runs(name: &str, from: &str, file: &str) -> String {
+        format!(
+            "  - type: composition\n    name: {name}\n    input: {from}\n    use: {file}\n    inputs: {{ rows: {from} }}\n"
+        )
+    }
+
+    fn found(calls: &str, files: &[(&str, &str)]) -> Result<SharedSteps, SharedProblem> {
+        let text = format!(
+            "pipeline: {{ name: t }}\nnodes:\n  - type: source\n    name: a\n    config: {{ name: a, type: csv, glob: ./*.csv, schema: [{{ name: n, type: int }}] }}\n{calls}"
+        );
+        let config = clinker_plan::yaml::from_str(&text).unwrap();
+        let files = files.iter().map(|(p, t)| ((*p).into(), (*t).into()));
+        shared_steps(&text, &config, &files.collect())
+    }
+
+    #[test]
+    fn shared_steps_are_found_through_others_from_the_folder_of_each_file() {
+        let last =
+            "  - { type: transform, name: last, input: rows, config: { cxl: 'emit m = n' } }\n";
+        let leaf = format!("{BODY}{last}").replace("name: a\n", "name: b\n");
+        let outer = format!("{BODY}{}", runs("last", "rows", "./deep/leaf.comp.yaml"));
+        let calls =
+            runs("x", "a", "./lib/outer.comp.yaml") + &runs("y", "a", "./lib/outer.comp.yaml");
+        let files = [
+            ("lib/outer.comp.yaml", outer.as_str()),
+            ("lib/deep/leaf.comp.yaml", leaf.as_str()),
+            ("unused.comp.yaml", "not read"),
+        ];
+        let steps = found(&calls, &files).unwrap();
+        let calls: Vec<_> = steps
+            .calls
+            .iter()
+            .map(|(at, path)| (at.join("."), path.as_str()))
+            .collect();
+        assert_eq!(calls.len(), 4);
+        for name in ["x", "y"] {
+            assert!(calls.contains(&(name.into(), "lib/outer.comp.yaml")));
+            assert!(calls.contains(&(format!("{name}.last"), "lib/deep/leaf.comp.yaml")));
+        }
+        assert_eq!(steps.files.len(), 2);
+        let leaf = &steps.files["lib/deep/leaf.comp.yaml"];
+        assert_eq!(leaf.inputs, ["rows"]);
+        assert_eq!(leaf.outputs, [("done".into(), "last".into())]);
+    }
+
+    #[test]
+    fn shared_steps_that_need_more_than_their_text_are_refused() {
+        let path = "b.comp.yaml";
+        let call = runs("x", "a", "./b.comp.yaml");
+        let refused = |text: &str| found(&call, &[(path, text)]).err().unwrap();
+        let missing = found(&call, &[]).err().unwrap();
+        assert_eq!(missing, SharedProblem::Missing(path.into()));
+        assert!(matches!(
+            refused("nodes: []\n"),
+            SharedProblem::Unreadable { .. }
+        ));
+        let unfit = SharedProblem::Unfit(Some(path.into()));
+        // It would open a file of the machine that tests it.
+        let source = "  - { type: source, name: last, config: { name: last, type: csv, path: ./x.csv, schema: [{ name: n, type: int }] } }\n";
+        assert_eq!(refused(&format!("{BODY}{source}")), unfit);
+        let machine = "  - { type: transform, name: last, input: rows, config: { cxl: 'emit m = \"${HOME}\"' } }\n";
+        assert_eq!(refused(&format!("{BODY}{machine}")), unfit);
+        // Shared steps that run themselves have no end.
+        let again = format!("{BODY}{}", runs("last", "rows", "./b.comp.yaml"));
+        assert_eq!(refused(&again), SharedProblem::Unfit(None));
+        assert!(found(&runs("x", "a", "/etc/b.comp.yaml"), &[]).is_err());
+        assert!(found("", &[]).unwrap().calls.is_empty());
     }
 }

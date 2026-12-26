@@ -82,7 +82,7 @@ export default function Holo({
   const [above, setAbove] = useState(false);
   const [stacked, setStacked] = useState(false);
 
-  const at = useMemo(() => (failure ? broke(failure, pipeline.stages.map((s) => s.name)) : undefined), [failure, pipeline]);
+  const at = useMemo(() => (failure ? broke(failure, pipeline.stages.map((s) => s.name), counted) : undefined), [failure, pipeline, counted]);
   const seen = useMemo(() => survey(pipeline, counted, journeys, { failed: !!failure, filtered }), [pipeline, counted, journeys, failure, filtered]);
   const now = useMemo(() => plan(pipeline, seen, at), [pipeline, seen, at]);
   const steps = useMemo(() => new Map(pipeline.stages.map((s) => [s.name, s])), [pipeline]);
@@ -562,7 +562,7 @@ export default function Holo({
             const mark = marks.get(s.name);
             const { total: n, shown } = leaving.get(s.name)!;
             const by = was && !filtered && !failure && known && was.has(s.name) ? n - was.get(s.name)! : 0;
-            const state = s.name === at ? "The run failed here" : mark?.problem ? "has a mistake" : (mark?.idle ?? (known ? "" : failure ? "no result, the run stopped" : ""));
+            const state = s.name === at ? "The run failed here" : mark?.problem ? "has a mistake" : (mark?.idle ?? (failure ? (mark?.ended?.short ?? "") : ""));
             const from = [...new Set(s.inputs.map((i) => i.stage))];
             const tag = (id: string, inside: ReactNode, look: string, on: boolean) => (
               <li key={id}>
@@ -631,7 +631,7 @@ export default function Holo({
       {stacked && (
         <div className="stage-step">
           <p>
-            <strong>{selected}</strong> <span>{chosen ? list(chosen.outcomes.map((o) => tally(o, chosen, filtered, doubled(chosen, copies))).map(({ n, says }) => `${n} ${says}`.trim())) : failure ? "No result, because the run stopped." : "No records yet."}</span>
+            <strong>{selected}</strong> <span>{chosen ? list(chosen.outcomes.map((o) => tally(o, chosen, filtered, doubled(chosen, copies))).map(({ n, says }) => `${n} ${says}`.trim())) : failure ? marks.get(selected)?.ended?.says : "No records yet."}</span>
           </p>
           <button onClick={() => stage.current!.closest(".split")?.querySelector(":scope > .details")?.scrollIntoView({ behavior: calm() ? "auto" : "smooth", block: "start" })}>See its details</button>
         </div>

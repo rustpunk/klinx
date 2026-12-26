@@ -237,6 +237,10 @@ fn few<'de, D: serde::Deserializer<'de>>(from: D) -> std::result::Result<Vec<Upl
 struct Ask {
     document: DocumentId,
     trial: String,
+    /// The call of shared steps to ask about, by the names of the calls around it
+    /// and its own. Empty for the pipeline itself.
+    #[serde(default)]
+    within: Vec<String>,
     #[serde(default)]
     only: Vec<Clause>,
     ask: Question,
@@ -615,6 +619,7 @@ async fn answer(host: App, owner: Owner, input: Ask) -> Result<Json<serde_json::
     blocking(move || {
         let _permit = permit;
         let only = &input.only;
+        let capture = capture.inside(&input.within).ok_or(Error::InvalidRequest)?;
         match input.ask {
             Question::Stages => capture.summary(only),
             Question::Follow => capture.follow(only),
@@ -632,7 +637,11 @@ async fn answer(host: App, owner: Owner, input: Ask) -> Result<Json<serde_json::
                 offset,
                 limit,
             } => capture.errors(kind, offset, limit),
-            Question::Since(_) => earlier.map(|e| e.compare(&capture)),
+            Question::Since(_) => earlier.map(|e| match e.inside(&input.within) {
+                Some(e) => e.compare(capture),
+                // The call is new, so there is nothing to compare.
+                None => json!([]),
+            }),
         }
         .ok_or(Error::InvalidRequest)
     })

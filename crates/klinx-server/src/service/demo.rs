@@ -67,6 +67,7 @@ pub(super) fn data(path: &str, stage: &str) -> Option<(&'static str, &'static st
         }
         ("audit_join.yaml", "orders") => file!("audit_orders.csv"),
         ("customer_etl.yaml", "customers") => file!("customers.csv"),
+        ("customer_clean.yaml" | "customer_nested.yaml", "people") => file!("people.csv"),
         ("invoice_daily_rollup.yaml", "invoices") => file!("invoices.csv"),
         ("long_field_support.yaml", "tickets") => file!("support_tickets.csv"),
         ("long_field_support.yaml", "agents") => file!("support_agents.csv"),

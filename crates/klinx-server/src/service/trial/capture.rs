@@ -3,7 +3,7 @@
 //! Every distinct value is stored once and each column is a list of value
 //! numbers. A field that passes unchanged through ten stages therefore costs
 //! ten small lists and one copy of its text.
-use crate::compile::trial::{Input, Kind, Leaves, ORIGIN, ROW, Report, Stage, Stop};
+use crate::compile::trial::{Input, Kind, Leaves, ORIGIN, ROW, Report, Stage, State, Stop};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::cmp::Ordering;
@@ -252,12 +252,17 @@ pub(super) struct Capture {
     ends: Option<Ends>,
     /// Stages whose records are only looked up.
     supply: Vec<bool>,
+    /// The calls of shared steps, by the names of the calls around them and
+    /// their own. Each is a run of its own.
+    within: Vec<(Vec<String>, Self)>,
 }
 
 /// Rejected records that share a stage and a reason.
 #[derive(Clone, PartialEq, Eq, Hash, Serialize)]
 struct ErrorKind {
     stage: Option<String>,
+    /// Where it is inside shared steps. See `Stop`.
+    inside: Vec<String>,
     reason: String,
     field: String,
     own: bool,
@@ -442,7 +447,34 @@ impl Capture {
         Self::within(MOST, report, bytes)
     }
 
-    fn within(limit: usize, mut report: Report, mut bytes: &[u8]) -> Result<Self, Problem> {
+    /// The same questions can be asked of the steps of one call.
+    pub(super) fn inside(&self, calls: &[String]) -> Option<&Self> {
+        if calls.is_empty() {
+            return Some(self);
+        }
+        (self.within.iter()).find_map(|(at, found)| (at == calls).then_some(found))
+    }
+
+    fn within(limit: usize, mut report: Report, bytes: &[u8]) -> Result<Self, Problem> {
+        let calls = std::mem::take(&mut report.within);
+        let size = |report: &Report| report.tables.iter().sum::<u64>() as usize;
+        fn split(bytes: &[u8], at: usize) -> Result<(&[u8], &[u8]), Problem> {
+            bytes.split_at_checked(at).ok_or(Problem::Unreadable)
+        }
+        let (own, mut rest) = split(bytes, size(&report))?;
+        let mut whole = Self::alone(limit, report, own)?;
+        let mut left = limit.saturating_sub(whole.size());
+        for call in calls {
+            let own;
+            (own, rest) = split(rest, size(&call.report))?;
+            let one = Self::alone(left, call.report, own)?;
+            left = left.saturating_sub(one.size());
+            whole.within.push((call.calls, one));
+        }
+        Ok(whole)
+    }
+
+    fn alone(limit: usize, mut report: Report, mut bytes: &[u8]) -> Result<Self, Problem> {
         let mut builder = Builder {
             cells: vec![Cell::Null],
             seen: HashMap::from([("null".to_owned(), 0)]),
@@ -458,7 +490,7 @@ impl Capture {
                 None => report
                     .stages
                     .iter()
-                    .filter(|s| s.kind == Kind::Route)
+                    .filter(|s| s.kind == Kind::Route || s.splits)
                     .map(|s| s.name.as_str())
                     .collect(),
             };
@@ -534,6 +566,7 @@ impl Capture {
             builder.spend(weight(stop))?;
             let kind = ErrorKind {
                 stage: stop.stage.clone(),
+                inside: stop.inside.clone(),
                 reason: stop.reason.clone(),
                 field: stop.field.clone(),
                 own: stop.own,
@@ -567,6 +600,7 @@ impl Capture {
             journeys: None,
             ends: None,
             supply: vec![],
+            within: vec![],
         };
         // A draft that fails for it fails every time.
         if capture.failure.is_none() && capture.stops.iter().any(|s| s.reason == UNSETTLED) {
@@ -791,7 +825,7 @@ impl Capture {
                 .map(|p| (p.stage, p.event))
                 .collect()
         });
-        let grouping = stage.kind == Kind::Aggregate;
+        let grouping = stage.makes_new();
         for output in &stage.outputs {
             let Some(at) = output.table else {
                 level.seen = false;
@@ -871,15 +905,18 @@ impl Capture {
                 .map(|e| (e.parent.stage, e.parent.event))
                 .collect();
             arrived.retain(|p| !ended.contains(&(p.stage, p.event)));
-            level.traced =
-                clear && !stage.selects && self.join(&mut level, groups, &arrived, built);
+            level.traced = clear
+                && !stage.selects
+                && !stage.regroups
+                && self.join(&mut level, groups, &arrived, built);
         }
-        // After a failure, a record that did not leave may only be unfinished.
+        // After a failure, a record that did not leave may only be unfinished,
+        // unless the step was done.
         if stage.kind != Kind::Source
             && !grouping
             && level.traced
             && level.seen
-            && self.failure.is_none()
+            && (self.failure.is_none() || stage.state == State::Finished)
         {
             level.seen = self.endings(&mut level, &arrived, built, stops, &by_row, true);
         } else if !level.traced && !grouping && stage.kind != Kind::Source {
@@ -1535,6 +1572,7 @@ impl Capture {
                     "by_time": level.stage.by_time,
                     "followed": !lost[at],
                     "supply": self.supply.get(at), "unsaid": level.unsaid(),
+                    "state": level.stage.state, "mixed": level.stage.mixed(),
                 })
             })
             .collect();
@@ -1721,7 +1759,8 @@ impl Capture {
         let events: usize = self.levels.iter().map(Level::weight).sum();
         let stops: usize = self.stops.iter().map(weight).sum();
         let journeys = self.journeys.as_ref().map_or(0, Journeys::weight);
-        text + columns + events + stops + journeys
+        let within: usize = self.within.iter().map(|(_, call)| call.size()).sum();
+        text + columns + events + stops + journeys + within
     }
 
     /// The field that sorts these records into the fewest groups. Fields with

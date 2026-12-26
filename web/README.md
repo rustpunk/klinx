@@ -39,6 +39,7 @@ npm test        # editing rules, then every screen against the real server
 | `solids.ts` | Which block and which stream stands where, how high it is, and which records an edit moved. It is the whole layout and draws nothing |
 | `scene.ts` | Draws those solids with WebGL 2 and moves them. It uses no library and knows nothing about pipelines |
 | `orbit.ts`, `tags.ts` | The camera of the 3D view, and which names it shows and where |
+| `Inside.tsx` | What happens inside shared steps: the steps of one call with the same views, and the way back out |
 | `lineage.ts` | The way of one field through the whole pipeline |
 | `StageForm.tsx`, `AddStep.tsx` | Forms for one stage and for a new one |
 | `Formula.tsx` | The box for an expression: fields to insert, ways to begin, and what it gives for the test data before it is applied |

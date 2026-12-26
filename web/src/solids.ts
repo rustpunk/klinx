@@ -6,6 +6,7 @@ import { CARD, PORT, arrange } from "./layout";
 import { driver } from "./pipeline";
 import type { Pipeline } from "./pipeline";
 import type { Flight, Ledge } from "./scene";
+import { answered } from "./words";
 
 /** What a layer is about. The scene has one colour for each. */
 export const TONE = { plain: 0, branch: 1, side: 6, out: 7, unmatched: 8, stopped: 9 } as const;
@@ -62,7 +63,7 @@ export function tones(pipeline: Pipeline, counted: Map<string, Counted>) {
 }
 
 /** A failed run has no numbers for the steps it did not finish. */
-export const finished = (c: Counted | undefined, failed: boolean) => !!c && (!failed || c.outcomes.some((o) => o.total > 0));
+export const finished = (c: Counted | undefined, failed: boolean) => !!c && (!failed || answered(c));
 
 /** What came to each step and what went on, as far as the run tells. */
 export function survey(pipeline: Pipeline, counted: Map<string, Counted>, journeys: Journeys | undefined, { failed = false, filtered = false } = {}): Survey {
@@ -213,8 +214,9 @@ export function plan(pipeline: Pipeline, { stations, streams }: Survey, failedAt
     const failed = name === failedAt;
     places.set(name, { x, z, long: LONG, wide: LONG, top: known ? top : HOLLOW, known, into: a.at, out: b.at });
     const [x0, x1] = [x - LONG / 2, x + LONG / 2];
-    if (!known || !top) add({ key: `${name} hollow`, step: name, tone: failed ? TONE.stopped : TONE.plain, look: failed ? "failed" : "broken", x0, x1, z0: z, y0: 0, h0: HOLLOW, width: LONG });
-    if (!known || !top) continue;
+    // A step that no record came to has a flat frame. One that never ran is broken.
+    if (!known) add({ key: `${name} hollow`, step: name, tone: failed ? TONE.stopped : TONE.plain, look: failed ? "failed" : "broken", x0, x1, z0: z, y0: 0, h0: HOLLOW, width: LONG });
+    if (!known) continue;
     const same = JSON.stringify([...arrives]) === JSON.stringify([...leaves]);
     for (const [half, pile, at, from, to] of same ? ([["", arrives, a.at, x0, x1]] as const) : ([["in", arrives, a.at, x0, x], ["out", leaves, b.at, x, x1]] as const))
       for (const [tone, l] of at) layer(pile.get(tone)!, { key: `${name} ${tone} ${half}`, step: name, tone, look: "block", x0: from, x1: to, z0: z, y0: l.y, h0: l.height, width: LONG, tall: top });

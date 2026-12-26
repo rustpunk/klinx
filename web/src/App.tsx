@@ -10,7 +10,7 @@ import { Pick } from "./parts";
 import { Repositories } from "./Repositories";
 import type { Inputs } from "./useRuns";
 import { isSchema } from "./schemas";
-import type { Shared } from "./schemas";
+import type { Schemas, Shared } from "./schemas";
 import { SchemaBench } from "./SchemaBench";
 import { Workbench } from "./Workbench";
 import type { SaveState } from "./Workbench";
@@ -108,12 +108,14 @@ function Demo() {
   const [dirty, setDirty] = useState(false);
   const [asking, setAsking] = useState(false);
   const [started, setStarted] = useState<Started>();
-  const host = useMemo(() => connect(true), []);
+  const [steps, setSteps] = useState<Schemas>({});
+  const host = useMemo(() => connect(true, steps), [steps]);
   useEffect(() => {
     again<Opened[]>("demo/examples")
       .then((examples) => {
         // Shared steps are parts of a pipeline, not pipelines to open.
         const whole = examples.filter((e) => /^nodes:/m.test(e.document.text) && !e.document.id.path.startsWith("compositions/"));
+        setSteps(Object.fromEntries(examples.filter((e) => !whole.includes(e)).map((e) => [e.document.id.path, e.document.text])));
         const asked = new URLSearchParams(location.search).get("pipeline");
         setAll(whole);
         setPath(whole.find((e) => e.document.id.path === asked)?.document.id.path ?? whole[0].document.id.path);

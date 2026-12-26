@@ -50,6 +50,8 @@ export type Host = {
   compile: (from: Opened, text: string, schemas: Schemas, signal: AbortSignal) => Promise<Compiled>;
   /** The text of a shared list of fields, or null if there is none here. */
   schema: (from: Opened, path: string) => Promise<string | null>;
+  /** The text of a file of shared steps, or null if there is none here. */
+  steps: (from: Opened, path: string) => Promise<string | null>;
   /** What a draft of a list does to each pipeline that uses it, with drafts of
    * some of those, and the new names of fields. */
   check: (from: Opened, draft: { text: string; pipelines: { path: string; text: string }[]; renames: [string, string][] }, signal: AbortSignal) => Promise<SchemaCheck>;
@@ -71,6 +73,8 @@ export type Host = {
   versions: (id: Id) => Promise<Version[]>;
   version: (id: Id, revision: string) => Promise<string>;
   ask: <T>(id: Id, trial: string, ask: unknown, only: Clause[], signal?: AbortSignal) => Promise<T>;
+  /** The same, but asking about what one call of shared steps did. */
+  within: (calls: string[]) => Host;
 };
 
 /** Which channels, by words in a name or label, and by what they change. */
@@ -78,7 +82,8 @@ export type ChannelQuery = { words: string; place?: string; value?: string; afte
 
 let revision = 0;
 
-export function host(demo: boolean): Host {
+/** `files` are the shared steps of the demo, which has no workspace to ask. */
+export function host(demo: boolean, files: Schemas = {}, calls: string[] = []): Host {
   const at = demo ? "demo/" : "";
   // The demo saves nothing, so its requests can be repeated.
   const ask = demo ? again : post;
@@ -106,6 +111,11 @@ export function host(demo: boolean): Host {
       const { documents } = await post<{ documents: Document[] }>("schemas", { document: from.document.id, git_ref: from.git_ref ?? undefined, paths: [path] });
       return documents[0]?.text ?? null;
     },
+    steps: async (from, path) => {
+      if (demo) return files[path] ?? null;
+      const documents = await post<Document[]>("composition/saved", { document: from.document.id, git_ref: from.git_ref ?? undefined, paths: [path] });
+      return documents[0]?.text ?? null;
+    },
     check: ({ document, git_ref }, draft, signal) => post("schema-check", { document: document.id, git_ref: git_ref ?? undefined, path: document.id.path, ...draft }, signal),
     // Reading thousands of channels for the first time keeps the server busy.
     channels: ({ document, git_ref }, query, signal) => patient(() => post("channels", { document: document.id, git_ref: git_ref ?? undefined, query }, signal)),
@@ -122,7 +132,8 @@ export function host(demo: boolean): Host {
     versions: (document) => post<{ details: Version[] }>("git/history", { document }).then((r) => r.details),
     version: (document, revision) => post<{ text: string }>("git/version", { document, revision }).then((r) => r.text),
     ask: (document, trial, question, only, signal) =>
-      ask(`${at}trial/ask`, { document, trial, ask: question, only }, signal),
+      ask(`${at}trial/ask`, { document, trial, within: calls, ask: question, only }, signal),
+    within: (calls) => host(demo, files, calls),
   };
 }
 
