@@ -34,6 +34,7 @@ npm test        # editing rules, then every screen against the real server
 | `strands.ts`, `Strands.tsx` | The lines beside the steps. Each stands for up to so many records that went the same way. `strands.ts` is the whole layout and draws nothing |
 | `Flow.tsx` | The dots that go along those lines: all records for a moment or until stopped, or the one that is followed |
 | `Graph.tsx`, `layout.ts` | The same stages as cards from left to right, with what happened to the records on each card and the lines between them. `layout.ts` is the whole layout; it uses no library |
+| `girth.ts` | How thick the lines of the graph are, and where they lie when several meet at a card |
 | `lineage.ts` | The way of one field through the whole pipeline |
 | `StageForm.tsx`, `AddStep.tsx` | Forms for one stage and for a new one |
 | `Formula.tsx` | The box for an expression: fields to insert, ways to begin, and what it gives for the test data before it is applied |
