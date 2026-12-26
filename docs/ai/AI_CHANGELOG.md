@@ -4,6 +4,12 @@
 
 This file is lightweight architecture/change memory for future agents. It should record durable facts, major changes, and resolved uncertainty. Do not invent past decisions.
 
+## 2026-12-26: The Records of a Step Are a Grid
+
+- **`web/src/Grid.tsx` draws the records of a step** and replaces the table that was in `Details.tsx`. It is one stop for Tab, and the arrow keys move inside it. The selection is a record and a field, not a position, so it stays with its record when the rows are sorted.
+- **A cell holds exactly the text the server sent.** The zeros that line up decimals and the dots that show spaces at either end are drawn by CSS, so copied text is never changed.
+- **Hidden fields and widths live in `Records`** and last until another step is opened.
+
 ## 2026-12-25: The Public Demo Runs the Browser Client
 
 - **`deploy/demo` holds the public demo**, which used to be deployed from outside this repository. Guide: [../server.md](../server.md#public-demo).

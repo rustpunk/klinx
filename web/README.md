@@ -47,6 +47,8 @@ npm test        # editing rules, then every screen against the real server
 | `suggest.ts` | Which fields, settings and steps can stand at a place in the YAML, for the names offered while someone types |
 | `YamlPane.tsx` | The YAML, with each stage's counts above it, problems below their line, and what a field is under the pointer |
 | `Details.tsx` | Records, one record, fields and the effect of a change |
+| `Grid.tsx` | The table of records: its columns, one selected value, and the keyboard |
+| `motion.ts` | Rows that slide to their new place, unless the system asks for less motion |
 | `Git.tsx`, `Versions.tsx`, `Repositories.tsx` | Commit and push, earlier versions, linked accounts |
 | `useRuns.ts` | Tests the saved version and the draft, and compares them |
 | `yaml.ts`, `edits.ts` | Edits that replace only the characters that change |
