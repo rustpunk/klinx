@@ -79,6 +79,10 @@ export function sayCondition(c: Condition, settings: Setting[] = []) {
 
 const file = (path?: string) => path?.split(/[/\\]/).filter(Boolean).at(-1);
 
+/** The type of a step, in the word that the YAML has for it. A step that only
+ * hands on what a composition gets has none there. */
+export const typeOf = (stage: Stage) => (stage.given === undefined ? stage.kind : "input");
+
 export function does(stage: Stage, pipeline: Pipeline): string {
   if (stage.locked) return "Has settings that only the YAML shows";
   const cxl = statements(string(stage.config, "cxl") ?? "");
@@ -91,7 +95,7 @@ export function does(stage: Stage, pipeline: Pipeline): string {
     case "route":
       return `Splits in ${stage.ports.length}`;
     case "merge":
-      return `Joins ${list(stage.inputs.map((i) => i.stage))} into one list`;
+      return `Puts ${list(stage.inputs.map((i) => i.stage))} into one list`;
     case "aggregate": {
       const by = strings(stage.config, "group_by");
       const groups = at(stage.config, "time_window") ? [...by, "time"] : by;
