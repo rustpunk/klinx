@@ -150,9 +150,12 @@ impl Projection {
 /// The text of schema files, by the path that a pipeline names them with.
 pub(crate) type Schemas = std::collections::BTreeMap<String, String>;
 
+/// The most that one pipeline can name.
+pub(crate) const MAX_SCHEMAS: usize = 16;
+
 /// Whether these can be sent to a worker along with a pipeline.
 pub(crate) fn schemas_fit(schemas: &Schemas) -> bool {
-    schemas.len() <= 16
+    schemas.len() <= MAX_SCHEMAS
         && schemas.keys().all(|path| path.len() <= 4096)
         && schemas.values().map(String::len).sum::<usize>() <= 512 * 1024
 }
@@ -390,6 +393,9 @@ pub(crate) fn trial_worker() -> ExitCode {
 }
 
 fn limit(cpu_seconds: u64, memory: u64, output: u64) -> io::Result<()> {
+    // If memory runs out, the kernel ends a worker and not the server, which
+    // holds the results of everybody. A worker can also run without this.
+    let _ = std::fs::write("/proc/self/oom_score_adj", "1000");
     for (resource, bound) in [
         (Resource::Core, 0),
         (Resource::Cpu, cpu_seconds),

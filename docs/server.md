@@ -13,11 +13,11 @@ Build with `cargo build --locked -p klinx-server`. `STATIC` is a built browser c
 
 | Mode | Command | Use |
 |---|---|---|
-| Demo | `klinx-server --demo STATIC` | Compile bundled examples. No sign-in, no files. |
+| Demo | `klinx-server --demo STATIC [PORT ORIGIN]` | Compile and test bundled examples. No sign-in, no files. See [Public demo](#public-demo). |
 | Local | `klinx-server --local STATIC FILE CHECKOUT...` | The named document in each checkout, with a private token file for each. The first checkout also exposes `catalog.yaml`, for testing. |
 | Sign-in | `klinx-server --oidc STATIC CONFIG.json` | OpenID Connect accounts, each bound to its own checkout. |
 
-All three listen on loopback. Keep demo and local modes on a trusted machine. Checkouts must be private to one server process, and the static directory must sit outside them.
+All three listen on loopback. Keep local mode, and demo mode without an origin, on a trusted machine. Checkouts must be private to one server process, and the static directory must sit outside them.
 
 `--local-history` is local mode plus committed history. `--visitor` is sign-in mode restricted to the disposable public demo's fixture accounts.
 
@@ -135,3 +135,28 @@ The demo has the same routes under `demo/`. Conditions sent with a question narr
 - Anyone who can edit a pipeline can test it. The `open` reply has `tests: true` where that is allowed. A pipeline opened from a linked repository runs only on files the person testing chooses. It cannot use data files assigned on the server, or see which there are, and asking for one is refused. The sample repository of the public demo is the one exception, because its data is part of the demo.
 - The engine groups the records of each file apart, also after a merge, so one value of `group_by` can give a group for each file. It groups all files together under a `time_window`, when `group_by` leaves out a `correlation_key` field, and behind another grouping, a `reshape` or an envelope that joins files. Behind some steps, such as a look-up or a `reshape`, the pinned engine also gives a grouping without `group_by` an extra row with no total for each further file. The counts are those of a real run in all these cases, and the client says when a grouping keeps files apart.
 - Grouping by time keeps complete totals, but the records behind each group are not known, nor which records fall in no window at all. Records too late for their time window are listed as errors under either strategy.
+
+## Public demo
+
+`deploy/demo` holds what the public demo is made of. Pages serves the start page, the editor and their files. `worker.js` passes the demo's requests on to one `klinx-server --demo` on the demo host, which everyone shares:
+
+- Drafts stay in the browser tab. The server keeps only test results, under random ids, and lets the oldest go when it needs room. The client repeats a test whose result is gone, and waits when the server is busy.
+- `--demo WEB_DIST PORT PUBLIC_ORIGIN` listens on a fixed loopback port for a proxy on the same machine, and accepts API requests for `PUBLIC_ORIGIN` only.
+- `klinx-demo.slice` limits memory for all releases together. When it runs out, the kernel ends a running test before the server. All results together may take 512 MiB, half of what other modes keep.
+
+To build a release:
+
+```sh
+npm --prefix web ci && npm --prefix web run build
+cargo build --release --package klinx-server --features debugger
+KLINX_SERVER=target/release/klinx-server deploy/demo/build.sh RELEASE OUT EARLIER_PAGES
+```
+
+People can keep working during an update:
+
+1. On the demo host, unpack `OUT/host.tar.gz` and run its `release.sh`. The new server starts on the same port as the old one, which then finishes the tests it has and stops. That can take several minutes if many large ones wait. A request that arrives just as it stops can be lost. The client sends it again, up to twice, because no request of the demo changes anything.
+2. Deploy `OUT/pages` to the preview address, check it, then deploy it to the public address.
+
+`EARLIER_PAGES` keeps the files of earlier releases, because open tabs still use them. Such a tab also sends its requests to the new server, so the new server must accept the requests of the client before it. To go back, build the older source under a new release name.
+
+The start page shows real values of the `order_fulfillment` example. Update `orders` in `start.mjs` when the example or its data changes.

@@ -12,13 +12,16 @@ export class Failed extends Error {
 
 export const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
+/** The test did not begin, because too many others wait. */
+export const full = (error: Failed) => error.status === 503 && (error.body as { kind?: string } | undefined)?.kind === "busy";
+
 /** Ask again while the server is busy with other work, for some seconds. */
-export async function patient<T>(ask: () => Promise<T>): Promise<T> {
+export async function patient<T>(ask: () => Promise<T>, busy = (error: Failed) => error.status === 503): Promise<T> {
   for (let tries = 1; ; tries++) {
     try {
       return await ask();
     } catch (e) {
-      if (!(e instanceof Failed && e.status === 503) || tries === 40) throw e;
+      if (!(e instanceof Failed && busy(e)) || tries === 40) throw e;
     }
     await sleep(500);
   }
@@ -36,6 +39,21 @@ export async function post<T>(path: string, body: unknown = {}, signal?: AbortSi
   // Some replies are empty. One that is cancelled or cut short is not: it throws.
   const answer = await response.text();
   return (answer ? JSON.parse(answer) : undefined) as T;
+}
+
+/** Ask again if the connection was cut, as when the demo gets a new release.
+ * Only for questions, because the first one may have been answered. */
+export async function again<T>(path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+  for (let tries = 1; ; tries++) {
+    try {
+      return await post<T>(path, body, signal);
+    } catch (e) {
+      // A proxy says so in its own way when nothing answered it.
+      const cut = e instanceof Failed ? e.status === 502 || e.status >= 520 : e instanceof TypeError;
+      if (!cut || tries === 3) throw e;
+    }
+    await sleep(500);
+  }
 }
 
 /** A value as the engine produced it. Numbers keep all their digits. */

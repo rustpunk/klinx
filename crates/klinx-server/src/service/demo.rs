@@ -66,7 +66,13 @@ pub(super) fn data(path: &str, stage: &str) -> Option<(&'static str, &'static st
 }
 
 pub(crate) fn router(origin: String) -> Router {
-    let host = Arc::new(Host::new(origin));
+    let host = Host::new(origin);
+    #[cfg(feature = "debugger")]
+    let host = Host {
+        trials: trial::Trials::demo(),
+        ..host
+    };
+    let host = host.shared();
     let routes = Router::new();
     #[cfg(feature = "debugger")]
     let routes = trial::demo_routes(routes.route("/demo/preview", post(preview)));

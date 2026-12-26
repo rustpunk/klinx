@@ -1025,6 +1025,39 @@ test("unfinished uploads take places, and a refused one is told so", async () =>
   server.stop();
 });
 
+test("a test waits for its turn, and one that failed is not repeated", async ({ page }) => {
+  const server = await serve(["--demo", "dist"]);
+  let kind = "busy";
+  let asked = 0;
+  await page.route("**/api/v1/demo/trial/start", (route) =>
+    ++asked > 3 ? route.continue() : route.fulfill({ status: 503, json: { kind } }));
+  await page.goto(server.url);
+  await expect(page.locator(".run")).toContainText("Tested on every record");
+  expect(asked).toBe(4);
+  kind = "unavailable";
+  asked = 0;
+  await page.reload();
+  await expect(page.locator(".run")).toContainText("The server is busy.");
+  await page.waitForTimeout(1200);
+  expect(asked).toBe(1);
+  server.stop();
+});
+
+test("a request that an update of the demo cuts off is sent again", async ({ page }) => {
+  const server = await serve(["--demo", "dist"]);
+  const asked: string[] = [];
+  await page.route("**/api/v1/demo/**", (route) => {
+    const path = new URL(route.request().url()).pathname;
+    asked.push(path);
+    const times = asked.filter((p) => p === path).length;
+    return times > 2 ? route.continue() : times === 2 ? route.fulfill({ status: 502, body: "Bad gateway" }) : route.abort("connectionreset");
+  });
+  await page.goto(server.url);
+  await expect(page.locator(".run")).toContainText("Tested on every record");
+  for (const path of ["examples", "compile", "trial/start"]) expect(asked.filter((p) => p.endsWith(path)).length, path).toBeGreaterThanOrEqual(3);
+  server.stop();
+});
+
 /** Parcels, where one bad scan rejects every scan of its parcel. */
 const parcels = `pipeline:
   name: parcels

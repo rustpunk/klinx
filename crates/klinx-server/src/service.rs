@@ -108,7 +108,7 @@ impl IntoResponse for Failure {
             Error::Forbidden => StatusCode::FORBIDDEN,
             Error::NotFound => StatusCode::NOT_FOUND,
             Error::Conflict { .. } | Error::StaleInputs => StatusCode::CONFLICT,
-            Error::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+            Error::Unavailable | Error::Busy => StatusCode::SERVICE_UNAVAILABLE,
             _ => StatusCode::BAD_REQUEST,
         };
         (status, Json(self.0)).into_response()
@@ -171,7 +171,8 @@ impl Host {
         self.into_server().0
     }
 
-    pub(crate) fn into_server(self) -> (Router, impl FnOnce()) {
+    /// For its requests. Test results that nobody reads are let go from now on.
+    fn shared(self) -> App {
         let app = Arc::new(self);
         #[cfg(feature = "debugger")]
         tokio::spawn(trial::sweep(
@@ -179,6 +180,11 @@ impl Host {
             trial::SWEEP,
             trial::LIFETIME,
         ));
+        app
+    }
+
+    pub(crate) fn into_server(self) -> (Router, impl FnOnce()) {
+        let app = self.shared();
         let routes = if app.provider.is_some() {
             Router::new().route("/oidc/start", post(oidc::start))
         } else {
