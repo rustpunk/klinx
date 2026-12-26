@@ -101,6 +101,12 @@ test("one of thousands of channels is found, and the pipeline tested for it", as
     await expect(dialog.getByRole("status")).toHaveText("500 of 5,000 channels");
     await expect(rows.first()).toContainText("Delimiter of readings ;");
     await dialog.getByLabel("Only channels that change").selectOption("");
+    // On a narrow screen a name stands above what it changes, which has the whole width.
+    await page.setViewportSize({ width: 320, height: 700 });
+    const wide = (await rows.first().boundingBox())!.width;
+    for (const part of await rows.first().locator("> *").all()) expect((await part.boundingBox())!.x).toBeLessThan((await rows.first().boundingBox())!.x + wide / 4);
+    await accessible(page, "the list of channels on a narrow screen");
+    await page.setViewportSize({ width: 1280, height: 720 });
     const search = dialog.getByLabel("Find a channel by its name or a label");
     await search.fill("tier: gold 432");
     await expect(dialog.getByRole("status")).toHaveText("5 of 5,000 channels");
@@ -548,5 +554,43 @@ test("the keyboard keeps its place when a channel is chosen and left", async ({ 
     await expect(about).toBeFocused();
     await about.getByRole("button", { name: "Show the pipeline alone" }).press("Enter");
     await expect(choose).toBeFocused();
+  });
+});
+
+test("what a look-up went by is not told for a channel that can replace it", async ({ page }) => {
+  await workspace(page, async ({ file }) => {
+    const source = (name: string, fields: string) => `  - { type: source, name: ${name}, config: { name: ${name}, type: csv, path: ./${name}.csv, schema: [${fields.split(" ").map((f) => `{ name: ${f}, type: string }`).join(", ")}] } }\n`;
+    const look = (by: string) => `{ type: combine, name: look, input: { o: orders, p: products }, config: { where: "o.${by} == p.sku", match: first, on_miss: null_fields, propagate_ck: driver, cxl: "emit id = o.id" } }`;
+    writeFileSync(file("daily.yaml"), `pipeline: { name: daily }\nnodes:\n${source("orders", "id code alt")}${source("products", "sku")}  - ${look("code")}\n  - { type: sink, name: out, input: look, config: { name: out, type: csv, path: ./out.csv } }\n`);
+    writeFileSync(file(`channel/${name(4323)}/daily.channel.yaml`), `channel: { target: daily }\noverrides: [{ op: replace, target: look, node: ${look("alt")} }]\n`);
+    await page.reload();
+    const press = (name: string) => page.getByRole("button", { name, exact: true }).click();
+    const step = (name: string) => page.locator(".steps > li", { has: page.getByText(name, { exact: true }) });
+    for (const [name, text] of [["orders", "id,code,alt\n1,B,A\n2,A,B\n"], ["products", "sku\nA\n"]]) {
+      await step(name).locator(".stage-name").click();
+      await press("Form");
+      await page.locator(".form input[type=file]").first().setInputFiles({ name: `${name}.csv`, mimeType: "text/csv", buffer: Buffer.from(text) });
+    }
+    const details = page.locator(".details");
+    // The record without a match is listed first.
+    const unmatched = async (record: number) => {
+      await step("look").locator(".stage-name").click();
+      await press("Records");
+      const first = details.getByRole("button", { name: /^Follow record/ }).first();
+      await expect(first).toHaveText(`${record}`);
+      await first.click();
+    };
+    await unmatched(1);
+    await expect(details).toContainText("record 1 at look", { ignoreCase: true });
+    await expect(details).toContainText("It looked in products for sku B and found nothing.");
+    await press("Show all");
+    await press("Choose a channel");
+    const dialog = page.getByRole("dialog");
+    await dialog.getByLabel("Find a channel by its name or a label").fill("4323");
+    await dialog.getByRole("button", { name: name(4323) }).click();
+    await expect(page.locator(".run")).toContainText(`The saved version for ${name(4323)}. Tested`);
+    await unmatched(2);
+    await expect(details).toContainText("record 2 at look", { ignoreCase: true });
+    await expect(details).not.toContainText("It looked in");
   });
 });

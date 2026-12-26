@@ -19,6 +19,7 @@ import { Graph } from "./Graph";
 import { Choice } from "./Choice";
 import { JourneyBar } from "./Journeys";
 import { trace, usedLater } from "./lineage";
+import type { Named } from "./lineage";
 import { namesField } from "./renames";
 import type { Pin } from "./lineage";
 import { explain } from "./host";
@@ -88,7 +89,7 @@ function whyRefused(why: Refused["refused"]): [string, string?] {
     const { first, rejected, failure, varies } = why.together;
     const value = first.value ? ` (${first.value})` : "";
     return [
-      (failure ? `${fails(varies)}. ${fault(failure).says} ` : "") + "Stage counts cannot be shown for this data. In this pipeline one failed record also rejects the others in its group or file.",
+      (failure ? `${fails(varies)}. ${fault(failure).says} ` : "") + "Step counts cannot be shown for this data. In this pipeline one failed record also rejects the others in its group or file.",
       `The first failure is record ${count(first.row)}${first.origin && first.origin !== first.stage ? ` of ${first.origin}` : ""} at ${place(first.stage)}: ${rejection(first.reason, first.field, !!first.value)}${value}. ${count(rejected)} ${rejected === 1 ? "record" : "records"} ${varies ? `${rejected === 1 ? "was" : "were"} rejected in this test. ${again(varies)}` : "would be rejected."}`,
     ];
   }
@@ -512,10 +513,11 @@ export function Workbench({
     const data = Object.fromEntries(Object.entries(mine).map(([k, v]) => [k, v.data]));
     return (text, step, signal) => host.sample(against, text, data, schemas, step, signal);
   }, [host, against, schemas, mine, runs.slow]);
-  const uses = (field: string, of?: string, next?: string[]) => usedLater(lines, of ?? stage?.name ?? "", field, next, (step, from, name) => {
-      const to = pipeline?.stages.find((s) => s.name === step);
-      return !!to && namesField(good.current!.text, to, from, name);
-    });
+  const names = (use: boolean): Named => (step, from, name) => {
+    const to = pipeline?.stages.find((s) => s.name === step);
+    return !!to && namesField(good.current!.text, to, from, name, use);
+  };
+  const uses = (field: string, of?: string, next?: string[]) => usedLater(lines, of ?? stage?.name ?? "", field, next, names(false));
   /** What a word of the YAML is, if it is a field there. */
   const about = async (name: string, word: string, of?: string) => {
     const inputs = pipeline?.stages.find((s) => s.name === name)?.inputs ?? [];
@@ -629,7 +631,7 @@ export function Workbench({
           <p className="form hint">You can look at this pipeline but not change it. {does(stage, pipeline)}.</p>
         )
       ) : part === "fields" ? (
-        <FieldsLens stage={stage} counted={here} view={lines} fieldsOf={fieldsOf} onSelect={select} pipeline={pipeline} pin={pin} path={path} onPin={follow} />
+        <FieldsLens stage={stage} counted={here} stale={stale} view={lines} fieldsOf={fieldsOf} onSelect={select} pipeline={pipeline} pin={pin} path={path} channel={channel.chosen?.id} onPin={follow} named={names(true)} />
       ) : here && shown ? (
         <Records
           key={stage.name}
@@ -639,9 +641,11 @@ export function Workbench({
           stage={stage}
           counted={here}
           certain={certain}
+          stale={stale}
           filters={active}
           onFilter={toggle}
           gone={runs.start}
+          channel={channel.chosen?.id}
           onErrors={() => setView("rejected")}
           onFix={() => {
             landing.current = "form";
@@ -852,7 +856,7 @@ export function Workbench({
           {listing && (
             <div className="tools">
               {pipeline && pipeline.stages.length > 8 && stage && (
-                <Pick label="Go to a stage" value={stage.name} options={pipeline.stages.map((s) => s.name)} onChange={select} code />
+                <Pick label="Go to a step" value={stage.name} options={pipeline.stages.map((s) => s.name)} onChange={select} code />
               )}
               {troubled.length > 0 && view !== "yaml" && (
                 <button
@@ -863,7 +867,7 @@ export function Workbench({
                     setPart("records");
                   }}
                 >
-                  {troubled.length === 1 ? "1 stage has a problem" : `${troubled.length} stages have problems`}
+                  {troubled.length === 1 ? "1 step has a problem" : `${troubled.length} steps have problems`}
                 </button>
               )}
             </div>
@@ -946,7 +950,7 @@ export function Workbench({
           </section>
         ) : view === "graph" && pipeline && stage ? (
           <div className="split across">
-            <main aria-label="Stages">
+            <main aria-label="Steps">
               <Graph
                 pipeline={pipeline}
                 counted={failure ? new Map([...counted].filter(([, c]) => c.outcomes.some((o) => o.total))) : counted}
@@ -970,7 +974,7 @@ export function Workbench({
           </div>
         ) : view === "yaml" ? (
           <div className="split">
-            <main aria-label="Stages">
+            <main aria-label="Steps">
               <YamlPane
                 text={text}
                 onChange={(t) => draft.put(t, true)}
@@ -992,7 +996,7 @@ export function Workbench({
             {details}
           </div>
         ) : pipeline && stage ? (
-          <main aria-label="Stages">
+          <main aria-label="Steps">
             <Steps
               pipeline={pipeline}
               counted={counted}
@@ -1032,7 +1036,7 @@ export function Workbench({
             )}
           </main>
         ) : (
-          <main aria-label="Stages">
+          <main aria-label="Steps">
             <p className="empty">
               {stepless(text)
                 ? `This file does not list any steps yet.${editable ? " Open YAML to write them." : ""}`

@@ -50,6 +50,25 @@ test("filters and a followed record narrow every stage", async ({ page, demo }) 
   await expect(page.getByRole("alert")).toHaveText("Enter a number to compare with.");
 });
 
+test("records with a problem come first, and say what they looked for", async ({ page, demo }) => {
+  await open(page, demo);
+  const numbers = () => details(page).getByRole("button", { name: /^Follow record/ }).allInnerTexts();
+  await expect.poll(numbers).toEqual(["3", "1", "2", "4", "5"]);
+  // What the look-up goes by stands before the fields it fills.
+  await expect(details(page).getByRole("columnheader").nth(2)).toHaveText("product_code");
+  await button(page, "List them in the order they came").click();
+  await expect.poll(numbers).toEqual(["1", "2", "3", "4", "5"]);
+  await details(page).getByTitle("Sort by quantity").click();
+  await expect(details(page)).toContainText("Sorted by quantity.");
+  await button(page, "List those with a problem first").click();
+  await expect.poll(numbers).toEqual(["3", "1", "2", "4", "5"]);
+  await page.getByRole("combobox", { name: "Break down by" }).selectOption("product_code");
+  await expect(button(page, /PROD-X/)).toContainText("1 with a problem");
+  await expect(button(page, /PROD-A/)).not.toContainText("problem");
+  await button(page, "Follow record 3").click();
+  await expect(details(page)).toContainText("It looked in products for product_code PROD-X and found nothing.");
+});
+
 test("a form change is tested, compared and undone without touching other lines", async ({ page, demo }) => {
   await open(page, demo);
   await button(page, "Form").click();
@@ -169,7 +188,7 @@ test("your own file replaces the test data and nothing else", async ({ page, dem
   await expect(page.locator("header")).toContainText("Saved");
   await button(page, "Steps").click();
   await expect(row(page, "normalize_fields")).toContainText("1 stopped: order_date_parsed could not be worked out");
-  await button(page, "1 stage has a problem").click();
+  await button(page, "1 step has a problem").click();
   await expect(details(page)).toContainText("1 of 60 records stopped");
   await button(page, "Next").click();
   await expect(details(page)).toContainText("11 to 20 of 60");
@@ -246,9 +265,50 @@ test("a pipeline with shared steps says why records are missing", async ({ page,
 test("fields say where they come from and what uses them", async ({ page, demo }) => {
   await open(page, demo);
   await button(page, "Fields").click();
-  await expect(details(page).getByRole("row", { name: /^order_id/ })).toContainText("normalize_fields");
-  await expect(details(page).getByRole("row", { name: /^product_name/ })).toContainText("products");
+  await expect(details(page).getByRole("row", { name: /^priority_level/ })).toContainText("normalize_fields");
+  // Those that only pass by are one short list, and can be followed from there.
+  const passing = details(page).getByRole("region", { name: "Fields that only pass by" });
+  await expect(passing).toContainText("11 more pass by as they are");
+  await expect(passing).toContainText("They come from normalize_fields and products, and the next step hands them on.");
+  await expect(passing.getByRole("listitem")).toHaveCount(11);
+  await passing.getByRole("button", { name: "product_name", exact: true }).click();
+  // The one that is followed stays where it is, and so does the keyboard.
+  await expect(passing.getByRole("button", { name: "product_name", exact: true })).toBeFocused();
+  await expect(passing.getByRole("button", { name: "product_name", exact: true })).toHaveAttribute("aria-pressed", "true");
   await expect(details(page).getByRole("row", { name: /^is_high_value/ })).toContainText("orders.line_total >= $vars.high_value_threshold");
+});
+
+test("a field that a change makes is listed before it is tested", async ({ page, demo }) => {
+  await open(page, demo);
+  await page.route("**/demo/trial/start", (r) => r.fulfill({ status: 503 }));
+  await row(page, "normalize_fields").locator(".stage-name").click();
+  await typeInYaml(page, "emit quantity = orders.quantity", "\nemit twice = orders.quantity * 2");
+  await button(page, "Fields").click();
+  await expect(details(page).getByRole("row", { name: /^twice/ })).toContainText("orders.quantity * 2");
+});
+
+test("steps whose fields are not known say so", async ({ page, demo }) => {
+  await page.goto(`${demo}/?pipeline=customer_clean.yaml`);
+  await button(page, "Fields").click();
+  const steps = page.locator(".steps > li .stage-name");
+  await steps.first().click();
+  await expect(details(page).getByRole("heading", { name: /^\d+ fields at / })).toBeVisible();
+  await expect(details(page)).not.toContainText("0 fields");
+  await steps.last().click();
+  await expect(details(page).getByRole("heading", { name: /^The fields at .+ are not known$/ })).toBeVisible();
+});
+
+test("fields that a rule can change are not said to pass by", async ({ page, demo }) => {
+  await page.goto(`${demo}/?pipeline=layout_benchmark_order_lifecycle.yaml`);
+  await row(page, "synthesize_review_rows").locator(".stage-name").click();
+  await button(page, "Fields").click();
+  await expect(details(page).getByRole("row", { name: /^review_state/ })).toContainText("Kept, or changed by a rule");
+  await expect(details(page).getByRole("region", { name: "Fields that only pass by" }).getByRole("button", { name: "review_state", exact: true })).toHaveCount(0);
+  await row(page, "product_enriched").locator(".stage-name").click();
+  await expect(details(page).getByRole("row", { name: /^review_state/ })).toContainText("synthesize_review_rows a rule can change it");
+  // A merge takes the records of every branch.
+  await row(page, "routed_orders").locator(".stage-name").click();
+  await expect(details(page).getByRole("region", { name: "Fields that only pass by" })).toContainText(/They come from priority_work, \w+ and \w+/);
 });
 
 test("only the keyboard is needed", async ({ page, demo }) => {
@@ -433,7 +493,7 @@ test("an earlier version can be compared, tested and brought back", async ({ pag
     await pick.selectOption({ index: 2 });
     await expect(details(page)).toContainText("What changed since that version");
     await expect(details(page).getByRole("region", { name: "Changed lines" })).toContainText("default: 900");
-    await expect(details(page)).toContainText("Every stage passes on the same records with this test data.");
+    await expect(details(page)).toContainText("Every step passes on the same records with this test data.");
     await button(page, "Go back to this version").click();
     await expect(page.locator("header")).toContainText("Unsaved draft");
     await button(page, "Save to the file").click();
@@ -485,7 +545,7 @@ test("a change to what an output writes is not reported as no change", async ({ 
     const writes = row(page, name).getByLabel("Fields it writes");
     await writes.selectOption((await writes.inputValue()) === "true" ? "false" : "true");
     await button(page, "Changes").click();
-    await expect(details(page)).toContainText("Every stage passes on the same records with this test data.");
+    await expect(details(page)).toContainText("Every step passes on the same records with this test data.");
     await expect(details(page)).toContainText(`What a real run writes can differ, because other fields or settings now apply to ${name}.`);
   });
 });
@@ -558,7 +618,7 @@ nodes:
     await page.keyboard.press("Home");
     await page.keyboard.type("filter v != 0\n");
     await button(page, "Changes").click();
-    await expect(details(page)).toContainText("Every stage passes on the same records with this test data.");
+    await expect(details(page)).toContainText("Every step passes on the same records with this test data.");
     // The saved version cannot be counted on this file, and the draft can.
     await button(page, "Steps").click();
     await row(page, "items").locator(".stage-name").click();
@@ -875,7 +935,7 @@ ${source("trips", ["id", "driver", "depot"])}${source("drivers", ["driver", "nam
     await tested(page);
     await expect(row(page, "full")).toContainText("2 passed");
     await expect(row(page, "full")).toContainText("1 left out, no match");
-    await expect(page.locator("body")).not.toContainText(/no match found|looked-up fields empty/);
+    await expect(page.locator("body")).not.toContainText(/no match found|without the looked-up values/);
     await row(page, "full").locator(".stage-name").click();
     await expect(page.getByText("The fields of the last look-up stay empty. A record that finds nothing in an earlier look-up is always left out.")).toBeVisible();
   }, text, `${text}# first\n`);
@@ -1239,7 +1299,7 @@ test("records rejected together are explained instead of miscounted", async ({ p
     await button(page, "Choose a file").first().click();
     const send = (text: string) => row(page, "scans").locator("input[type=file]").setInputFiles({ name: "scans.csv", mimeType: "text/csv", buffer: Buffer.from(text) });
     await send("parcel,at\nA,2026-01-01\nA,later\nB,2026-01-02\n");
-    await expect(page.locator(".run")).toContainText("Stage counts cannot be shown for this data.");
+    await expect(page.locator(".run")).toContainText("Step counts cannot be shown for this data.");
     await expect(page.locator(".run")).toContainText("record 2 of scans at dated: day could not be converted (later). 2 records would be rejected.");
     await button(page, "See the rejected records").click();
     await expect(details(page).getByRole("heading", { name: "2 errors" })).toBeVisible();
@@ -1279,7 +1339,7 @@ test("a number stays one where the field can hold anything", async ({ page }) =>
     await expect(row(page, "out")).toContainText("2 would be written");
     await row(page, "high").locator(".stage-name").click();
     await button(page, "Form").click();
-    const form = page.getByRole("main", { name: "Stages" });
+    const form = page.getByRole("main", { name: "Steps" });
     await form.getByLabel("Comparison").selectOption(">=");
     await expect(row(page, "out")).toContainText("3 would be written");
     const as = form.getByLabel("Compare as");
@@ -1379,6 +1439,33 @@ test("errors and records held back by rules are listed apart, with where they go
     await expect(view).toContainText("A real run would list it in an errors file and carry on without it.");
     await expect(row(page, "attended")).toContainText("14 others passed");
   }, visits);
+});
+
+test("a rule that the run did not get to is not said to leave nothing out", async ({ page }) => {
+  await workspace(async (at) => {
+    await signIn(page, at);
+    await button(page, "Choose a file").first().click();
+    await page.locator("input[type=file]").first().setInputFiles({ name: "orders.csv", mimeType: "text/csv", buffer: Buffer.from("id,v\n1,4\n9,y\n3,1\n3,2\n") });
+    await button(page, "Steps").click();
+    await expect(page.locator(".run")).toContainText("This run would fail.");
+    await expect(row(page, "cut")).toContainText("The run failed before this was finished.");
+    await button(page, "Rejected").click();
+    await expect(details(page)).toContainText("What cut left out could not be counted, because this run fails.");
+    await expect(details(page)).not.toContainText("No rule of this pipeline");
+  }, `pipeline: { name: daily }
+error_handling: { strategy: fail_fast }
+nodes:
+  - { type: source, name: orders, config: { name: orders, type: csv, path: ./o.csv, schema: [{ name: id, type: string }, { name: v, type: string }] } }
+  - { type: route, name: sorted, input: orders, config: { mode: exclusive, conditions: { yes: 'id != "9"' }, default: rest } }
+  - type: cull
+    name: cut
+    input: sorted.yes
+    config: { partition_by: [id], removed_to: gone, rules: [{ name: r, drop_group_when: 'count(*) > 1' }] }
+  - { type: transform, name: num, input: sorted.rest, config: { cxl: 'emit n = v.to_int()' } }
+  - { type: sink, name: out, input: num, config: { name: out, type: csv, path: ./out.csv } }
+  - { type: sink, name: removed, input: cut.gone, config: { name: removed, type: csv, path: ./removed.csv } }
+  - { type: sink, name: kept, input: cut, config: { name: kept, type: csv, path: ./kept.csv } }
+`);
 });
 
 test("records that all end at one step still show their values", async ({ page }) => {
@@ -1495,10 +1582,12 @@ test("a change that makes the run fail is not shown as lost records", async ({ p
   await page.getByRole("radio", { name: /Fail the whole run/ }).check();
   await expect(page.locator(".run")).toContainText("This run would fail.");
   await button(page, /^Review/).click();
-  await expect(details(page)).toContainText("a version that fails does not finish its stages");
+  await expect(details(page)).toContainText("a version that fails does not finish its steps");
   await expect(details(page)).not.toContainText("→");
   await button(page, "Rejected").click();
   await expect(details(page)).toContainText("Not known, because this run fails");
+  // Every step was counted, and none of them has a rule.
+  await expect(details(page)).not.toContainText("The run stopped before these could be counted.");
   await expect(details(page)).not.toContainText(/No records|No errors$/);
 });
 

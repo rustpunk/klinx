@@ -246,7 +246,7 @@ fn questions_about_unknown_names_are_refused() {
 #[test]
 fn rows_sort_by_value_and_page() {
     let capture = readings(80);
-    let sort = |descending| Sort {
+    let sort = |descending| Sort::Field {
         field: "celsius".into(),
         descending,
     };
@@ -268,7 +268,10 @@ fn rows_sort_by_value_and_page() {
 fn records_are_grouped_by_the_most_telling_field() {
     let groups = readings(80).groups("readings", None, &[]).unwrap();
     assert_eq!(groups["field"], "ok");
-    assert_eq!(groups["top"][0], json!({"value": "y", "count": 3}));
+    assert_eq!(
+        groups["top"][0],
+        json!({"value": "y", "count": 3, "bad": 0})
+    );
     let one = [clause(json!({"stage": "readings", "record": 0}))];
     let alone = readings(80).groups("readings", None, &one).unwrap();
     assert_eq!(alone["field"], Value::Null);
@@ -493,6 +496,16 @@ fn a_lookup_tells_matched_records_from_unmatched_ones() {
     let all = kept.summary(&[]).unwrap();
     is(&all, "with_member", &[("matched", 2), ("unmatched", 1)]);
     is(&all, "report", &[("written", 3)]);
+    let first = Sort::Problems {
+        problems_first: true,
+    };
+    let rows = kept.rows("with_member", &[], Some(&first), 0, 1).unwrap();
+    assert_eq!(rows["rows"][0]["outcome"], "unmatched");
+    let by_isbn = kept.groups("with_member", Some("isbn"), &[]).unwrap();
+    let bad: Vec<_> = (by_isbn["top"].as_array().unwrap().iter())
+        .map(|g| (g["count"].as_u64().unwrap(), g["bad"].as_u64().unwrap()))
+        .collect();
+    assert_eq!(bad, [(1, 0), (1, 1), (1, 0)]);
     let only = [clause(
         json!({"stage": "with_member", "outcome": "unmatched"}),
     )];
@@ -741,6 +754,15 @@ fn a_record_its_source_cannot_read_is_shown() {
     let rows = capture.rows("a", &[], None, 0, 9).unwrap();
     assert_eq!(rows["rows"][1]["cells"], json!(["y", "bad"]));
     assert_eq!(rows["rows"][1]["value"], "bad");
+    let first = |sort: serde_json::Value| {
+        let sort: Sort = serde_json::from_value(sort).unwrap();
+        let rows = capture.rows("a", &[], Some(&sort), 0, 9).unwrap();
+        let ids = rows["rows"].as_array().unwrap().iter();
+        ids.map(|r| r["id"].as_u64().unwrap()).collect::<Vec<_>>()
+    };
+    assert_eq!(first(json!({"problems_first": true})), [1, 0, 2]);
+    assert_eq!(first(json!({"problems_first": false})), [0, 1, 2]);
+    assert_eq!(first(json!({"field": "id", "descending": true})), [2, 1, 0]);
 
     // Without an errors file the engine stops at such a record.
     let unlisted = attempt(&text, &data).unwrap();
@@ -815,7 +837,7 @@ fn exact_numbers_compare_by_value() {
     assert_eq!(count("code", "is", "7"), 1);
     assert_eq!(count("code", "same", "ny"), 1);
     let order = |field: &str| -> Vec<u64> {
-        let sort = Sort {
+        let sort = Sort::Field {
             field: field.into(),
             descending: false,
         };

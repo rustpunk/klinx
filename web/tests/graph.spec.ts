@@ -161,14 +161,14 @@ test("a field that only decides is told from one whose value goes on", async ({ 
     field_edges: [edge("code", "code", "passthrough"), edge("code", "day", "join_key"), edge("code", "total", "join_key"), edge("price", "total", "derive"), edge("note", "note", "passthrough"), edge("note", "note", "passthrough", 2)],
   } as unknown as View;
   const pipeline = { stages: ["a", "found", "out"].map((name) => ({ name, kind: name === "found" ? "combine" : "transform", inputs: [], ports: [] })) } as unknown as Pipeline;
-  expect(uses(view, 0, "code", pipeline)).toEqual([{ to: "found", says: "records are matched by code" }]);
-  expect(uses(view, 0, "price", pipeline)).toEqual([{ to: "found", says: "total" }]);
-  expect(uses(view, 0, "note", pipeline)).toEqual([{ to: "found", says: "goes on as it is" }, { to: "out", says: "goes on as it is" }]);
+  expect(uses(view, 0, "code", pipeline, () => false)).toEqual([{ to: "found", says: "records are matched by code" }]);
+  expect(uses(view, 0, "price", pipeline, () => false)).toEqual([{ to: "found", says: "total" }]);
+  expect(uses(view, 0, "note", pipeline, () => false)).toEqual([{ to: "found", says: "goes on as it is" }, { to: "out", says: "goes on as it is" }]);
 
   await page.goto(`${demo}/?pipeline=order_fulfillment.yaml`);
   await page.locator(".steps .stage-name", { hasText: "normalize_fields" }).click();
   await button(page, "Fields").click();
-  await expect(page.getByRole("row", { name: /^product_code/ })).toContainText("product_lookup: records are matched by product_code");
+  await expect(page.getByRole("row", { name: /^product_code/ })).toContainText("product_lookup records are matched by product_code");
 });
 
 test("only a step of the pipeline is named as the one that failed", () => {

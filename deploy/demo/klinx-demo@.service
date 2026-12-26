@@ -4,8 +4,9 @@ After=network.target
 
 [Service]
 ExecStart=/opt/klinx-demo/releases/%i/klinx-server --demo /opt/klinx-demo/releases/%i/dist 18700 https://demo-klinx.rustpunk.rs
-# Large results come and go. More arenas keep much of the memory they free.
-Environment=MALLOC_ARENA_MAX=2
+# Large results and drafts come and go. More arenas, and a limit that grows with
+# them, keep much of the memory they free.
+Environment=MALLOC_ARENA_MAX=2 MALLOC_MMAP_THRESHOLD_=131072
 Restart=on-failure
 RestartSec=2
 # Ten tests can wait for two places, and each may take 60 seconds, after two

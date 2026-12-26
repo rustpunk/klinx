@@ -97,7 +97,7 @@ A test run evaluates one draft on given data and keeps what every stage did, so 
 | Route | Purpose |
 |---|---|
 | `trial/start` | Run a draft. Sources take the files sent with the request, an assigned data file, or in the demo the bundled file. |
-| `trial/ask` | Ask about one run: stage totals and the ways that records went, a page of records, a breakdown by field, one record with its input or at every stage it came to, or the difference from another run. |
+| `trial/ask` | Ask about one run: stage totals and the ways that records went, a page of records in the order they came, by a field, or with those that have a problem first, a breakdown by field with how many of each value have a problem, one record with its input or at every stage it came to, or the difference from another run. |
 
 The demo has the same routes under `demo/`. Conditions sent with a question narrow every stage to where the records that meet them came from, and everywhere those went, also on other branches.
 
@@ -143,6 +143,7 @@ The demo has the same routes under `demo/`. Conditions sent with a question narr
 - Drafts stay in the browser tab. The server keeps only test results, under random ids, and lets the oldest go when it needs room. The client repeats a test whose result is gone, and waits when the server is busy.
 - `--demo WEB_DIST PORT PUBLIC_ORIGIN` listens on a fixed loopback port for a proxy on the same machine, and accepts API requests for `PUBLIC_ORIGIN` only.
 - `klinx-demo.slice` limits memory for all releases together. When it runs out, the kernel ends a running test before the server. All results together may take 512 MiB, half of what other modes keep.
+- At most 64 drafts, of up to 2 MiB each, can be arriving at once. One more makes the one that has been arriving longest leave with 503, so senders that stall neither keep others waiting nor add up in memory. None may take longer than 30 seconds. With the allocator settings of `klinx-demo@.service`, a debug server grew from about 40 to about 210 MB while 3,000 connections each sent 2 MB and then stalled.
 
 To build a release:
 

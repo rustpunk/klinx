@@ -161,6 +161,17 @@ struct Outcome {
     ends: bool,
 }
 
+impl Outcome {
+    /// How bad it is. A rule that leaves a record out is no problem.
+    fn trouble(&self) -> u8 {
+        match self.kind {
+            "stopped" => 2,
+            "unmatched" => 1,
+            _ => 0,
+        }
+    }
+}
+
 struct Level {
     stage: Stage,
     events: Vec<Event>,
@@ -278,11 +289,16 @@ enum Op {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Sort {
-    field: String,
-    #[serde(default)]
-    descending: bool,
+#[serde(untagged, deny_unknown_fields)]
+pub(super) enum Sort {
+    Field {
+        field: String,
+        #[serde(default)]
+        descending: bool,
+    },
+    /// Records that something went wrong with come before the others, and
+    /// otherwise stay in the order they came in.
+    Problems { problems_first: bool },
 }
 
 type Marks = Vec<Vec<bool>>;
@@ -1626,9 +1642,19 @@ impl Capture {
     ) -> Option<Value> {
         let (at, mut rows) = self.chosen(stage, clauses)?;
         let level = &self.levels[at];
-        if let Some(sort) = sort {
+        let trouble = |id: &u32| {
+            let event = &level.events[*id as usize];
+            level.outcomes[event.outcome as usize].trouble()
+        };
+        if let Some(Sort::Problems {
+            problems_first: true,
+        }) = sort
+        {
+            rows.sort_by_key(|id| std::cmp::Reverse(trouble(id)));
+        }
+        if let Some(Sort::Field { field, descending }) = sort {
             let cell = |id: &u32| {
-                self.cell(&level.events[*id as usize], &sort.field)
+                self.cell(&level.events[*id as usize], field)
                     .unwrap_or(&Cell::Null)
             };
             // Exact decimals arrive as text. Sort by value if all of it is.
@@ -1640,7 +1666,7 @@ impl Capture {
                 let (x, y) = (cell(a), cell(b));
                 let values = x.compare(y, numeric);
                 // Empty values stay last in both directions.
-                let turn = sort.descending && !x.text().is_empty() && !y.text().is_empty();
+                let turn = *descending && !x.text().is_empty() && !y.text().is_empty();
                 (if turn { values.reverse() } else { values }).then(a.cmp(b))
             });
         }
@@ -1717,15 +1743,16 @@ impl Capture {
         if !self.shown(level).iter().any(|f| f == field) {
             return None;
         }
-        let mut counts: HashMap<&str, (u64, Value)> = HashMap::new();
+        // How many have the value, and how many of those had a problem.
+        let mut counts: HashMap<&str, (u64, u64, Value)> = HashMap::new();
         for id in &rows {
-            let cell = self
-                .cell(&level.events[*id as usize], field)
-                .unwrap_or(&Cell::Null);
-            counts
+            let event = &level.events[*id as usize];
+            let cell = self.cell(event, field).unwrap_or(&Cell::Null);
+            let group = counts
                 .entry(cell.text())
-                .or_insert_with(|| (0, cell.wire()))
-                .0 += 1;
+                .or_insert_with(|| (0, 0, cell.wire()));
+            group.0 += 1;
+            group.1 += u64::from(level.outcomes[event.outcome as usize].trouble() > 0);
         }
         let distinct = counts.len();
         let mut top: Vec<_> = counts.into_iter().collect();
@@ -1733,7 +1760,7 @@ impl Capture {
         top.truncate(20);
         let top: Vec<_> = top
             .into_iter()
-            .map(|(_, (count, value))| json!({"value": value, "count": count}))
+            .map(|(_, (count, bad, value))| json!({"value": value, "count": count, "bad": bad}))
             .collect();
         Some(json!({"field": field, "total": rows.len(), "distinct": distinct, "top": top}))
     }

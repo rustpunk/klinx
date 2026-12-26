@@ -1,9 +1,9 @@
 import { expect, test } from "@playwright/test";
 import { readdirSync, readFileSync } from "node:fs";
 import { CARD, arrange, solve } from "../src/layout";
-import { decided, how, trace } from "../src/lineage";
+import { decided, expressions, how, trace, usedBeyond, usedLater, uses } from "../src/lineage";
 import type { View } from "../src/lineage";
-import { read } from "../src/pipeline";
+import { lookedUp, read } from "../src/pipeline";
 import type { Pipeline } from "../src/pipeline";
 
 const folder = new URL("../../examples/pipelines/", import.meta.url);
@@ -56,6 +56,15 @@ const view = {
     edge("tidy.load", "totals.all", "derive"),
   ],
 } as unknown as View;
+
+test("a name given with let stands for its expression", () => {
+  const stage = read(text.replace(/filter zone[\s\S]*?emit note = "x"/, `let raw = raw * 2
+        let twice = raw
+        emit raw = raw
+        emit size = twice
+        emit zone = zone`))!.stages[1];
+  expect([...expressions(stage)]).toEqual([["raw", "raw * 2"], ["size", "raw * 2"], ["zone", "zone"]]);
+});
 
 test("a field is followed back to its files and on to its last use", () => {
   const path = trace(view, { stage: "tidy", field: "load" })!;
@@ -279,4 +288,94 @@ test("the solver finds the shortest arrangement", () => {
     each(1);
     expect(cost(found)).toBe(best);
   }
+});
+
+const never = () => false;
+
+test("a field that only a later step uses is not taken for one that nothing uses", () => {
+  const field = (name: string) => ({ name, ty: "string", lineage_precision: "exact" });
+  const names = ["clean", "mid", "look", "out"];
+  const view = {
+    stages: names.map((id) => ({ id, kind: "transform", fields: ["code", "qty", "note"].map(field) })),
+    field_edges: [
+      ...["code", "qty", "note"].flatMap((f) => [0, 1].map((n) => ({ from_node: n, from_field: f, to_node: n + 1, to_field: f, kind: "passthrough" }))),
+      { from_node: 1, from_field: "code", to_node: 2, to_field: "code", kind: "join_key" },
+      { from_node: 2, from_field: "qty", to_node: 3, to_field: "amount", kind: "derive" },
+    ],
+  } as unknown as View;
+  const later = usedBeyond(view, never);
+  expect(later(0, "code")).toEqual(["look"]);
+  expect(later(1, "code")).toEqual([]);
+  expect(later(0, "qty")).toEqual(["out"]);
+  expect(later(0, "note")).toEqual([]);
+  // A rule of a later step can write over it.
+  view.stages[2].kind = "reshape";
+  view.field_edges.push({ from_node: 1, from_field: "note", to_node: 2, to_field: "note", kind: "passthrough", precision: "approximate" } as (typeof view.field_edges)[number]);
+  view.field_edges.splice(5, 1);
+  expect(usedBeyond(view, never)(0, "note")).toEqual(["look"]);
+  expect(uses(view, 1, "note", { stages: [] } as unknown as Pipeline, never)).toEqual([{ to: "look", says: "a rule can change it" }]);
+});
+
+test("a field that a step names for more than passing it on is used there", () => {
+  const edge = (from_node: number, to_node: number, kind = "passthrough") => ({ from_node, from_field: "day", to_node, to_field: "day", kind });
+  const view = {
+    stages: ["in", "clean", "sums", "split", "out"].map((id) => ({ id, kind: id === "sums" ? "aggregate" : "transform" })),
+    field_edges: [edge(0, 1), edge(1, 2, "group_by"), edge(2, 3), edge(2, 3, "conditional"), edge(3, 4)],
+  } as unknown as View;
+  const sorts = (step: string) => step === "out";
+  // A group is written with the field that made it, so its way goes on.
+  expect(usedBeyond(view, sorts)(0, "day")).toEqual(["sums", "split", "out"]);
+  expect(usedBeyond(view, never)(0, "day")).toEqual(["sums", "split"]);
+  const says = (named: () => boolean) => uses(view, 3, "day", { stages: [] } as unknown as Pipeline, named).map((u) => u.says);
+  expect(says(never)).toEqual(["goes on as it is"]);
+  expect(says(() => true)).toEqual(["is read there"]);
+});
+
+test("a step that reads a field and hands it on does not end its way", () => {
+  const edge = (from_node: number, from_field: string, to_node: number, to_field: string, kind: string) => ({ from_node, from_field, to_node, to_field, kind });
+  const view = {
+    stages: ["in", "first", "second", "third", "kept"].map((id) => ({ id, kind: id === "in" ? "source" : "transform" })),
+    field_edges: [
+      edge(0, "status", 1, "open", "derive"), edge(0, "status", 1, "status", "access"),
+      edge(1, "status", 2, "status", "passthrough"),
+      edge(2, "status", 3, "label", "derive"), edge(2, "status", 3, "status", "access"),
+      edge(3, "status", 4, "status", "filter"), edge(3, "status", 4, "status", "passthrough"),
+    ],
+  } as unknown as View;
+  expect(usedBeyond(view, never)(0, "status")).toEqual(["third", "kept"]);
+  expect(usedBeyond(view, never)(1, "status")).toEqual(["third", "kept"]);
+  expect(usedBeyond(view, never)(2, "status")).toEqual(["kept"]);
+  expect(usedLater(view, "in", "status")).toEqual(["first", "third", "kept"]);
+  // Reading a field is not making it.
+  const says = (at: number) => uses(view, at, "status", { stages: [] } as unknown as Pipeline, never).map((u) => u.says);
+  expect(says(0)).toEqual(["open"]);
+  view.field_edges.splice(3, 1);
+  expect(says(2)).toEqual(["is read there"]);
+});
+
+test("what a look-up goes by is told only for a rule that compares its inputs", () => {
+  const at = (where: string) =>
+    lookedUp(read(`pipeline: { name: t }
+nodes:
+  - { type: source, name: orders, config: { name: orders, type: csv, path: ./o.csv, schema: [] } }
+  - { type: source, name: products, config: { name: products, type: csv, path: ./p.csv, schema: [] } }
+  - type: combine
+    name: look
+    input: { o: orders, p: products }
+    config:
+      where: "${where}"
+      cxl: "emit code = o.code"
+`)!.stages[2]);
+  expect(at("p.sku == o.code and o.site == p.site")).toEqual([{ field: "code", from: "products", key: "sku" }, { field: "site", from: "products", key: "site" }]);
+  // What another branch of a split has was not looked in.
+  const split = read(`pipeline: { name: t }
+nodes:
+  - { type: source, name: orders, config: { name: orders, type: csv, path: ./o.csv, schema: [] } }
+  - { type: route, name: sorted, input: orders, config: { conditions: { yes: 'code != ""' }, default: rest } }
+  - { type: combine, name: look, input: { o: orders, p: sorted.yes }, config: { where: "o.code == p.sku", cxl: "emit code = o.code" } }
+  - { type: combine, name: rest, input: { o: orders, p: sorted }, config: { where: "o.code == p.sku", cxl: "emit code = o.code" } }
+`)!;
+  expect(split.stages.slice(2).map((s) => lookedUp(s)?.[0].from)).toEqual(["sorted.yes", "sorted.rest"]);
+  expect(at("o.code == p.sku and o.code == o.alt")).toBeUndefined();
+  expect(at("o.code == p.sku and p.price > 3")).toBeUndefined();
 });

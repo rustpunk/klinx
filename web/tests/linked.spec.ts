@@ -379,7 +379,8 @@ test("a new name in a shared list says what it does where no step uses the name"
   const work = (name: string, work: string) => writeFileSync(join(local, `${name}.yaml`), `pipeline:\n  name: ${name}\nnodes:\n${shared}  - type: transform\n    name: work\n    input: a\n    config: { cxl: "${work}" }\n${sink("work")}`);
   work("behind", "filter r.qty > 5");
   work("once", "distinct by qty");
-  writeFileSync(join(local, "parts.yaml"), `pipeline:\n  name: parts\nnodes:\n${shared}${sink("a").replace("path: ./out.csv", "path: ./out.csv, split: { max_records: 2, group_key: qty }")}`);
+  // Splits by a field that is not there until the new name makes one.
+  writeFileSync(join(local, "parts.yaml"), `pipeline:\n  name: parts\nnodes:\n${shared}${sink("a").replace("path: ./out.csv", "path: ./out.csv, split: { max_records: 2, group_key: amount }")}`);
   writeFileSync(join(local, "merged.yaml"), `pipeline:\n  name: merged\nnodes:\n${shared}${own}  - type: merge\n    name: both\n    inputs: [a, b]\n${sink("both")}`);
   const host = await provider(join(root, "remote"));
   const account = { subject: "someone", root: local, pipelines: ["merged.yaml", "behind.yaml", "once.yaml", "parts.yaml", "s.schema.yaml"] };
@@ -407,7 +408,7 @@ test("a new name in a shared list says what it does where no step uses the name"
     await press("Rename it in the 5 pipelines too");
     await expect(effect("merged.yaml")).toContainText(`${differ} With the new name it would not do the same, so change this one yourself.`);
     await expect(effect("plain.yaml")).toContainText("Still works");
-    await expect(effect("parts.yaml")).toContainText("May stop or give other results: out may use qty, which has another name now. Klinx cannot tell every place where out uses the name");
+    await expect(effect("parts.yaml")).toContainText("May stop or give other results, because the list says something else about its columns. Klinx cannot tell every place where out uses the name, so change this one yourself.");
     await expect(effect("once.yaml")).toContainText("Changes with the list, and works the same.");
     await expect(effect("behind.yaml")).toContainText("May stop or give other results: work may use qty, which has another name now. Klinx cannot tell every place where work uses the name, so change this one yourself.");
     await expect(run).toContainText("5 pipelines use this list. 1 would stop working, and 2 may stop or give other results.");
@@ -461,7 +462,7 @@ test("pipelines share a list of fields, and a change to it is checked on each of
     expect(readFileSync(join(local, "readings.schema.yaml"), "utf8")).toBe("- { name: sensor, type: string }\n- { name: level, type: int }\n");
     await expect(run).toContainText("Your unsaved draft. Tested on every record: 2 from readings.");
     await press("Review 3 lines and save");
-    await expect(page.getByRole("region", { name: "Details" })).toContainText("Every stage passes on the same records with this test data.");
+    await expect(page.getByRole("region", { name: "Details" })).toContainText("Every step passes on the same records with this test data.");
     await press("Save to the file");
     await expect(page.locator("header")).toContainText("Saved");
     expect(readFileSync(join(local, "daily.yaml"), "utf8")).toBe(pipeline.replace(/schema:\n.*\n.*\n/, "schema: readings.schema.yaml\n"));

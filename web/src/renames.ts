@@ -66,7 +66,7 @@ export const GROUPS = new Set(["conditions", "header", "footer"]);
 /** Groups of them by the field that each one sets. */
 export const BY_FIELD = new Set(["set", "overrides"]);
 /** Settings that hold the names of fields. */
-export const FIELDS = new Set(["group_by", "partition_by", "order_by", "sort_by", "sort_order", "correlation_key", "field", "fields", "column"]);
+export const FIELDS = new Set(["group_by", "partition_by", "order_by", "group_key", "sort_by", "sort_order", "correlation_key", "field", "fields", "column"]);
 /** Settings of an input that take a value apart. They name columns as the files
  * do, not as the list does. */
 export const APART = new Set(["split_to_rows", "split_values"]);
@@ -75,7 +75,9 @@ const OTHER = new Set(["name", "type", "path", "paths", "glob", "regex", "url", 
 
 const word = (name: string) => /^[A-Za-z_]\w*$/.test(name);
 
-type Place = { from: number; to: number; by: string };
+/** `copy` says that the field is only written on there, under its own name or
+ * another one. */
+type Place = { from: number; to: number; by: string; copy?: boolean };
 type Found = { places: Place[]; unsure: boolean };
 
 /** The places in an expression that name a field. `targets` says whether a
@@ -109,7 +111,11 @@ function inCxl(cxl: string, { from, to }: Rename, roles: { all: string[]; same: 
     const target = !dotted && /(^|[\s;{])emit\s+$/.test(before) && /^\s*=(?!=)/.test(after);
     if (target && !targets) continue;
     if (m[0] === to) found.unsure = true;
-    else found.places.push({ from: at, to: at + from.length, by: to });
+    else {
+      const set = /(?:^|[\s;{])emit\s+([\w$]+)\s*=\s*(?:[\w$]+\s*\.\s*)?$/.exec(before.slice(-300))?.[1];
+      const copy = set === from && /^\s*(?:$|[\n;}#]|emit\b)/.test(after);
+      found.places.push({ from: at, to: at + from.length, by: to, copy });
+    }
   }
   return found;
 }
@@ -154,7 +160,7 @@ function places(text: string, { stage, roles, carries }: Reach, rename: Rename):
     found.unsure ||= inner.unsure;
     if (!inner.places.length) return;
     const next = setScalar(text, node, swap(node.value, inner.places));
-    found.places.push({ from: node.from, to: node.to, by: next.slice(node.from, next.length - (text.length - node.to)) });
+    found.places.push({ from: node.from, to: node.to, by: next.slice(node.from, next.length - (text.length - node.to)), copy: inner.places.every((p) => p.copy) });
   };
   const field = (node: Scalar, { from, to }: { from: string; to: string } = rename) => {
     if (node.value === to) found.unsure = true;
@@ -167,6 +173,12 @@ function places(text: string, { stage, roles, carries }: Reach, rename: Rename):
     if (name !== rename.from) return;
     if (text.startsWith(name, from)) found.places.push({ from, to: from + name.length, by: rename.to });
     else found.unsure = true;
+  };
+  // The columns that an output writes, or leaves out.
+  const written = (node: Yaml | null | undefined) => {
+    const had = found.places.length;
+    walk(node, "field");
+    found.places.slice(had).forEach((p) => (p.copy = true));
   };
   type Sort = "cxl" | "field" | "unknown";
   const walk = (node: Yaml | null | undefined, sort: Sort) => {
@@ -192,7 +204,7 @@ function places(text: string, { stage, roles, carries }: Reach, rename: Rename):
     if (p.key === "mapping" && stage.kind === "sink") {
       // On the left is the column that is written. It keeps its name.
       if (p.value?.kind !== "seq") return walk(p.value, "unknown");
-      for (const { value } of p.value.items) for (const one of value?.kind === "map" ? value.pairs.map((q) => q.value) : [value]) walk(one, "field");
+      for (const { value } of p.value.items) for (const one of value?.kind === "map" ? value.pairs.map((q) => q.value) : [value]) written(one);
       return;
     }
     if (BY_FIELD.has(p.key) && p.value?.kind === "map") {
@@ -211,7 +223,7 @@ function places(text: string, { stage, roles, carries }: Reach, rename: Rename):
         else walk(value, "unknown");
       return;
     }
-    if (p.key === "exclude") return walk(p.value, stage.kind === "sink" ? "field" : "unknown");
+    if (p.key === "exclude") return stage.kind === "sink" ? written(p.value) : walk(p.value, "unknown");
     if (OTHER.has(p.key)) return p.value?.kind === "scalar" || p.key === "schema" || p.key === "paths" ? undefined : walk(p.value, "unknown");
     walk(p.value, CXL.has(p.key) || GROUPS.has(p.key) ? "cxl" : FIELDS.has(p.key) ? "field" : "unknown");
   };
@@ -219,12 +231,12 @@ function places(text: string, { stage, roles, carries }: Reach, rename: Rename):
   return found;
 }
 
-/** Whether a step names a field that it reads from another, even if it only
- * writes it on. */
-export function namesField(text: string, stage: Stage, source: string, field: string): boolean {
+/** Whether a step names a field that it reads from another: anywhere, or with
+ * `use` for more than writing it on. */
+export function namesField(text: string, stage: Stage, source: string, field: string, use = false): boolean {
   const role = (i: Stage["inputs"][number]) => i.role ?? i.stage;
   const roles = { all: stage.inputs.map(role), same: stage.inputs.filter((i) => i.stage === source).map(role) };
-  return places(text, { stage, roles, carries: false }, { from: field, to: "" }).places.length > 0;
+  return places(text, { stage, roles, carries: false }, { from: field, to: "" }).places.some((p) => !use || !p.copy);
 }
 
 const from = (folder: string | undefined, path: string) => (stage: Stage) => {
