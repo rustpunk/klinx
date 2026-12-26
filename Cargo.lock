@@ -603,7 +603,7 @@ dependencies = [
 [[package]]
 name = "clinker-channel"
 version = "0.1.0"
-source = "git+https://github.com/rustpunk/clinker?rev=cc691ea37c56692eb53073327a6812d4aa00a381#cc691ea37c56692eb53073327a6812d4aa00a381"
+source = "git+https://github.com/rustpunk/clinker?rev=da29b5ae481b44fe7860b1baf06e442b0741d7f0#da29b5ae481b44fe7860b1baf06e442b0741d7f0"
 dependencies = [
  "blake3",
  "clinker-core-types",
@@ -627,7 +627,7 @@ dependencies = [
 [[package]]
 name = "clinker-core-types"
 version = "0.1.0"
-source = "git+https://github.com/rustpunk/clinker?rev=cc691ea37c56692eb53073327a6812d4aa00a381#cc691ea37c56692eb53073327a6812d4aa00a381"
+source = "git+https://github.com/rustpunk/clinker?rev=da29b5ae481b44fe7860b1baf06e442b0741d7f0#da29b5ae481b44fe7860b1baf06e442b0741d7f0"
 dependencies = [
  "miette",
  "petgraph",
@@ -637,7 +637,7 @@ dependencies = [
 [[package]]
 name = "clinker-exec"
 version = "0.1.0"
-source = "git+https://github.com/rustpunk/clinker?rev=cc691ea37c56692eb53073327a6812d4aa00a381#cc691ea37c56692eb53073327a6812d4aa00a381"
+source = "git+https://github.com/rustpunk/clinker?rev=da29b5ae481b44fe7860b1baf06e442b0741d7f0#da29b5ae481b44fe7860b1baf06e442b0741d7f0"
 dependencies = [
  "ahash",
  "arc-swap",
@@ -680,7 +680,7 @@ dependencies = [
 [[package]]
 name = "clinker-format"
 version = "0.1.0"
-source = "git+https://github.com/rustpunk/clinker?rev=cc691ea37c56692eb53073327a6812d4aa00a381#cc691ea37c56692eb53073327a6812d4aa00a381"
+source = "git+https://github.com/rustpunk/clinker?rev=da29b5ae481b44fe7860b1baf06e442b0741d7f0#da29b5ae481b44fe7860b1baf06e442b0741d7f0"
 dependencies = [
  "clinker-record",
  "csv",
@@ -697,7 +697,7 @@ dependencies = [
 [[package]]
 name = "clinker-lineage"
 version = "0.1.0"
-source = "git+https://github.com/rustpunk/clinker?rev=cc691ea37c56692eb53073327a6812d4aa00a381#cc691ea37c56692eb53073327a6812d4aa00a381"
+source = "git+https://github.com/rustpunk/clinker?rev=da29b5ae481b44fe7860b1baf06e442b0741d7f0#da29b5ae481b44fe7860b1baf06e442b0741d7f0"
 dependencies = [
  "clinker-core-types",
  "clinker-plan",
@@ -711,7 +711,7 @@ dependencies = [
 [[package]]
 name = "clinker-plan"
 version = "0.1.0"
-source = "git+https://github.com/rustpunk/clinker?rev=cc691ea37c56692eb53073327a6812d4aa00a381#cc691ea37c56692eb53073327a6812d4aa00a381"
+source = "git+https://github.com/rustpunk/clinker?rev=da29b5ae481b44fe7860b1baf06e442b0741d7f0#da29b5ae481b44fe7860b1baf06e442b0741d7f0"
 dependencies = [
  "blake3",
  "clinker-core-types",
@@ -743,7 +743,7 @@ dependencies = [
 [[package]]
 name = "clinker-record"
 version = "0.1.0"
-source = "git+https://github.com/rustpunk/clinker?rev=cc691ea37c56692eb53073327a6812d4aa00a381#cc691ea37c56692eb53073327a6812d4aa00a381"
+source = "git+https://github.com/rustpunk/clinker?rev=da29b5ae481b44fe7860b1baf06e442b0741d7f0#da29b5ae481b44fe7860b1baf06e442b0741d7f0"
 dependencies = [
  "ahash",
  "indexmap",
@@ -758,7 +758,7 @@ dependencies = [
 [[package]]
 name = "clinker-schema"
 version = "0.1.0"
-source = "git+https://github.com/rustpunk/clinker?rev=cc691ea37c56692eb53073327a6812d4aa00a381#cc691ea37c56692eb53073327a6812d4aa00a381"
+source = "git+https://github.com/rustpunk/clinker?rev=da29b5ae481b44fe7860b1baf06e442b0741d7f0#da29b5ae481b44fe7860b1baf06e442b0741d7f0"
 dependencies = [
  "ahash",
  "clinker-plan",
@@ -1150,7 +1150,7 @@ dependencies = [
 [[package]]
 name = "cxl"
 version = "0.1.0"
-source = "git+https://github.com/rustpunk/clinker?rev=cc691ea37c56692eb53073327a6812d4aa00a381#cc691ea37c56692eb53073327a6812d4aa00a381"
+source = "git+https://github.com/rustpunk/clinker?rev=da29b5ae481b44fe7860b1baf06e442b0741d7f0#da29b5ae481b44fe7860b1baf06e442b0741d7f0"
 dependencies = [
  "ahash",
  "clinker-record",
