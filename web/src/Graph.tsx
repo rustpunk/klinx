@@ -1,10 +1,12 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { KeyboardEvent, PointerEvent } from "react";
+import type { CSSProperties, KeyboardEvent, PointerEvent } from "react";
 import type { Counted, Outcome } from "./api";
+import { abreast, girth } from "./girth";
 import { CARD, PORT, arrange, thread } from "./layout";
 import type { Wire } from "./layout";
 import { decided, how } from "./lineage";
 import type { Path, Pin } from "./lineage";
+import { calm } from "./motion";
 import type { Pipeline, Stage } from "./pipeline";
 import type { Mark } from "./Steps";
 import { LOST, absent, broke, count, does, doubt, hasProblem, isProblem, list, doubled, tally } from "./words";
@@ -21,6 +23,11 @@ const SOME = 6;
 const LEGIBLE = 0.9;
 /** Below this only the names are drawn, larger. */
 const FAR = 0.65;
+/** A long pipeline is shown whole at first, if its names can be read then. */
+const LONG = 8;
+const READABLE = 0.5;
+/** How thick the line with the most records is, and the room for lines that meet at a card. */
+const THICK = { near: { span: 18, room: 22 }, far: { span: 34, room: 36 } };
 /** The least height of the frame. */
 const LOW = 220;
 
@@ -108,10 +115,11 @@ export function Graph({
 }) {
   const [every, setEvery] = useState(false);
   const [full, setFull] = useState<string[]>([]);
-  const [whole, setWhole] = useState(false);
+  const [chosen, setWhole] = useState<boolean>();
+  const [over, setOver] = useState<string>();
 
   const at = useMemo(() => (failure ? broke(failure, pipeline.stages.map((s) => s.name)) : undefined), [failure, pipeline]);
-  const measure = useCallback((far: boolean) => {
+  const measure = useCallback((far: boolean, whole = far) => {
     const cards = pipeline.stages.map((stage): Card => {
       const c = counted.get(stage.name);
       const mark = marks.get(stage.name);
@@ -171,7 +179,7 @@ export function Graph({
       });
     }
     return { cards, drawing };
-  }, [pipeline, counted, copies, marks, filtered, failure, at, path, every, full, selected, whole, fieldsOf]);
+  }, [pipeline, counted, copies, marks, filtered, failure, at, path, every, full, selected, fieldsOf]);
 
   const frame = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ width: 0, most: 0 });
@@ -188,10 +196,13 @@ export function Graph({
     };
   }, []);
   const fits = (d: { width: number; height: number }) => (size.width ? Math.min(1, size.width / d.width, size.most / d.height) : 1);
-  const near = useMemo(() => measure(false), [measure]);
+  const long = pipeline.stages.length > LONG;
+  const away = useMemo(() => (chosen ?? long ? measure(true) : undefined), [measure, chosen, long]);
+  const whole = chosen ?? (!!away && size.width > 0 && fits(away.drawing) >= READABLE);
+  const near = useMemo(() => measure(false, whole), [measure, whole]);
   // Names and numbers need larger cards to be read from further away.
   const far = whole && fits(near.drawing) < FAR;
-  const { cards, drawing } = useMemo(() => (far ? measure(true) : near), [far, measure, near]);
+  const { cards, drawing } = (far && away) || near;
   const fit = fits(drawing);
   const zoom = whole ? fit : Math.max(LEGIBLE, fit);
   // As high as the drawing, but never so high that the details are out of reach.
@@ -269,9 +280,76 @@ export function Graph({
       const passed = way ? (filtered && !unsure ? way.shown : way.total) : a?.out;
       const idle = failure ? !a : (!unsure && (none(a) || none(b))) || (!!a && !(filtered && a.followed === false) && passed === 0);
       const start = row && !far ? row.top + row.height / 2 : PORT;
-      return [{ key: `${from} ${port ?? ""} ${s.name}`, idle, d: thread([{ x: box(from).x + CARD, y: box(from).y + start }, ...w.by, { x: box(s.name).x, y: box(s.name).y + PORT }]) }];
+      const known = a && !failure && !path && !a.supply;
+      return [
+        {
+          key: `${from} ${port ?? ""} ${s.name}`,
+          from,
+          to: s.name,
+          port,
+          idle,
+          all: known ? (way ? way.total : a.outcomes.reduce((n, o) => n + (o.ends ? 0 : o.total), 0)) : undefined,
+          // Undefined where the chosen records cannot be told from the others.
+          chosen: known && !unsure && a.followed !== false ? (passed ?? 0) : undefined,
+          start: { x: box(from).x + CARD, y: box(from).y + start },
+          by: w.by,
+          end: { x: box(s.name).x, y: box(s.name).y + PORT },
+          own: !!row && !far,
+        },
+      ];
     }),
   );
+  const most = Math.max(1, ...wires.map((w) => w.all ?? 0));
+  const { span, room: free } = far ? THICK.far : THICK.near;
+  const thick = (n: number) => girth(n, most, span);
+  // The thinnest are drawn last, over the others.
+  const lines = abreast(wires, thick, free, far)
+    .map((w) => ({ ...w, d: thread([w.start, ...w.by, w.end]) }))
+    .sort((a, b) => (b.all ?? 0) - (a.all ?? 0));
+
+  // Everything before and after the step that the pointer or the focus is on.
+  const kin = useMemo(() => {
+    if (!over || path) return;
+    const reach = (from: "from" | "to", to: "from" | "to") => {
+      const found = new Set([over]);
+      for (const at of found) for (const w of drawing.wires) if (w[from] === at) found.add(w[to]);
+      return found;
+    };
+    return [reach("from", "to"), reach("to", "from")];
+  }, [over, path, drawing]);
+  const aside = (w: { from: string; to: string }) => !!kin && !kin.some((k) => k.has(w.from) && k.has(w.to));
+
+  const sheet = useRef<HTMLDivElement>(null);
+  // Chosen records draw their way from the left to the right.
+  const way = lines.map((w) => `${w.key} ${w.chosen}`).join();
+  const drawn = useRef({ way, pipeline, far });
+  useLayoutEffect(() => {
+    const was = drawn.current;
+    drawn.current = { way, pipeline, far };
+    if (was.way === way || was.pipeline !== pipeline || was.far !== far || calm()) return;
+    for (const line of sheet.current!.querySelectorAll<SVGPathElement>(".carried"))
+      line.animate([{ strokeDasharray: "1 1", strokeDashoffset: 1 }, { strokeDasharray: "1 1", strokeDashoffset: 0 }], {
+        duration: 280,
+        delay: (Number(line.dataset.x) / drawing.width) * 420,
+        easing: "cubic-bezier(.23, 1, .32, 1)",
+        fill: "backwards",
+      });
+  }, [way, pipeline, far]);
+  // A card that opens moves the others.
+  const stood = useRef({ far, boxes: drawing.boxes });
+  useLayoutEffect(() => {
+    const was = stood.current;
+    stood.current = { far, boxes: drawing.boxes };
+    if (was.far !== far || was.boxes === drawing.boxes || calm()) return;
+    let moved = false;
+    sheet.current!.querySelectorAll<HTMLElement>(".card").forEach((el, i) => {
+      const [a, b] = [was.boxes.get(cards[i].stage.name), box(cards[i].stage.name)];
+      if (!a || (a.x === b.x && a.y === b.y)) return;
+      moved = true;
+      el.animate([{ transform: `translate(${a.x - b.x}px, ${a.y - b.y}px)` }, { transform: "none" }], { duration: 240, easing: "cubic-bezier(.23, 1, .32, 1)" });
+    });
+    if (moved) sheet.current!.querySelector("svg")!.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 240, easing: "ease-in" });
+  }, [drawing, far]);
 
   /** The wires from one step to another that is further on. */
   const between = (from: string, to: string) => {
@@ -327,6 +405,15 @@ export function Graph({
         ) : (
           <span className="hint">Select a field to follow it from start to end.</span>
         )}
+        {!path && lines.some((w) => w.all) && (
+          <span className="legend hint">
+            <svg aria-hidden="true" width="28" height="14">
+              <path className="carried" d="M0 7H14" strokeWidth="12" />
+              <path className="carried" d="M14 7H28" strokeWidth="3" />
+            </svg>
+            thicker lines carry more records
+          </span>
+        )}
         {wires.some((w) => w.idle) && (
           <span className="legend hint">
             <svg aria-hidden="true" width="28" height="8">
@@ -337,15 +424,23 @@ export function Graph({
         )}
       </div>
       <div className={`graph ${path ? "tracing" : ""} ${whole ? "whole" : ""} ${far ? "far" : ""}`} style={{ height }} ref={frame} onPointerDown={drag} onScroll={survey}>
-        <div className="sheet" style={{ width: drawing.width, height: drawing.height, zoom }}>
+        <div ref={sheet} className={`sheet ${stale ? "stale" : ""}`} style={{ width: drawing.width, height: drawing.height, zoom }}>
           <svg aria-hidden="true" width={drawing.width} height={drawing.height}>
             <defs>
               <marker id="tip" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto">
                 <path d="M0 0L8 4L0 8Z" />
               </marker>
             </defs>
-            {wires.map((w) => (
-              <path key={w.key} className={`wire ${w.idle ? "idle" : ""}`} d={w.d} />
+            {/* All records in grey, and the chosen ones over them. */}
+            {lines.map((w) => (
+              <g key={w.key} className={aside(w) ? "aside" : ""}>
+                <path className={`wire ${w.idle ? "idle" : w.all ? "bed" : ""}`} d={w.d} style={w.all && !w.idle ? { strokeWidth: thick(w.all) } : undefined} />
+                {!w.idle && !!w.chosen && (
+                  <path className="carried" d={w.d} pathLength={1} data-x={w.start.x} style={{ strokeWidth: thick(w.chosen) }}>
+                    <title>{`${count(w.chosen)} ${filtered && w.all ? `of ${count(w.all)} ` : ""}from ${w.from} to ${w.to}`}</title>
+                  </path>
+                )}
+              </g>
             ))}
             {cables?.map((c) => <path key={c.key} className={`cable ${c.dashed ? "dashed" : ""}`} d={c.d} markerEnd="url(#tip)" />)}
           </svg>
@@ -368,6 +463,10 @@ export function Graph({
                 <li
                   key={stage.name}
                   data-on={on || undefined}
+                  onPointerEnter={(e) => e.pointerType === "mouse" && setOver(stage.name)}
+                  onPointerLeave={() => setOver(undefined)}
+                  onFocus={(e) => e.target.matches(":focus-visible") && setOver(stage.name)}
+                  onBlur={() => setOver(undefined)}
                   className={`card ${stage.kind === "composition" ? "shared" : ""} ${onPath ? "on-path" : ""} ${none ? "none" : ""}`}
                   style={{ left: x, top: y, width: CARD, height }}
                 >
@@ -411,6 +510,8 @@ export function Graph({
                   {!far && rows.length > 0 && (
                     <div className={`tallies ${stale ? "stale" : ""}`}>
                       {rows.map((r) => {
+                        const came = c && c.kind !== "aggregate" ? c.outcomes.reduce((n, o) => n + o.total, 0) : 0;
+                        const part = r.outcome && came ? (r.outcome.shown / came) * 100 : 0;
                         const text = `${r.n ? `${r.n} ` : ""}${r.says}${r.rest && `, ${r.rest}`}`;
                         const look = `tally ${r.height > ROW ? "long" : ""} ${r.bad ? "wrong" : ""} ${filtered && r.outcome && !r.outcome.shown ? "none" : ""}`;
                         const inside = (
@@ -421,7 +522,7 @@ export function Graph({
                           </span>
                         );
                         return r.outcome ? (
-                          <button key={r.key} className={look} style={{ height: r.height }} title={[text, c && doubt(c)].filter(Boolean).join(". ")} aria-pressed={picked?.stage === stage.name && picked.outcome === r.key} aria-label={`${stage.name}: show ${text}${c && doubt(c) ? `. ${doubt(c)}` : ""}`} onClick={() => onOutcome(stage, r.key)}>
+                          <button key={r.key} className={look} style={{ height: r.height, "--part": part ? `max(3px, ${part}%)` : "0px" } as CSSProperties} title={[text, c && doubt(c)].filter(Boolean).join(". ")} aria-pressed={picked?.stage === stage.name && picked.outcome === r.key} aria-label={`${stage.name}: show ${text}${c && doubt(c) ? `. ${doubt(c)}` : ""}`} onClick={() => onOutcome(stage, r.key)}>
                             {inside}
                           </button>
                         ) : (

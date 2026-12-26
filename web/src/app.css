@@ -442,6 +442,7 @@ dialog::backdrop { background: oklch(0 0 0 / 0.45); }
 }
 @media (forced-colors: active) {
   :is(.group-bar, .parts i, .takes i, .strip i, .part i + i) { background: CanvasText; }
+  .carried { stroke: CanvasText; }
   .group-bar span { background: Highlight; }
   :is(.journeys li, .counts) button[aria-pressed="true"] { outline: 3px solid Highlight; outline-offset: -4px; }
 }
@@ -475,6 +476,10 @@ dialog::backdrop { background: oklch(0 0 0 / 0.45); }
 .sheet ol, .sheet ul { list-style: none; }
 .wire { fill: none; stroke: var(--control-line); stroke-width: 2; }
 .wire.idle, .legend .idle { stroke-width: 1.5; stroke-dasharray: 1.5 5; stroke-linecap: round; }
+.wire.bed { stroke: var(--line-1); }
+.carried { fill: none; stroke: var(--strand); }
+.sheet.stale .carried { opacity: .45; }
+.sheet .aside { opacity: .2; }
 .legend .idle { stroke: var(--control-line); stroke-width: 2; }
 .tracing .wire { stroke: var(--line-1); }
 .cable { fill: none; stroke: var(--text); stroke-width: 2.5; }
@@ -494,6 +499,9 @@ dialog::backdrop { background: oklch(0 0 0 / 0.45); }
 .said-here, .tally { display: block; width: 100%; min-height: 0; padding: 4px 12px; border: 0; border-top: 1px solid var(--line-2); border-radius: 0; background: none; font-size: 13px; font-weight: 400; line-height: 18px; text-align: left; overflow: hidden; }
 .tally > span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tally.long > span { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+/* What part of the records of the step it is. */
+button.tally { background: linear-gradient(var(--healthy-tint), var(--healthy-tint)) left / var(--part) 100% no-repeat; }
+button.tally.wrong { background-image: linear-gradient(var(--problem-tint), var(--problem-tint)); color: var(--on-problem-tint); }
 button.tally:hover { text-decoration: underline; text-underline-offset: 3px; }
 .tally strong { font-variant-numeric: tabular-nums; }
 .tally:is(.none, .rest), .tally .rest, .tallies.stale .tally { color: var(--text-3); }
@@ -506,6 +514,7 @@ button.tally:hover { text-decoration: underline; text-underline-offset: 3px; }
 .beyond > :last-child:not(:first-child) { margin-left: auto; }
 .card-head em { font-style: normal; font-weight: 600; color: var(--draft-text); }
 .number { font: 13px/20px var(--mono); color: var(--text-2); }
+.far .card:has(.wrong) { border-color: var(--problem); }
 .far .card-head strong { font-size: 21px; line-height: 26px; white-space: normal; overflow-wrap: anywhere; }
 .far .card-head .number { font-size: 21px; line-height: 28px; }
 .far .card-head .wrong { max-width: 100%; font-size: 20px; line-height: 28px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -589,8 +598,7 @@ input.places { width: 90px; }
 .grid th.nr { line-height: 24px; }
 .grid td.nr { padding-block: 3px; }
 .grid [data-pad]::after { content: attr(data-pad); visibility: hidden; }
-.grid .cross { margin-right: 6px; }
-.cross { fill: none; stroke: var(--problem-text); stroke-width: 2; }
+.grid .cross { margin-right: 6px; stroke: var(--problem-text); }
 .nil { padding: 0 5px; border: 1px dashed var(--control-line); border-radius: 3px; font: 13px/18px var(--sans); color: var(--text-3); }
 .holds { display: flex; flex-direction: column; gap: 4px; width: 100%; min-width: 74px; min-height: 36px; margin-top: 4px; padding: 3px 0 0; text-align: left; }
 .digits .holds { text-align: right; }
@@ -670,6 +678,9 @@ input.places { width: 90px; }
   /* What slides covers what it slides over. */
   .steps.sliding > li { background: var(--ground); }
   .steps.sliding > li[data-on] { background: var(--surface); }
+  .wire, .carried { transition: stroke-width .28s cubic-bezier(.23, 1, .32, 1); }
+  .sheet g { transition: opacity .15s ease; }
+  button.tally { transition: background-size .28s cubic-bezier(.23, 1, .32, 1); }
   .strand { transition: opacity .25s ease, stroke-width .25s cubic-bezier(.23, 1, .32, 1); }
   .station { transition: stroke .25s ease, fill .25s ease; }
   :is(.journeys li, .counts) button { transition: background-color .2s ease, color .2s ease; }

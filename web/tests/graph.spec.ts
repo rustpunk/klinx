@@ -1,4 +1,5 @@
 import type { Page } from "@playwright/test";
+import { abreast, girth } from "../src/girth";
 import type { View } from "../src/lineage";
 import { uses } from "../src/lineage";
 import type { Pipeline } from "../src/pipeline";
@@ -130,6 +131,8 @@ for (const [width, scheme] of [[1440, "dark"], [320, "light"]] as const)
     await graph(page, demo);
     await card(page, "product_lookup").locator(".tally.wrong").click();
     await expect(wire(page, ".idle")).toHaveCount(1);
+    // Half under the bar that stays at the top, a control has no size to judge.
+    await page.locator(".graph-tools").evaluate((tools) => tools.scrollIntoView({ block: "center" }));
     await accessible(page);
     await page.getByLabel("Fit the whole pipeline").check();
     await accessible(page, "whole");
@@ -178,4 +181,62 @@ test("only a step of the pipeline is named as the one that failed", () => {
   expect(broke('source rejection requires `error_handling.dlq` under strategy Continue: [E126] source="orders" row=2', steps)).toBe("orders");
   expect(broke("memory limit reached while orders were read", steps)).toBeUndefined();
   expect(broke('combine "other": failed', steps)).toBeUndefined();
+});
+
+/** How thick the coloured line between two steps is, or 0 if there is none. */
+const carried = (page: Page, way: string) =>
+  page.locator(".sheet > svg").evaluate((svg, way) => parseFloat([...svg.querySelectorAll<SVGPathElement>(".carried")].find((p) => p.textContent!.endsWith(way))?.style.strokeWidth ?? "0"), `from ${way}`);
+
+test("lines are as thick as their records, and the chosen ones lie over the others", async ({ page, demo }) => {
+  await graph(page, demo);
+  const most = await carried(page, "orders to normalize_fields");
+  expect(await carried(page, "route_priority to fulfilled_orders")).toBeCloseTo((most * 3) / 5);
+  expect(await carried(page, "route_priority to priority_report")).toBeCloseTo((most * 2) / 5);
+  // What is only looked up is no part of the records that go through.
+  expect(await carried(page, "products to product_lookup")).toBe(0);
+  await expect(page.locator(".graph-tools")).toContainText("thicker lines carry more records");
+  await card(page, "product_lookup").locator(".tally.wrong").click();
+  await expect.poll(() => carried(page, "orders to normalize_fields")).toBeCloseTo(most / 5);
+  expect(await carried(page, "route_priority to fulfilled_orders")).toBe(0);
+  expect(await page.locator(".wire.bed").first().evaluate((p: SVGPathElement) => parseFloat(p.style.strokeWidth))).toBeCloseTo(most);
+  await expect(page.locator(".carried title", { hasText: "1 of 5 from orders to normalize_fields" })).toBeAttached();
+});
+
+test("pointing at a step sets aside what is neither before nor after it", async ({ page, demo }) => {
+  await graph(page, demo);
+  const aside = page.locator(".sheet g.aside");
+  await expect(aside).toHaveCount(0);
+  await card(page, "fulfilled_orders").locator(".card-head").hover();
+  await expect(aside).toHaveCount(1);
+  await page.locator(".headline").hover();
+  await expect(aside).toHaveCount(0);
+  await card(page, "orders").locator(".card-head").focus();
+  await page.keyboard.press("Tab");
+  await expect(aside).toHaveCount(1);
+});
+
+test("a long pipeline is shown whole at first where its names can be read", async ({ page, demo }) => {
+  await page.setViewportSize({ width: 1920, height: 1000 });
+  await graph(page, demo, "layout_benchmark_order_lifecycle.yaml");
+  const whole = page.getByLabel("Fit the whole pipeline");
+  await expect(whole).toBeChecked();
+  await whole.uncheck();
+  await expect(page.locator(".beyond, .graph:not(.whole)").first()).toBeVisible();
+  await page.setViewportSize({ width: 800, height: 1000 });
+  await graph(page, demo, "layout_benchmark_order_lifecycle.yaml");
+  await expect(whole).not.toBeChecked();
+});
+
+test("lines that meet lie beside each other, and never cross the room of the card", () => {
+  const line = (from: string, y: number, all?: number) => ({ from, to: "x", port: null, start: { x: 0, y }, end: { x: 100, y: 50 }, own: false, all });
+  const thick = (n: number) => girth(n, 10, 20);
+  const [low, high, looked] = abreast([line("a", 90, 4), line("b", 10, 6), line("c", 0)], thick, 100, false);
+  expect(high.end.y + thick(6) / 2).toBeCloseTo(low.end.y - thick(4) / 2);
+  expect((high.end.y - thick(6) / 2 + low.end.y + thick(4) / 2) / 2).toBeCloseTo(50);
+  expect(looked.end.y).toBe(50);
+  const squeezed = abreast([line("a", 90, 10), line("b", 10, 10)], thick, 20, false);
+  expect(Math.abs(squeezed[0].end.y - squeezed[1].end.y)).toBeCloseTo(10);
+  // One record of a million is still seen, and none is not drawn.
+  expect(girth(1, 1e6, 18)).toBe(1.5);
+  expect(girth(0, 1e6, 18)).toBe(0);
 });
