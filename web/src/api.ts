@@ -214,7 +214,11 @@ export type Clause = { stage: string } & Test;
 
 export type Row = { id: number; outcome: string; cells: Cell[]; value?: string; detail?: string; listed?: boolean };
 export type Rows = { total: number; of: number; fields: string[]; rows: Row[] };
-export type Groups = { field: string | null; total: number; distinct: number; top: { value: Cell; count: number; bad?: number }[] };
+/** `of` counts all records of the stage, whichever are chosen. */
+export type Groups = { field: string | null; total: number; of: number; distinct: number; top: { value: Cell; count: number; bad?: number; of: number }[] };
+/** What a field holds among the chosen records. `top` has every value of a field with few. */
+export type Column = { field: string; distinct: number; empty: number; top?: { value: Cell; count: number }[] };
+export type Columns = { total: number; columns: Column[] };
 export type Record_ = {
   fields: string[];
   after: Row;

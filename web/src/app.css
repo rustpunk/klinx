@@ -261,7 +261,10 @@ label.button:focus-within { outline: 2px solid var(--draft-text); outline-offset
 .breakdown .share { min-width: 48px; }
 .breakdown button .share:not(:empty) { max-width: 90px; }
 .breakdown .wrong { min-width: 118px; font-family: var(--sans); color: var(--problem-text); }
-.group-bar { display: flex; justify-content: flex-end; height: 8px; background: var(--healthy); box-shadow: inset 0 0 0 1px var(--healthy-edge); }
+.breakdown .grow { position: relative; height: 8px; }
+/* All records with the value, behind the chosen ones. */
+.group-all { position: absolute; inset: 0 auto 0 0; background: var(--fill-2); }
+.group-bar { position: relative; display: flex; justify-content: flex-end; height: 8px; background: var(--healthy); box-shadow: inset 0 0 0 1px var(--healthy-edge); }
 .group-bar span { background: var(--problem); }
 .table { overflow: auto; max-height: 100%; flex: none; }
 table { border-collapse: collapse; font: 12.5px/18px var(--mono); min-width: 100%; }
@@ -434,7 +437,7 @@ dialog::backdrop { background: oklch(0 0 0 / 0.45); }
   .narrow { position: sticky; top: 0; z-index: 2; }
 }
 @media (forced-colors: active) {
-  .group-bar { background: CanvasText; }
+  :is(.group-bar, .parts i) { background: CanvasText; }
   .group-bar span { background: Highlight; }
   :is(.journeys li, .counts) button[aria-pressed="true"] { outline: 3px solid Highlight; outline-offset: -4px; }
 }
@@ -568,6 +571,17 @@ input.places { width: 90px; }
 .grid .cross { margin-right: 6px; }
 .cross { fill: none; stroke: var(--problem-text); stroke-width: 2; }
 .nil { padding: 0 5px; border: 1px dashed var(--control-line); border-radius: 3px; font: 13px/18px var(--sans); color: var(--text-3); }
+.holds { display: flex; flex-direction: column; gap: 4px; width: 100%; min-width: 74px; min-height: 36px; margin-top: 4px; padding: 3px 0 0; text-align: left; }
+.digits .holds { text-align: right; }
+.holds small { font: 13px/18px var(--sans); color: var(--text-2); }
+.holds[aria-pressed="true"] small { font-weight: 600; color: var(--text); }
+.parts { display: flex; gap: 1px; height: 8px; overflow: hidden; background: var(--fill-2); }
+.parts.many { height: 1px; margin: 4px 0 3px; background: var(--line-1); }
+.parts i { flex: 0 1 0; min-width: 0; background: var(--strand); }
+.parts i:nth-child(even) { background: color-mix(in oklab, var(--strand) 62%, var(--surface)); }
+.parts i:nth-child(3n) { background: color-mix(in oklab, var(--strand) 36%, var(--surface)); }
+.parts i.others { background: var(--line-1); }
+.parts i.none { background: repeating-linear-gradient(135deg, var(--control-line) 0 2px, transparent 2px 4px); }
 /* A dot for each space, which stays a space when it is copied. */
 .space { white-space: pre; background: radial-gradient(circle, var(--problem-text) 1px, transparent 1.5px) 0 0 / 1ch 100%; }
 .grid tr.ended td { color: var(--text-2); }
@@ -602,6 +616,10 @@ input.places { width: 90px; }
 .bones > div { display: flex; gap: 40px; align-items: center; height: 31px; padding: 0 12px; overflow: hidden; }
 .bones > div + div { border-top: 1px solid var(--line-2); }
 .bones i { flex: none; height: 9px; border-radius: 2px; background: var(--fill-2); }
+@media (prefers-reduced-motion: no-preference) {
+  .parts i { transition: flex-grow .28s cubic-bezier(.23, 1, .32, 1); }
+  :is(.group-all, .group-bar) { transition: width .28s cubic-bezier(.23, 1, .32, 1); }
+}
 @media (prefers-reduced-motion: reduce) {
   .on-its-way { background-position: 0 0; background-size: 100% 100%; animation: appear .1s .15s backwards; }
 }

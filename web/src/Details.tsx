@@ -1,9 +1,10 @@
 import { useMemo, useRef, useState } from "react";
-import type { Clause, Counted, Effect, Groups, Outcome, Record_, Row, Rows, Totals, Trial } from "./api";
+import type { Clause, Columns, Counted, Effect, Groups, Outcome, Record_, Row, Rows, Totals, Trial } from "./api";
 import { diff } from "./diff";
 import { Grid, Waiting } from "./Grid";
 import type { Shape } from "./Grid";
 import type { Host, Opened } from "./host";
+import { useGlide } from "./motion";
 import { Pager, Pick } from "./parts";
 import { AS_IS, expressions, rewrites, usedBeyond, uses } from "./lineage";
 import type { Named } from "./lineage";
@@ -100,7 +101,8 @@ export function Records(props: Shared & { /** The fields of the step in the draf
   const field = by?.stage === stage.name ? by.field : null;
   const rows = useAnswer<Rows>(host, opened, trial.trial, { rows: { stage: stage.name, sort: order ?? (first ? { problems_first: true } : null), offset: at * size, limit: size } }, only, gone);
   const single = rows.current && rows.value?.total === 1 && filters.length > 0 ? rows.value.rows[0] : undefined;
-  const groups = useAnswer<Groups>(host, opened, single ? undefined : trial.trial, { groups: { stage: stage.name, field } }, only, gone);
+  const groups = useAnswer<Groups>(host, opened, single || !field ? undefined : trial.trial, { groups: { stage: stage.name, field } }, only, gone);
+  const columns = useAnswer<Columns>(host, opened, single ? undefined : trial.trial, { columns: { stage: stage.name } }, only, gone);
   const data = rows.current || rows.value?.fields.join() === counted.fields.map((f) => f.name).join() ? rows.value : undefined;
   const [head] = headline(counted, data, filters.length > 0, !!trial.failure, certain);
   const shownOutcomes = counted.outcomes.filter((o) => o.shown > 0);
@@ -147,12 +149,17 @@ export function Records(props: Shared & { /** The fields of the step in the draf
           {focus.kind === "stopped" && <button onClick={onErrors}>See every error</button>}
         </div>
       )}
-      {data.total > 0 && groups.value && (groups.value.field || field) && (
+      {data.total > 0 && field && groups.value && (
         <div className="stack tight">
-          <label className="row strong">
-            Break down by
-            <Pick label="Break down by" value={groups.value.field ?? ""} options={data.fields} onChange={(f) => setBy({ stage: stage.name, field: f })} code />
-          </label>
+          <div className="row">
+            <label className="row strong">
+              Break down by
+              <Pick label="Break down by" value={field} options={data.fields} onChange={(f) => setBy({ stage: stage.name, field: f })} code />
+            </label>
+            <button className="link" onClick={() => setBy(undefined)}>
+              Close
+            </button>
+          </div>
           <Breakdown groups={groups.value} stage={stage.name} onFilter={onFilter} />
         </div>
       )}
@@ -171,6 +178,9 @@ export function Records(props: Shared & { /** The fields of the step in the draf
           counted={counted}
           stage={stage.name}
           types={types.current}
+          summary={columns.value}
+          by={field}
+          onBy={(f) => setBy(f === field ? undefined : { stage: stage.name, field: f })}
           order={order}
           onSort={(f) => setSort({ stage: stage.name, field: f, descending: order?.field === f && !order.descending })}
           onFilter={onFilter}
@@ -189,17 +199,20 @@ export function Records(props: Shared & { /** The fields of the step in the draf
 function Breakdown({ groups, stage, onFilter }: { groups: Groups; stage: string; onFilter: (f: Filter) => void }) {
   const [all, setAll] = useState(false);
   const top = groups.top.slice(0, all ? 20 : 5);
-  const most = Math.max(...groups.top.map((g) => g.count), 1);
+  const most = Math.max(...groups.top.map((g) => g.of), 1);
+  const box = useRef<HTMLDivElement>(null);
+  useGlide(box, JSON.stringify([groups.field, top.map((g) => g.value)]));
   const rest = groups.distinct - top.length;
   return (
-    <div className="breakdown">
-      {top.map((g, i) => {
+    <div ref={box} className="breakdown">
+      {top.map((g) => {
         const value = show(g.value);
         const quiet = isQuiet(g.value);
         const n = `${count(g.count)}`;
         return (
           <button
-            key={i}
+            key={`${groups.field} ${value}`}
+            data-row={value}
             onClick={() =>
               onFilter({
                 id: `${stage} ${groups.field} ${quiet ? "empty" : value}`,
@@ -211,6 +224,7 @@ function Breakdown({ groups, stage, onFilter }: { groups: Groups; stage: string;
             <span className="visually-hidden">Show only {groups.field}</span>
             <span className={`code value ${quiet ? "quiet" : ""}`}>{value}</span>
             <span aria-hidden="true" className="grow">
+              <span className="group-all" style={{ width: `${(g.of / most) * 100}%` }} />
               <span className="group-bar" style={{ width: `max(3px, ${(g.count / most) * 100}%)` }}>
                 {!!g.bad && <span style={{ width: `max(3px, ${(g.bad / g.count) * 100}%)` }} />}
               </span>

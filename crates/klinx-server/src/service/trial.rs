@@ -260,6 +260,11 @@ enum Question {
         /// Absent to let the server choose one that splits the records.
         field: Option<String>,
     },
+    /// What each field of a stage holds, for all of its fields at once. One
+    /// question for each would take the places of everybody else's.
+    Columns {
+        stage: String,
+    },
     Record {
         stage: String,
         id: u32,
@@ -620,6 +625,7 @@ async fn answer(host: App, owner: Owner, input: Ask) -> Result<Json<serde_json::
                 limit,
             } => capture.rows(&stage, only, sort.as_ref(), offset, limit),
             Question::Groups { stage, field } => capture.groups(&stage, field.as_deref(), only),
+            Question::Columns { stage } => capture.columns(&stage, only),
             Question::Record { stage, id } => capture.record(&stage, id),
             Question::Errors {
                 kind,

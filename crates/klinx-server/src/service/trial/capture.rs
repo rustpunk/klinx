@@ -28,6 +28,28 @@ enum Cell {
     Nested(Box<str>),
 }
 
+/// A field with more values than this is not told value by value.
+const FEW_VALUES: usize = 24;
+
+/// How often one value of a field occurs.
+struct Tally<'a> {
+    cell: &'a Cell,
+    /// Where it is seen first, with chosen records before others.
+    first: (bool, usize),
+    /// Among the chosen records.
+    count: u64,
+    /// How many of those had a problem.
+    bad: u64,
+    /// Among all records of the stage.
+    of: u64,
+}
+
+impl<'a> Tally<'a> {
+    fn text(&self) -> &'a str {
+        self.cell.text()
+    }
+}
+
 impl Cell {
     fn wire(&self) -> Value {
         match self {
@@ -1743,26 +1765,102 @@ impl Capture {
         if !self.shown(level).iter().any(|f| f == field) {
             return None;
         }
-        // How many have the value, and how many of those had a problem.
-        let mut counts: HashMap<&str, (u64, u64, Value)> = HashMap::new();
-        for id in &rows {
-            let event = &level.events[*id as usize];
-            let cell = self.cell(event, field).unwrap_or(&Cell::Null);
-            let group = counts
-                .entry(cell.text())
-                .or_insert_with(|| (0, 0, cell.wire()));
-            group.0 += 1;
-            group.1 += u64::from(level.outcomes[event.outcome as usize].trouble() > 0);
-        }
-        let distinct = counts.len();
-        let mut top: Vec<_> = counts.into_iter().collect();
-        top.sort_by(|a, b| b.1.0.cmp(&a.1.0).then_with(|| a.0.cmp(b.0)));
-        top.truncate(20);
-        let top: Vec<_> = top
-            .into_iter()
-            .map(|(_, (count, bad, value))| json!({"value": value, "count": count, "bad": bad}))
+        let mut tallies = self.tally(level, field, &rows);
+        tallies.retain(|t| t.count > 0);
+        let distinct = tallies.len();
+        tallies.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.text().cmp(b.text())));
+        let top: Vec<_> = tallies
+            .iter()
+            .take(20)
+            .map(|t| json!({"value": t.cell.wire(), "count": t.count, "bad": t.bad, "of": t.of}))
             .collect();
-        Some(json!({"field": field, "total": rows.len(), "distinct": distinct, "top": top}))
+        Some(json!({
+            "field": field,
+            "total": rows.len(),
+            "of": level.events.len(),
+            "distinct": distinct,
+            "top": top,
+        }))
+    }
+
+    /// What each field holds among the chosen records. `top` lists every value
+    /// of a field that has few, by how common they are among all records, so
+    /// that a choice of records changes their counts and not their order.
+    pub(super) fn columns(&self, stage: &str, clauses: &[Clause]) -> Option<Value> {
+        let (at, rows) = self.chosen(stage, clauses)?;
+        let level = &self.levels[at];
+        let columns: Vec<_> = self
+            .shown(level)
+            .into_iter()
+            .map(|field| {
+                let mut tallies = self.tally(level, &field, &rows);
+                let distinct = tallies.iter().filter(|t| t.count > 0).count();
+                let empty = tallies.iter().find(|t| t.text().is_empty());
+                let empty = empty.map_or(0, |t| t.count);
+                if tallies.len() > FEW_VALUES {
+                    return json!({"field": field, "distinct": distinct, "empty": empty});
+                }
+                tallies.sort_by(|a, b| b.of.cmp(&a.of).then_with(|| a.text().cmp(b.text())));
+                let top: Vec<_> = tallies
+                    .iter()
+                    .map(|t| json!({"value": t.cell.wire(), "count": t.count}))
+                    .collect();
+                json!({"field": field, "distinct": distinct, "empty": empty, "top": top})
+            })
+            .collect();
+        Some(json!({"total": rows.len(), "columns": columns}))
+    }
+
+    /// How often each value of a field occurs in a stage, in no order. Values
+    /// that read the same are one, whatever their types are.
+    fn tally(&self, level: &Level, field: &str, chosen: &[u32]) -> Vec<Tally<'_>> {
+        let mut marks = vec![false; level.events.len()];
+        for id in chosen {
+            marks[*id as usize] = true;
+        }
+        // Equal cells mostly share one place, which is cheaper to compare than
+        // their text.
+        let mut places: HashMap<Option<u32>, Tally> = HashMap::new();
+        let mut column = None;
+        for (id, event) in level.events.iter().enumerate() {
+            if column.is_none_or(|(table, _)| table != event.table) {
+                let columns = &self.tables[event.table as usize].columns;
+                column = Some((event.table, columns.iter().find(|c| c.name == field)));
+            }
+            let values = column.and_then(|(_, found)| found);
+            let place = values.map(|c| c.values[event.row as usize]);
+            let cell = place.and_then(|p| self.cells.get(p as usize));
+            // The value that stands for those that read the same is a chosen one.
+            let first = (!marks[id], id);
+            let tally = places.entry(place).or_insert_with(|| Tally {
+                cell: cell.unwrap_or(&Cell::Null),
+                first,
+                count: 0,
+                bad: 0,
+                of: 0,
+            });
+            tally.first = tally.first.min(first);
+            tally.of += 1;
+            if marks[id] {
+                tally.count += 1;
+                tally.bad += u64::from(level.outcomes[event.outcome as usize].trouble() > 0);
+            }
+        }
+        let mut texts: HashMap<&str, Tally> = HashMap::new();
+        for tally in places.into_values() {
+            texts
+                .entry(tally.cell.text())
+                .and_modify(|same| {
+                    if tally.first < same.first {
+                        (same.cell, same.first) = (tally.cell, tally.first);
+                    }
+                    same.count += tally.count;
+                    same.bad += tally.bad;
+                    same.of += tally.of;
+                })
+                .or_insert(tally);
+        }
+        texts.into_values().collect()
     }
 
     /// One record before and after a stage.

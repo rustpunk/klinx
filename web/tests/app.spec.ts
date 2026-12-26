@@ -62,6 +62,7 @@ test("records with a problem come first, and say what they looked for", async ({
   await expect(details(page)).toContainText("Sorted by quantity.");
   await button(page, "List those with a problem first").click();
   await expect.poll(numbers).toEqual(["3", "1", "2", "4", "5"]);
+  await button(page, "Break down by category: 1 empty").click();
   await page.getByRole("combobox", { name: "Break down by" }).selectOption("product_code");
   await expect(button(page, /PROD-X/)).toContainText("1 with a problem");
   await expect(button(page, /PROD-A/)).not.toContainText("problem");
@@ -73,8 +74,8 @@ test("the table of records is worked with from the keyboard", async ({ page, dem
   await open(page, demo);
   const table = details(page).getByRole("grid", { name: "Records at product_lookup" });
   const at = (row: number, column: number) => table.getByRole("row").nth(row).locator("th, td").nth(column);
-  await expect(at(0, 1)).toHaveText("order_idstring");
-  await expect(at(0, 4)).toHaveText("product_namenew string");
+  await expect(at(0, 1)).toHaveText("order_idstringall different");
+  await expect(at(0, 4)).toHaveText("product_namenew string1 empty");
   // The table is one stop for Tab.
   await expect(table.locator("[tabindex='0']")).toHaveCount(1);
   await table.locator("[tabindex='0']").focus();
@@ -105,6 +106,32 @@ test("the table of records is worked with from the keyboard", async ({ page, dem
   await expect(table.getByRole("button", { name: /^Follow record/ })).toHaveCount(2);
   await page.keyboard.press("Tab");
   await accessible(page, "a selected value");
+});
+
+test("each column says what the chosen records hold", async ({ page, demo }) => {
+  const asked: string[] = [];
+  page.on("request", (r) => {
+    if (r.url().endsWith("/trial/ask")) asked.push(...Object.keys(r.postDataJSON().ask));
+  });
+  await open(page, demo);
+  await expect(button(page, "Break down by order_id: all different")).toBeVisible();
+  await expect(button(page, "Break down by product_code: 3 values")).toBeVisible();
+  await expect(button(page, "Break down by category: 1 empty")).toBeVisible();
+  // One question for all of them, and none about a breakdown nobody opened.
+  expect(asked.filter((q) => q === "columns")).toHaveLength(1);
+  expect(asked).not.toContain("groups");
+  await page.getByRole("region", { name: "Journeys" }).getByRole("button", { name: /matched to fulfilled/ }).click();
+  await expect(button(page, "Break down by product_code: 2 values")).toBeVisible();
+  // The heading leads there from the keyboard too, and the same way back.
+  const heading = details(page).getByRole("columnheader", { name: /^product_code/ });
+  await heading.focus();
+  await button(page, "Break down by product_code").click();
+  const bars = details(page).locator(".breakdown > button");
+  await expect(bars).toHaveCount(2);
+  await expect(bars.first()).toContainText(/PROD-B.*2.*67%/);
+  await accessible(page, "a breakdown");
+  await button(page, "Close the breakdown").click();
+  await expect(bars).toHaveCount(0);
 });
 
 test("fields without a column stay chosen while one record is looked at", async ({ page, demo }) => {

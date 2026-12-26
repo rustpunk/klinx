@@ -2,10 +2,10 @@
 // and a first field that stay in view, fields to hide and widen, and the keyboard.
 import { useEffect, useRef, useState } from "react";
 import type { CSSProperties, FocusEvent, KeyboardEvent, PointerEvent as Pressed } from "react";
-import type { Cell, Counted, Row, Rows } from "./api";
+import type { Cell, Column as Held, Columns, Counted, Row, Rows } from "./api";
 import type { Filter } from "./Details";
 import { useGlide } from "./motion";
-import { count, isDigits, isProblem, isQuiet, outcome, show, unit } from "./words";
+import { count, isDigits, isProblem, isQuiet, outcome, share, show, unit } from "./words";
 
 const MOST_COLUMNS = 60;
 const NARROWEST = 72;
@@ -68,12 +68,39 @@ function about(cell: Cell, type?: string) {
   ].filter(Boolean).join(" · ");
 }
 
+function sayHeld({ distinct, empty }: Held, total: number) {
+  if (empty) return `${count(empty)} empty`;
+  if (distinct === total && total > 1) return "all different";
+  return `${count(distinct)} ${distinct === 1 ? "value" : "values"}`;
+}
+
+const PARTS = 8;
+
+/** What a field holds: its values as parts of a bar where they are few, and in words. */
+function Holds({ name, held, total, open, onOpen }: { name: string; held?: Held; total: number; open: boolean; onOpen: () => void }) {
+  if (!held) return <span className="holds" aria-hidden="true" />;
+  const parts = held.top?.slice(0, PARTS);
+  const others = held.top?.slice(PARTS).reduce((n, t) => n + t.count, 0);
+  return (
+    <button className="holds" tabIndex={-1} aria-pressed={open} aria-label={`Break down by ${name}: ${sayHeld(held, total)}`} onClick={onOpen}>
+      <span className={`parts ${parts ? "" : "many"}`} aria-hidden="true">
+        {parts?.map((t) => <i key={show(t.value)} className={isQuiet(t.value) ? "none" : ""} style={{ flexGrow: t.count }} />)}
+        {!!others && <i className="others" style={{ flexGrow: others }} />}
+      </span>
+      <small>{sayHeld(held, total)}</small>
+    </button>
+  );
+}
+
 export function Grid({
   keys,
   data,
   counted,
   stage,
   types,
+  summary,
+  by,
+  onBy,
   order,
   onSort,
   onFilter,
@@ -87,6 +114,11 @@ export function Grid({
   counted: Counted;
   stage: string;
   types: Map<string, string | undefined>;
+  /** What each field holds, once it is known. */
+  summary?: Columns;
+  /** The field that the records are broken down by. */
+  by: string | null;
+  onBy: (field: string) => void;
   order: { field: string; descending: boolean } | null;
   onSort: (field: string) => void;
   onFilter: (f: Filter) => void;
@@ -131,6 +163,10 @@ export function Grid({
   const spot = here && spots[here.col];
   const record = here && data.rows[here.row];
   const cell = record && typeof spot === "object" ? record.cells[spot.at] : undefined;
+
+  const held = new Map(summary?.columns.map((c) => [c.field, c]));
+  const selected = typeof spot === "object" ? held.get(spot.name) : undefined;
+  const known = cell !== undefined && summary ? selected?.top?.find((t) => show(t.value) === show(cell))?.count : undefined;
 
   const select = (r: number, c: number) => {
     setTold("");
@@ -288,6 +324,7 @@ export function Grid({
                         {fresh.has(s.name) && <em>new </em>}
                         {types.get(s.name)}
                       </small>
+                      <Holds name={s.name} held={held.get(s.name)} total={summary?.total ?? 0} open={by === s.name} onOpen={() => (go(-1, c), onBy(s.name))} />
                       <span className="grip" aria-hidden="true" title="Drag to change the width. Double-click to fit the values" onPointerDown={(e) => drag(e, s.name)} onDoubleClick={() => fit(s)} />
                     </th>
                   ),
@@ -343,7 +380,12 @@ export function Grid({
           <p className="cell-says" aria-live="polite">
             {cell !== undefined && typeof spot === "object" ? (
               <>
-                <span className="code">{spot.name}</span> <span className="is">{isQuiet(cell) ? EMPTY[show(cell)] : show(cell)}</span> <small>{about(cell, types.get(spot.name))}</small>
+                <span className="code">{spot.name}</span> <span className="is">{isQuiet(cell) ? EMPTY[show(cell)] : show(cell)}</span> <small>{[about(cell, types.get(spot.name)), known !== undefined && `in ${count(known)} of ${count(summary!.total)}, ${share(known, summary!.total)}`].filter(Boolean).join(" · ")}</small>
+              </>
+            ) : selected && typeof spot === "object" ? (
+              <>
+                <span className="code">{spot.name}</span> {sayHeld(selected, summary!.total)}
+                <small>Enter sorts. Shift with the left or right arrow key changes the width.</small>
               </>
             ) : (
               <span className="hint">
@@ -355,6 +397,11 @@ export function Grid({
               </span>
             )}
           </p>
+          {selected && !record && (
+            <button className="link" onClick={() => onBy(selected.field)}>
+              {by === selected.field ? "Close the breakdown" : `Break down by ${selected.field}`}
+            </button>
+          )}
           {cell !== undefined && typeof spot === "object" && (
             <span className="row">
               <button className="link" onClick={() => same(spot, cell)}>
