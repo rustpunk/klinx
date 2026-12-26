@@ -191,7 +191,10 @@ export type Trip = "none" | "under way" | "over";
 
 /** `drawn` is called after each picture. */
 export function scene(canvas: HTMLCanvasElement, colours: Colours, calm: () => boolean, drawn: (trip: Trip) => void) {
-  const gl = canvas.getContext("webgl2", { antialias: true, alpha: false, powerPreference: "low-power" });
+  const wish = { antialias: true, alpha: false, powerPreference: "low-power" } as const;
+  const chip = canvas.getContext("webgl2", { ...wish, failIfMajorPerformanceCaveat: true });
+  // Without a graphics chip the processor draws, which takes far longer. Then it gets a coarser picture.
+  const gl = chip ?? canvas.getContext("webgl2", { ...wish, antialias: false });
   if (!gl) return;
   const picture = build(gl, BAR, LIGHT);
   const halo = build(gl, BAR, HALO);
@@ -254,7 +257,7 @@ export function scene(canvas: HTMLCanvasElement, colours: Colours, calm: () => b
   let glow: Target[] = [];
   let found: Target | undefined;
 
-  let [width, height, ratio, most] = [0, 0, 1, 1.75];
+  let [width, height, ratio, most] = [0, 0, 1, chip ? 1.75 : 1];
   let cam: Camera = { x: 0, z: 0, zoom: 50, around: 0, tilt: 1, left: 0, top: 0 };
   let list: Solid[] = [];
   /** Solids that are no longer wanted, on their way to nothing. */
@@ -417,17 +420,21 @@ export function scene(canvas: HTMLCanvasElement, colours: Colours, calm: () => b
 
   /** A slow machine gets fewer pixels before it gets fewer pictures. */
   function pace(took: number) {
-    slow = took > 22 ? slow + 1 : Math.max(0, slow - 1);
-    if (slow <= 14 || most <= 1) return;
-    most = Math.max(1, Math.min(most, ratio) * 0.8);
+    // Without a graphics chip a picture can take a tenth of a second, and then even fewer pixels are better.
+    const least = took > 60 ? 0.6 : 1;
+    slow = took > 60 ? slow + 5 : took > 22 ? slow + 1 : Math.max(0, slow - 1);
+    if (slow <= 14 || Math.min(most, ratio) <= least) return;
+    most = Math.max(least, Math.min(most, ratio) * 0.8);
     slow = 0;
     resize(width, height);
   }
   function tick(time: number) {
     asked = 0;
-    if (time - before < 120) pace(time - before);
+    // While a hand moves the picture each one is asked for on its own, so those count as well.
+    if (last || time - before < 120) pace(time - before);
     before = time;
-    const passed = last ? Math.min(0.05, (time - last) / 1000) : 0.016;
+    // By the clock, so that a slow machine skips pictures and nothing takes longer.
+    const passed = last ? Math.min(0.4, (time - last) / 1000) : 0.016;
     last = time;
     let more = false;
     const part = calm() ? 1 : 1 - Math.exp(-passed * 11);
@@ -483,7 +490,7 @@ export function scene(canvas: HTMLCanvasElement, colours: Colours, calm: () => b
     ratio = Math.min(devicePixelRatio || 1, small ? 1.5 : most, most);
     [canvas.width, canvas.height] = [Math.round(w * ratio), Math.round(h * ratio)];
     for (const t of [...glow, found]) drop(t);
-    const size = (v: number) => Math.max(64, Math.round(v / (small ? 3 : 2)));
+    const size = (v: number) => Math.max(64, Math.round(v / (small || !chip ? 3 : 2)));
     glow = [target(size(w), size(h), true), target(size(w), size(h), true)];
     found = target(w, h, true);
     dirty = false;

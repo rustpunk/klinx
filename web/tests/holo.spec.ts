@@ -143,6 +143,7 @@ test("names keep off the blocks and off each other", () => {
 });
 
 test("a step opens beside the picture, and a way in the key shows its records", async ({ page, demo }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
   await open(page, demo);
   await expect(tag(page, "product_lookup")).toHaveAttribute("aria-pressed", "true");
   await tag(page, "orders").click();
@@ -201,6 +202,8 @@ test("a failed run keeps every step in the picture", async ({ page, demo }) => {
 });
 
 test("after an edit each step says how many more or fewer records leave it", async ({ page, demo }) => {
+  // The processor draws every picture of the movement here, beside three other tests.
+  test.slow();
   await open(page, demo);
   await button(page, "YAML").click();
   const line = page.locator(".cm-line", { hasText: "priority_report: 'priority_level" });
