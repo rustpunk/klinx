@@ -13,7 +13,7 @@ import { pointing } from "./pointed";
 import { Original } from "./parts";
 import { Strands } from "./Strands";
 import { draw } from "./strands";
-import { LOST, absent, answered, became, count, does, doubled, doubt, isProblem, isQuiet, show, repeated, tally } from "./words";
+import { typeOf, LOST, absent, answered, became, count, does, doubled, doubt, isProblem, isQuiet, show, repeated, tally } from "./words";
 
 const LANE = 18;
 const x = (lane: number) => 17 + lane * LANE;
@@ -284,7 +284,7 @@ export function Steps({
                   <div className="stage-head">
                     <button className="stage-name" aria-pressed={on} onClick={() => select(s)} onKeyDown={(e) => move(e, i)}>
                       <span>
-                        <strong>{s.name}</strong>
+                        <strong>{s.name}</strong> <span className="step-type">{typeOf(s)}</span>
                         {mark?.changed && <em>{mark.changed}</em>}
                       </span>
                       <small>{does(s, pipeline)}</small>

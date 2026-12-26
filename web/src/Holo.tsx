@@ -13,7 +13,7 @@ import type { Solid } from "./solids";
 import type { Mark } from "./Steps";
 import { settle, shadow } from "./tags";
 import type { Tag } from "./tags";
-import { broke, count, doubled, doubt, list, outcome, tally } from "./words";
+import { typeOf, broke, count, doubled, doubt, list, outcome, tally } from "./words";
 
 const COLOURS = ["--light", "--light-1", "--light-2", "--light-3", "--light-4", "--light-5", "--light-side", "--light-out", "--light-unmatched", "--light-stopped"];
 /** Below this width there is room for fewer names, and long pipelines may run downwards. */
@@ -606,6 +606,7 @@ export default function Holo({
                     </strong>
                   )}
                   {by !== 0 && <em>{by > 0 ? "+" : "−"}{count(Math.abs(by))}</em>}
+                  {s.name === selected && <small>{typeOf(s)}</small>}
                   {state && <small>{state}</small>}
                   {from.length > 0 && <span className="visually-hidden">. After {list(from)}</span>}
                 </>,

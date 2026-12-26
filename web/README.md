@@ -42,6 +42,7 @@ npm test        # editing rules, then every screen against the real server
 | `Inside.tsx` | What happens inside shared steps: the steps of one call with the same views, and the way back out |
 | `lineage.ts` | The way of one field through the whole pipeline |
 | `StageForm.tsx`, `AddStep.tsx` | Forms for one stage and for a new one |
+| `FileSettings.tsx` | The format of a file and the settings that each format has, for inputs and outputs |
 | `Formula.tsx` | The box for an expression: fields to insert, ways to begin, and what it gives for the test data before it is applied |
 | `faults.ts` | What a message of the engine means, in plain words |
 | `fields.ts` | The fields of each step while a draft has a problem, from the last version that compiled and what the text changed since |
@@ -49,7 +50,7 @@ npm test        # editing rules, then every screen against the real server
 | `outputs.ts` | The formats an output can write, and the settings each one needs |
 | `ChannelCheck.tsx` | Checking a draft for many channels, a part at a time |
 | `Channels.tsx`, `overlay.ts` | Choosing, adding and changing a channel, and edits to the text of its file |
-| `SchemaBench.tsx`, `SchemaFields.tsx`, `schemas.ts` | A shared schema file, its fields, and what a change does to the pipelines that use it |
+| `SchemaBench.tsx`, `SchemaFields.tsx`, `schemas.ts` | The fields of a file by how it is read (by name, place or order, or for each kind of record), and a shared schema file with what a change does to the pipelines that use it |
 | `renames.ts` | Where a renamed field is used in a pipeline |
 | `suggest.ts` | Which fields, settings and steps can stand at a place in the YAML, for the names offered while someone types |
 | `YamlPane.tsx` | The YAML, with each stage's counts above it, problems below their line, and what a field is under the pointer |

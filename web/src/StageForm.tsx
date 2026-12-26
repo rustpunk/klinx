@@ -7,7 +7,8 @@ import { Formula } from "./Formula";
 import type { Try } from "./Formula";
 import { note, option, removable, remove, setting } from "./edits";
 import type { Edit } from "./edits";
-import { SourceFields } from "./SchemaFields";
+import { FileSettings, Format, covered } from "./FileSettings";
+import { PLACES, SchemaFields, SourceFields } from "./SchemaFields";
 import type { Schemas, Shared } from "./schemas";
 import { KINDS } from "./outputs";
 import { MOST_BYTES, contentOf } from "./start";
@@ -15,7 +16,7 @@ import { Entry, Line, Pick, usePanel } from "./parts";
 import { apart, crowded, driver, following, matches, nameable, rename, sets, setStatement, statements } from "./pipeline";
 import type { Pipeline, Setting, Stage, Statement } from "./pipeline";
 import type { Data } from "./host";
-import { addValue, at, dropValue, setKey, setLiteral, setScalar, stated, string, strings } from "./yaml";
+import { addValue, at, dropValue, setLiteral, setScalar, stated, string, strings } from "./yaml";
 import type { Scalar, Yaml } from "./yaml";
 import { count, list, namesFile } from "./words";
 
@@ -368,9 +369,7 @@ function Source(props: FormProps) {
   const { pipeline, stage, text, onEdit, onData, mine, assigned, used, counted, stale } = props;
   const [problem, setProblem] = useState("");
   const own = mine[stage.name];
-  const csv = string(stage.config, "type") === "csv";
-  const options = at(stage.config, "options");
-  const header = string(options, "has_header");
+  const rows = at(stage.config, "split_to_rows");
   const paths = strings(at(stage.config, "paths"));
   const pattern = !!at(stage.config, "regex");
   const several = paths.length > 1 || !!at(stage.config, "glob") || pattern;
@@ -443,19 +442,25 @@ function Source(props: FormProps) {
           </ul>
         </Line>
       )}
-      {csv && header !== undefined && options?.kind === "map" && (
-        <Line label="First row">
-          <Pick
-            label="First row"
-            value={header}
-            options={[
-              ["true", "holds the field names"],
-              ["false", "is a record"],
-            ]}
-            onChange={(v) => onEdit(setKey(text, options, "has_header", v))}
-          />
-        </Line>
-      )}
+      <Format config={stage.config} />
+      <FileSettings {...props} />
+      {rows?.kind === "seq" &&
+        rows.items.map(({ value }) => {
+          const [field, position] = [string(value, "field"), string(value, "position_column")];
+          return (
+            field && (
+              <p key={field} className="hint">
+                Each value in <span className="code">{field}</span> gives a record of its own
+                {position && (
+                  <>
+                    , numbered in <span className="code">{position}</span>
+                  </>
+                )}
+                .
+              </p>
+            )
+          );
+        })}
       <SourceFields config={stage.config} text={text} onEdit={(next, field) => onEdit(next, undefined, field === undefined ? undefined : removed(field, props.uses(field)))} schemas={props.schemas} folder={props.folder} shared={props.shared} />
     </>
   );
@@ -666,13 +671,13 @@ function Split(props: FormProps & { settings: Setting[] }) {
 }
 
 /** Every plain value under a step's settings, for kinds with no own form. */
-function Plain({ props, skip }: { props: FormProps; skip: readonly string[] }) {
+function Plain({ props, skip, known = [] }: { props: FormProps; skip: readonly string[]; /** Settings of the file that are shown elsewhere. */ known?: readonly string[] }) {
   const { stage, text, onEdit } = props;
   const found: { path: string; node: Scalar }[] = [];
   const walk = (node: Yaml | null | undefined, path: string[]) => {
     if (node?.kind === "scalar") found.push({ path: path.join(" › "), node });
     if (node?.kind === "map")
-      for (const p of node.pairs) if (path.length || !skip.includes(p.key)) walk(p.value, [...path, p.key.replaceAll("_", " ")]);
+      for (const p of node.pairs) if (path.length ? path.length > 1 || path[0] !== "options" || !known.includes(p.key) : !skip.includes(p.key)) walk(p.value, [...path, p.key.replaceAll("_", " ")]);
     if (node?.kind === "seq")
       node.items.forEach((i, n) => walk(i.value, [...path.slice(0, -1), `${path.at(-1)} ${string(i.value, "name") ?? n + 1}`]));
   };
@@ -716,7 +721,7 @@ function Shared({ props, setting: s }: { props: FormProps; setting: Setting }) {
 }
 
 const OWN = {
-  source: ["name", "type", "path", "glob", "schema", "options"],
+  source: ["name", "type", "path", "glob", "schema"],
   transform: ["cxl"],
   aggregate: ["cxl", "group_by"],
   route: ["conditions", "default", "mode"],
@@ -733,7 +738,14 @@ export function StageForm(props: FormProps) {
   const { all, put } = useCxl(props);
   const filters = all.filter((s) => s.word === "filter");
   const arriving = fieldsOf(stage.inputs[0]?.stage ?? "");
-  const hasMore = stage.config?.pairs.some((p) => !OWN[stage.kind]?.includes(p.key));
+  const format = string(stage.config, "type");
+  const known = covered(stage.kind, format);
+  const options = at(stage.config, "options");
+  const list = at(stage.config, "schema");
+  // A layout has a table of its own, so that its places can be seen.
+  const placed = stage.kind === "sink" && format === "fixed_width" && list?.kind === "seq" ? list : undefined;
+  const skip = [...(OWN[stage.kind] ?? []), ...(placed ? ["schema"] : [])];
+  const hasMore = stage.config?.pairs.some((p) => (p.key === "options" && options?.kind === "map" ? options.pairs.some((o) => !known.includes(o.key)) : !skip.includes(p.key)));
   return (
     <div className="form">
       {stage.locked && <Beyond what="The settings of this step are" onYaml={props.onYaml} />}
@@ -771,7 +783,15 @@ export function StageForm(props: FormProps) {
         <>
           <TextOption props={props} name="path" label="Real runs write" />
           <FileKind {...props} />
+          <FileSettings {...props} />
           <Written {...props} />
+          {placed && (
+            <div className="stack">
+              <h3>Places in a line</h3>
+              <p className="hint">{PLACES}</p>
+              <SchemaFields schema={placed} text={text} onEdit={(next) => onEdit(next)} finds="place" />
+            </div>
+          )}
           <p className="hint">This test does not write the file, and cannot check that a real run finds its folder.</p>
         </>
       )}
@@ -779,12 +799,12 @@ export function StageForm(props: FormProps) {
         <FieldList props={props} name="partition_by" label="Records with the same" fields={arriving} />
       )}
       {!OWN[stage.kind] || stage.kind === "reshape" || stage.kind === "cull" ? (
-        <Plain props={props} skip={OWN[stage.kind] ?? []} />
+        <Plain props={props} skip={skip} />
       ) : hasMore ? (
         <details>
           <summary>Other settings</summary>
           <div className="stack">
-            <Plain props={props} skip={OWN[stage.kind]!} />
+            <Plain props={props} skip={skip} known={known} />
           </div>
         </details>
       ) : null}

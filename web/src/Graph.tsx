@@ -9,7 +9,7 @@ import type { Path, Pin } from "./lineage";
 import { calm } from "./motion";
 import type { Pipeline, Stage } from "./pipeline";
 import type { Mark } from "./Steps";
-import { LOST, absent, broke, count, does, doubt, hasProblem, isProblem, list, doubled, tally } from "./words";
+import { typeOf, LOST, absent, broke, count, does, doubt, hasProblem, isProblem, list, doubled, tally } from "./words";
 
 const ROW = 28;
 const TALL = 44;
@@ -125,7 +125,7 @@ export function Graph({
       const c = counted.get(stage.name);
       const mark = marks.get(stage.name);
       const lost = filtered && c?.followed === false;
-      const about = mark?.idle ?? does(stage, pipeline);
+      const about = `${typeOf(stage)} · ${mark?.idle ?? does(stage, pipeline)}`;
       const said: Card["said"] = [];
       const say = (text: string, bad: boolean, most: number) => said.push({ text, bad, height: far ? 0 : room(text, most) });
       if (mark?.problem) say(mark.problem, true, 4);

@@ -6,8 +6,8 @@ import type { Host, Opened } from "./host";
 import type { Edit } from "./edits";
 import { read } from "./pipeline";
 import type { Stage } from "./pipeline";
-import { at, contentEnd, pair, parse, repeated, scalar, string } from "./yaml";
-import type { Mapping, Sequence, Yaml } from "./yaml";
+import { at, contentEnd, insertPair, pair, parse, removePair, repeated, scalar, setKey, setScalar, string } from "./yaml";
+import type { Mapping, Scalar, Sequence, Yaml } from "./yaml";
 
 /** The text of each file, by the name that a step uses for its fields, or by the
  * path of shared steps from the folder of the pipeline. */
@@ -33,10 +33,26 @@ export function sharedFile(stage?: Stage, by = "") {
   return use?.startsWith("./") ? located(by.split("/").slice(0, -1).join("/") || undefined, use) : undefined;
 }
 
-/** Each field in a list of them, with a type if it is written plainly. */
-export const fieldList = (schema: Yaml | null | undefined) =>
+/** One kind of record in a file that holds several. */
+export type RecordKind = { id: string; tag?: Scalar; node: Mapping; columns?: Sequence };
+
+/** The kinds of record that a list of fields tells apart, if it does. */
+export const recordKinds = (schema: Yaml | null | undefined): RecordKind[] | undefined => {
+  const records = at(schema, "records");
+  if (records?.kind !== "seq") return;
+  return records.items.flatMap(({ value: node }) => {
+    const id = string(node, "id");
+    const [tag, columns] = [at(node, "tag"), at(node, "columns")];
+    return node?.kind === "map" && id !== undefined ? [{ id, node, tag: tag?.kind === "scalar" ? tag : undefined, columns: columns?.kind === "seq" ? columns : undefined }] : [];
+  });
+};
+
+/** Each field in a list of them, with a type if it is written plainly. A file
+ * with several kinds of record gives all of their fields, after the one that
+ * Clinker adds to tell them apart. */
+export const fieldList = (schema: Yaml | null | undefined): { name: string; type?: string }[] =>
   schema?.kind !== "seq"
-    ? []
+    ? recordKinds(schema)?.reduce<{ name: string; type?: string }[]>((all, { columns }) => [...all, ...fieldList(columns).filter((f) => !all.some((a) => a.name === f.name))], [{ name: "record_type", type: "string" }]) ?? []
     : schema.items.flatMap((i) => {
         const name = string(i.value, "name");
         const type = string(i.value, "type") ?? string(i.value, "type", "nullable");
@@ -202,4 +218,75 @@ export function setEmpty(text: string, item: Yaml | null | undefined, allowed: b
   if (allowed && whole?.kind === "scalar") return `${text.slice(0, whole.from)}{ nullable: ${text.slice(whole.from, whole.to)} }${text.slice(whole.to)}`;
   if (!allowed && whole?.kind === "map" && whole.pairs.length === 1 && inner?.kind === "scalar")
     return `${text.slice(0, text.indexOf(":", pair(item, "type")!.from) + 1)} ${text.slice(inner.from, inner.to)}${text.slice(whole.flow ? whole.to : inner.to)}`;
+}
+
+/** How the fields of a list are found in a record: by a name, by their place in
+ * a line, or by their order. `any` is a list that does not say. */
+export type Finds = "name" | "place" | "order" | "any";
+
+/** How a file is read decides how its fields are found. */
+export function findsBy(config: Mapping | undefined, format: string | undefined, schema: Yaml | null | undefined): Finds {
+  if (format === "fixed_width") return "place";
+  if (format === "json" || format === "xml") return "name";
+  if (format !== "csv") return "any";
+  return recordKinds(schema) || string(config, "options", "has_header") === "false" ? "order" : "name";
+}
+
+const whole = (node: Yaml | null | undefined, key: string) => {
+  const value = string(node, key);
+  return value !== undefined && /^\d+$/.test(value) ? Number(value) : undefined;
+};
+
+/** The first byte of each field in a line and how many it takes up. One that
+ * names no start follows the field before it. */
+export function placesOf(list: Sequence) {
+  let next: number | undefined = 0;
+  return list.items.map(({ value }) => {
+    const start = pair(value, "start") ? whole(value, "start") : next;
+    const end = whole(value, "end");
+    const width = whole(value, "width") ?? (start !== undefined && end !== undefined && end > start ? end - start : undefined);
+    next = start !== undefined && width !== undefined ? start + width : undefined;
+    return { start, width };
+  });
+}
+
+/** Move a field to another place in the line, or make it longer or shorter. */
+export function setPlace(text: string, item: Mapping, place: { start: number; width: number }): Edit {
+  const wanted: [string, number][] = [["start", place.start], pair(item, "end") ? ["end", place.start + place.width] : ["width", place.width]];
+  // From the end, so that the places of the others stay right.
+  const changes = wanted.filter(([key, to]) => whole(item, key) !== to).sort(([a], [b]) => (pair(item, b)?.from ?? Infinity) - (pair(item, a)?.from ?? Infinity));
+  return changes.reduce<Edit>((now, [key, to]) => (now === undefined ? undefined : setKey(now, item, key, String(to))), text);
+}
+
+/** Give a field another name or read it from another one in the file. Klinx
+ * writes the name in the file only where it differs. */
+export function setNames(text: string, item: Mapping, name: string, inFile: string): Edit {
+  const now = at(item, "name");
+  const file = pair(item, "source_name");
+  if (now?.kind !== "scalar") return;
+  const named = (t: string) => (name === now.value ? t : setScalar(t, now, name, true));
+  const filed = (t: string): Edit => {
+    const said = file?.value;
+    if (file && said?.kind !== "scalar") return;
+    if (inFile === name) return file ? removePair(t, item, "source_name") : t;
+    return said?.kind === "scalar" ? setScalar(t, said, inFile, true) : insertPair(t, item, `source_name: ${scalar(inFile, true)}`);
+  };
+  if (file && file.from < now.from) return filed(named(text));
+  const first = filed(text);
+  return first === undefined ? undefined : named(first);
+}
+
+/** Set one of the settings of a file, or leave it to Clinker again. */
+export function setOption(text: string, config: Mapping, key: string, value: string | undefined): Edit {
+  const options = pair(config, "options");
+  const map = options?.value;
+  if (value === undefined) {
+    if (map?.kind !== "map" || !pair(map, key)) return text;
+    return map.pairs.length > 1 ? removePair(text, map, key) : removePair(text, config, "options");
+  }
+  const asText = !/^(has_header|pretty|max_elements|max_fields)$/.test(key);
+  if (map?.kind === "map") return setKey(text, map, key, value, asText);
+  if (options) return;
+  const entry = `${key}: ${scalar(value, asText)}`;
+  return insertPair(text, config, config.flow ? `options: { ${entry} }` : `options:\n  ${entry}`);
 }

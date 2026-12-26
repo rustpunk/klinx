@@ -513,3 +513,12 @@ Klinx and Dioxus Desktop share rfd 0.17.2 with XDG portal support on Linux. This
 - A composition opens as a view of its own with the way to it above, in Steps, Graph and 3D. Its steps can be read there and not edited, because the same file can be used by other pipelines.
 - Rejected rows name a step inside a composition with its calls, as `transform:clean.normalize_names`. The labels that Klinx reads are those of the engine from this pin on.
 - **All eight Clinker crates are pinned to `da29b5ae4`** (was `1f8f14b99`). A group whose total cannot be worked out is now a rejected group under `strategy: continue`, and no longer ends the run.
+
+## 2026-12-26 — A form for each file format
+
+- The form of a source or an output shows the settings that its format has (`web/src/FileSettings.tsx`). A setting with a line there leaves "Other settings" (`covered()`), and one without stays in it, so none is hidden. The default shown is the one the engine uses when the file says nothing.
+- How a file is read decides how its fields are found (`findsBy()` in `web/src/schemas.ts`): by name, by place in a line, or by order. A CSV file without field names and one with several kinds of record go by order.
+- A field that gets another name keeps reading the same value, because the edit adds `source_name` with the old one. It takes `source_name` out again when both are the same. A shared list of fields does not do this, as several formats can use it.
+- Places in a line count from 1 on the screen and from 0 in the YAML. `placesOf()` follows the engine: a field without `start` begins after the one before it.
+- A schema with `records` is shown as one list for each kind. A name that another setting of the file uses (`discriminator`, `structure`, `split_to_rows`) can only be changed in the YAML, because one edit would have to change both.
+- `typeOf()` in `web/src/words.ts` gives the type of a step in the word of the YAML. Steps, Graph and the form show it, and 3D for the selected step only. The graph leaves it out when the whole pipeline is shown.

@@ -29,7 +29,7 @@ import { Original, Pick, Tabs } from "./parts";
 import { PickFile } from "./PickFile";
 import { read, replaced, sameFile, stepless } from "./pipeline";
 import type { Stage } from "./pipeline";
-import { fieldList, fieldsIn, schemaFile, useSchemas } from "./schemas";
+import { fieldList, fieldsIn, recordKinds, schemaFile, useSchemas } from "./schemas";
 import type { Shared } from "./schemas";
 import { source, stepName } from "./start";
 import { Steps } from "./Steps";
@@ -37,7 +37,7 @@ import type { Mark } from "./Steps";
 import { useDraft } from "./useDraft";
 import { useAnswer, useCompiled, useRuns } from "./useRuns";
 import type { Inputs } from "./useRuns";
-import { answered, chosen, again, count, does, fails, hasProblem, list, outcome, place, rejection, repeated, show as shownAs, sure, tell, whole } from "./words";
+import { typeOf, answered, chosen, again, count, does, fails, hasProblem, list, outcome, place, rejection, repeated, show as shownAs, sure, tell, whole } from "./words";
 import { YamlPane, units } from "./YamlPane";
 import type { Problem } from "./YamlPane";
 import { at } from "./yaml";
@@ -284,7 +284,7 @@ export function Workbench({
     const plain = (fields: { name: string; ty?: string }[] = []) => fields.filter((f) => !f.name.startsWith("$")).map((f) => ({ name: f.name, type: f.ty }));
     const listed = (stage: Stage) => {
       const schema = at(stage.config, "schema");
-      if (schema?.kind === "seq") return fieldList(schema);
+      if (schema?.kind === "seq" || recordKinds(schema)) return fieldList(schema);
       const file = schemaFile(stage);
       return file && schemas?.[file] ? fieldsIn(schemas[file]) : undefined;
     };
@@ -632,7 +632,11 @@ export function Workbench({
           <LookInside name={stage.name} onOpen={() => enter([stage.name])} />
         </div>
       )}
-      {part === "form" && view !== "steps" && <h2>{stage.name}</h2>}
+      {part === "form" && view !== "steps" && (
+        <h2>
+          {stage.name} <span className="step-type">{typeOf(stage)}</span>
+        </h2>
+      )}
       {view !== "steps" && wrong?.problem && (
         <div className="stage-problem">
           {wrong.problem}
