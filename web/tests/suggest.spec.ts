@@ -87,6 +87,9 @@ test("a place in the text is offered the names that can stand there", () => {
   // Steps, without those that already read from this one.
   expect(after("name: clean\n    description: |\n      input: s\n    input: ", "s")).toEqual(["sales", "shops"]);
   expect(after("a: ", "s")).toEqual(["sales", "shops", "clean", "split.big", "split.small"]);
+  // A name that is complete is left as it is, that of a split too.
+  expect(after("a: ", "spli")).toContain("split.big");
+  for (const typed of ["split", "split.big", "shops"]) expect(after("a: ", typed), typed).toBeUndefined();
 });
 
 test("nothing is offered where a name would be wrong", () => {

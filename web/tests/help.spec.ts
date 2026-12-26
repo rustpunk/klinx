@@ -40,6 +40,10 @@ test("messages of the engine are said in plain words", () => {
   expect(says("E304 combine \"find\" where-clause references unknown field `orders.nope`")).toBe("find matches records by orders.nope, which does not arrive there.");
   expect(says("E308 combine \"find\" cxl body references unknown field `orders.sum`")).toBe("find uses orders.sum, which does not arrive there.");
   expect(says(`E004 node "a" input "b" references an undeclared node`)).toBe("a reads from b, which is not in this pipeline.");
+  const lost = fault(`E004 at line 53: combine "find" input 'shops' references undeclared upstream "shosp"`);
+  expect(lost.says).toBe("find reads from shosp, which is not in this pipeline.");
+  const file = `nodes:\n  - type: combine\n    name: find\n    input:\n      shosp: sales\n      shops: shosp\n    config: {}\n`;
+  expect(namedAt(file, read(file)!.stages[0], lost)).toBe(file.lastIndexOf("shosp"));
   expect(says("YAML parse error: error: line 56 column 14: unknown variant `frist`, expected one of `first`, `all`, `collect`")).toBe("Line 56: frist cannot be used here. Use first, all or collect.");
   // A rule inside a step has a name of its own there.
   expect(fault(`E203 CXL name resolution failed in "tidy:big:drop_group_when": unresolved identifier 'nope'`).step).toBe("tidy");

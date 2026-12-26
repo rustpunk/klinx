@@ -185,7 +185,8 @@ export function offers(before: string, pipeline: Pipeline, fieldsOf: (step: stri
     const own = step ?? (place.step === undefined ? pipeline.stages.find((s) => s.index === place.index) : undefined);
     const after = new Set(own && following(pipeline, own.name).map((s) => s.name));
     const steps = pipeline.stages.filter((s) => s !== own && s.kind !== "sink" && !after.has(s.name) && plain(s.name));
-    return answer(whole, steps.flatMap((s) => [...(s.kind === "route" ? [] : [s.name]), ...s.ports.filter(plain).map((p) => `${s.name}.${p}`)].map((name) => ({ name, about: KINDS[s.kind] }))));
+    // The name of a split alone gives the branch called like the step that reads it.
+    return answer(whole, steps.flatMap((s) => [...(s.kind === "route" ? [] : [s.name]), ...s.ports.filter(plain).map((p) => `${s.name}.${p}`)].map((name) => ({ name, about: KINDS[s.kind] }))), pipeline.stages.map((s) => s.name));
   }
   // Files have an order of their own, and a message is told at fixed times.
   if (!step || (kind === "source" && keys.some((k) => APART.has(k) || k === "files")) || (keys.includes("log") && key === "when")) return;

@@ -65,7 +65,7 @@ const expressions = (node: Yaml | null | undefined, inside = false): Scalar[] =>
  * gives that name to a field, or mentions it in a note. */
 export function namedAt(text: string, stage: Stage, { names, steps, any }: Fault): number | undefined {
   if (!names?.length) return;
-  if (steps) return stage.inputs.find((i) => i.stage === names[0])?.at.from;
+  if (steps) return stage.inputs.find((i) => i.stage === names[0] || i.stage === names[0].split(".")[0])?.at.from;
   // Texts and comments keep their length, so that places stay the same.
   const blank = (part: string) => " ".repeat(part.length);
   const word = new RegExp(`(?<![\\w.$])${names[0].replace(/[^\w]/g, "\\$&")}(?!\\w)`, "g");
@@ -128,7 +128,7 @@ export function fault(message: string, arriving: (step: string) => string[] = ()
   const twice = /^composition node .* duplicate node name: "([^"]+)"/.exec(rest)?.[1];
   if (code === "E001" && twice) return { step, says: `Two of the shared steps in ${step} are called ${twice}. Give one of them another name.` };
   if (code === "E001" && step) return { step, says: `Two steps are called ${step}. Give one of them another name.` };
-  const unread = /^node "([^"]+)" input "([^"]+)" references an undeclared node/.exec(rest);
+  const unread = /^node "([^"]+)" input "([^"]+)" references an undeclared node/.exec(rest) ?? /^at line \d+: combine "([^"]+)" input '[^']*' references undeclared upstream "([^"]+)"/.exec(rest);
   if (code === "E004" && unread) return { step: unread[1], names: [unread[2]], steps: true, says: `${unread[1]} reads from ${unread[2]}, which is not in this pipeline.` };
   const choice = /line (\d+) column \d+: unknown variant `([^`]*)`, expected (?:one of )?(.+)$/.exec(line);
   if (choice) return { says: `Line ${choice[1]}: ${choice[2] || "nothing"} cannot be used here. Use ${list(choice[3].replaceAll("`", "").split(/, | or /), "or")}.` };
