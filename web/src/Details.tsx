@@ -1,8 +1,7 @@
 import { useMemo, useRef, useState } from "react";
-import type { Clause, Columns, Counted, Effect, Groups, Outcome, Record_, Row, Rows, Totals, Trial } from "./api";
+import type { Clause, Columns, Counted, Effect, From, Groups, Named as Found, Outcome, Record_, Row, Rows, Totals, Trial } from "./api";
 import { diff } from "./diff";
 import { Grid, Waiting } from "./Grid";
-import type { Shape } from "./Grid";
 import { Effects } from "./Effects";
 import type { Host, Opened } from "./host";
 import { useGlide } from "./motion";
@@ -13,6 +12,9 @@ import type { Path, Pin, View } from "./lineage";
 import { driver, lookedUp, rewritten, unread } from "./pipeline";
 import type { Pipeline, Stage } from "./pipeline";
 import { Passing, passes } from "./Steps";
+import { Views } from "./Views";
+import { sameRecord } from "./views";
+import type { Order, Table, View as Setup } from "./views";
 import { useAnswer } from "./useRuns";
 import { answered, count, doubt, endedAt, fails, isProblem, isQuiet, list, outcome, share, show, unit } from "./words";
 
@@ -76,33 +78,40 @@ export function consequence(o: Outcome, stage: Stage, { failure, varies }: Total
   if (o.reason === "filter") return `${they} did not fit the rule in ${stage.name}, which does not pass ${them} on.`;
 }
 
-export function Records(props: Shared & { /** The fields of the step in the draft. */ fields: { name: string; type?: string }[]; certain: boolean; stale: boolean; /** Absent where the step cannot be changed. */ onFix?: () => void; onErrors: () => void }) {
-  const { fields, host, opened, trial, stage, counted, certain, stale, filters, onFilter, gone, channel, onFix, onErrors } = props;
+export function Records(props: Shared & { /** The fields of the step in the draft. */ fields: { name: string; type?: string }[]; certain: boolean; stale: boolean; /** Absent where the step cannot be changed. */ onFix?: () => void; onErrors: () => void; table: Table; /** The records that stay at the top. */ held: From[]; onHold: (held: From[]) => void; /** Choose the records of a view. Absent where they cannot be saved. */ onConditions?: (filters: Filter[]) => void }) {
+  const { table, held, onHold, onConditions, fields, host, opened, trial, stage, counted, certain, stale, filters, onFilter, gone, channel, onFix, onErrors } = props;
   const only = useMemo(() => filters.map((f) => f.clause), [filters]);
   const key = JSON.stringify([trial.trial, stage.name, only]);
-  const [long, setLong] = useState(false);
+  const long = !!table.layout.long;
   const size = long ? 50 : 10;
   // The first record shown, which stays in view when the size changes.
   const [page, setPage] = useState({ key, from: 0 });
-  /** Without a field, the order in which the records came. */
-  const [sort, setSort] = useState<{ stage: string; field?: string; descending: boolean }>();
+  /** Without a field, the order in which the records came, or those with a problem first. */
+  const [sort, setSort] = useState<{ stage: string; field?: string; descending: boolean; problems?: boolean }>();
   const [by, setBy] = useState<{ stage: string; field: string }>();
-  const [shape, setShape] = useState<Shape>({ hidden: [], widths: {} });
   // A draft that is not tested yet can have other types than these records.
   const types = useRef(new Map<string, string | undefined>());
   if (!stale) types.current = new Map(fields.map((f) => [f.name, f.type]));
   const at = page.key === key ? Math.floor(page.from / size) : 0;
   const sorted = sort?.stage === stage.name ? sort : undefined;
-  const order = sorted?.field ? { field: sorted.field, descending: sorted.descending } : null;
+  const given = table.view?.order;
+  const usual = given && counted.fields.some((f) => f.name === given.field) ? given : null;
+  const order: Order | null = !sorted ? usual : sorted.field ? { field: sorted.field, descending: sorted.descending } : null;
   const wrong = counted.outcomes.reduce((n, o) => n + (isProblem(o) ? o.shown : 0), 0);
   const kinds = counted.outcomes.filter((o) => isProblem(o) && o.shown).length;
   // Of thousands of records, the few to look at would be on some later page.
-  const first = !sorted && wrong > 0;
+  const first = wrong > 0 && (sorted ? !!sorted.problems : !usual);
   const field = by?.stage === stage.name ? by.field : null;
   const rows = useAnswer<Rows>(host, opened, trial.trial, { rows: { stage: stage.name, sort: order ?? (first ? { problems_first: true } : null), offset: at * size, limit: size } }, only, gone);
   const single = rows.current && rows.value?.total === 1 && filters.length > 0 ? rows.value.rows[0] : undefined;
   const groups = useAnswer<Groups>(host, opened, single || !field ? undefined : trial.trial, { groups: { stage: stage.name, field } }, only, gone);
   const columns = useAnswer<Columns>(host, opened, single ? undefined : trial.trial, { columns: { stage: stage.name } }, only, gone);
+  // Whether they fit the conditions or not, so that others can be held against them.
+  const named = useAnswer<Found>(host, opened, held.length ? trial.trial : undefined, { named: { stage: stage.name, records: held.map(({ of, number }) => ({ of, number })) } }, only, gone);
+  // Another choice of records moves none of them, so they stay until it is answered.
+  const last = useRef<{ trial: string; held: From[]; value: Found }>(undefined);
+  if (named.current && named.value) last.current = { trial: trial.trial, held, value: named.value };
+  const placed = last.current?.trial === trial.trial ? last.current : undefined;
   const data = rows.current || rows.value?.fields.join() === counted.fields.map((f) => f.name).join() ? rows.value : undefined;
   const [head] = headline(counted, data, filters.length > 0, !!trial.failure, certain);
   const shownOutcomes = counted.outcomes.filter((o) => o.shown > 0);
@@ -166,7 +175,7 @@ export function Records(props: Shared & { /** The fields of the step in the draf
       {wrong > 0 && (wrong < data.total || kinds > 1) && (
         <p className="hint">
           {first ? "Those with a problem are listed first. " : order ? `Sorted by ${order.field}. ` : "In the order they came. "}
-          <button className="link" onClick={() => (setSort(first ? { stage: stage.name, descending: false } : undefined), setPage({ key, from: 0 }))}>
+          <button className="link" onClick={() => (setSort({ stage: stage.name, descending: false, problems: !first }), setPage({ key, from: 0 }))}>
             {first ? "List them in the order they came" : "List those with a problem first"}
           </button>
         </p>
@@ -185,12 +194,28 @@ export function Records(props: Shared & { /** The fields of the step in the draf
           onSort={(f) => setSort({ stage: stage.name, field: f, descending: order?.field === f && !order.descending })}
           onFilter={onFilter}
           busy={!rows.current}
-          shape={shape}
-          onShape={setShape}
+          table={table}
+          held={held}
+          onHold={onHold}
+          named={placed?.value.fields.join() === data.fields.join() ? held.map((h) => placed.value.records[placed.held.findIndex((p) => sameRecord(p, h))]) : undefined}
+          views={
+            <Views
+              table={table}
+              // One that this step has no field for stays with the view.
+              order={order ?? (sorted ? undefined : given)}
+              changed={table.changed || (!!table.view && !!sorted && JSON.stringify(order) !== JSON.stringify(given ?? null))}
+              filters={onConditions && filters}
+              onOpen={(view?: Setup) => {
+                table.open(view);
+                setSort(undefined);
+                if (view?.filters) onConditions?.(view.filters);
+              }}
+            />
+          }
         />
       )}
       <Pager at={at} size={size} total={data.total} onPage={(p) => setPage({ key, from: p * size })}>
-        {(long || data.total > size) && <button onClick={() => setLong(!long)}>{long ? "Show 10 at a time" : "Show 50 at a time"}</button>}
+        {(long || data.total > size) && <button onClick={() => table.change((was) => ({ ...was, long: !long }))}>{long ? "Show 10 at a time" : "Show 50 at a time"}</button>}
       </Pager>
     </>
   );

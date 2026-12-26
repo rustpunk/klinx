@@ -224,6 +224,9 @@ export type From = { of: string; kind: string; number: number };
 /** `id` is its place at the stage, for requests and never to be shown. */
 export type Row = { id: number; from: From; outcome: string; cells: Cell[]; value?: string; detail?: string; listed?: boolean };
 export type Rows = { total: number; of: number; fields: string[]; rows: Row[] };
+/** Records asked for by where they started. `found` is how often one is at the
+ * stage, of which the first few are listed, and `chosen` if it fits the conditions. */
+export type Named = { fields: string[]; records: { found: number; chosen: boolean; rows: Row[] }[] };
 /** `of` counts all records of the stage, whichever are chosen. */
 export type Groups = { field: string | null; total: number; of: number; distinct: number; top: { value: Cell; count: number; bad?: number; of: number }[] };
 /** What a field holds among the chosen records. `top` has every value of a field with few. */

@@ -38,6 +38,51 @@ export function usePanel() {
   return { open, setOpen, button };
 }
 
+/** A small panel above its button. A click elsewhere or Escape closes it. */
+export function Pop({ button, label, className = "", children }: { button: ReactNode; label: string; className?: string; children: (close: () => void) => ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const menu = useRef<HTMLDivElement>(null);
+  const way = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: Event) => {
+      // What was pressed can be gone by now.
+      if (!e.composedPath().includes(menu.current!)) setOpen(false);
+    };
+    addEventListener("pointerdown", away);
+    addEventListener("focusin", away);
+    return () => {
+      removeEventListener("pointerdown", away);
+      removeEventListener("focusin", away);
+    };
+  }, [open]);
+  const close = () => {
+    setOpen(false);
+    way.current?.focus();
+  };
+  return (
+    <div
+      ref={menu}
+      className="choose"
+      onKeyDown={(e) => {
+        if (e.key !== "Escape" || !open) return;
+        // Escape would also close what this table is in.
+        e.stopPropagation();
+        close();
+      }}
+    >
+      <button ref={way} aria-expanded={open} onClick={() => setOpen(!open)}>
+        {button}
+      </button>
+      {open && (
+        <div className={`pop ${className}`} role="group" aria-label={label}>
+          {children(close)}
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** A text box that applies its value when the person is done with it. */
 export function Entry({
   label,

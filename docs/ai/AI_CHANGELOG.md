@@ -4,12 +4,21 @@
 
 This file is lightweight architecture/change memory for future agents. It should record durable facts, major changes, and resolved uncertainty. Do not invent past decisions.
 
+## 2026-12-26: Pinned Columns, Pinned Records and Saved Views
+
+- **`useTable` in `web/src/views.ts` holds how the table is set up**, for the whole pipeline and by field name. A name that a step does not have is ignored there and kept for the others.
+- **Pinned records go by `from`**, where they started, because `id` is only a place at one step. `named` in `trial/ask` finds up to 16 of them at a step in one answer, whether they fit the conditions or not. At most five can be pinned.
+- **An edit keeps pinned records of sources and lets go of the others.** The number of a group, and of a record that came into shared steps, can mean another one after an edit. New test data lets go of all.
+- **Pinned columns stay at the left only while 110 px are left for the rest**, which is measured. The table says so when some do not. On a narrow screen none stays unless someone pins it.
+- **A saved view holds** pinned, hidden and widened fields, the order, compact rows, how many records are shown at a time, and conditions on values or outcomes. It never holds one record or a journey. It is in `localStorage` under `klinx-views` with the workspace and path, so it is not shared between browsers or people.
+- **Open question:** whether views should be shared through a file in the workspace.
+
 ## 2026-12-26: The Records of a Step Are a Grid
 
 - **`web/src/Grid.tsx` draws the records of a step** and replaces the table that was in `Details.tsx`. It is one stop for Tab, and the arrow keys move inside it. The selection is a record and a field, not a position, so it stays with its record when the rows are sorted.
 - **A cell holds exactly the text the server sent.** The zeros that line up decimals and the dots that show spaces at either end are drawn by CSS, so copied text is never changed.
 - **`columns` in `trial/ask` describes every field of a step in one answer.** Questions take turns on two places that all visitors share, so the client must not ask one for each field. A breakdown is asked for only when someone opens it.
-- **Hidden fields and widths live in `Records`** and last until another step is opened.
+- **Hidden fields and widths go by field name and stay from step to step.** See the entry on pinned columns and saved views.
 - **Pointing at a number or a journey only shows its lines** (`web/src/pointed.ts`). It asks the server nothing and changes no choice.
 - **The bars of all steps have one scale**, the records of the largest step. Groups and sources that are only looked up have no bar, because their rows are not records going through.
 - **A step lights up when a test changed its totals.** The totals are compared, not the numbers on screen, because a choice of records changes those as well.
@@ -21,7 +30,7 @@ This file is lightweight architecture/change memory for future agents. It should
 - **A pipeline of more than eight steps is shown whole at first** if its names are at least half their size then.
 - **The page above the data is kept low.** From 1281 px the choice of records and the search share one row, `.choosing`, which is the part that stays in view. Rejected, Changes and YAML have headings of their own, so what the test found is there only for screen readers.
 - **A record has one number in every view**, `from.number` of the server: its row at its source, or its place among the groups. `id` is its place at one stage and is never shown.
-- **Compact rows are kept in `localStorage`** under `klinx-compact-rows`. It is the only thing the client stores there. The least height is 24 px, because the numbers are buttons.
+- **Compact rows are kept in `localStorage`** under `klinx-compact-rows`. The least height is 24 px, because the numbers are buttons.
 - **Rejected names look-ups that search several inputs** (`unsaid`), because the engine does not say which records found nothing.
 
 ## 2026-12-25: The Public Demo Runs the Browser Client

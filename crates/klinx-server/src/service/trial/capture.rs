@@ -15,6 +15,8 @@ use journeys::{Ends, Journeys};
 
 const NONE: u32 = u32::MAX;
 const PAGE: usize = 200;
+/// How often one named record is listed at a stage that it reached many times.
+const COPIES: usize = 5;
 /// The most one run may hold. Records that share few fields would otherwise
 /// need far more room here than in the text the engine produced.
 const MOST: usize = 512 * 1024 * 1024;
@@ -313,6 +315,14 @@ enum Op {
     Above,
     Below,
     Empty,
+}
+
+/// A record by where it started, which is the same at every stage.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Name {
+    of: String,
+    number: u64,
 }
 
 #[derive(Deserialize)]
@@ -1741,6 +1751,36 @@ impl Capture {
             .map(|id| self.wire(level, *id, &fields))
             .collect();
         Some(json!({"total": rows.len(), "of": level.events.len(), "fields": fields, "rows": page}))
+    }
+
+    /// Named records as they are at a stage, whether they fit the conditions or
+    /// not. One that several others were joined to can be there more than once.
+    pub(super) fn named(&self, stage: &str, names: &[Name], clauses: &[Clause]) -> Option<Value> {
+        let (at, chosen) = self.chosen(stage, clauses)?;
+        let level = &self.levels[at];
+        let fields = self.shown(level);
+        let mut found = vec![vec![]; names.len()];
+        for id in 0..level.events.len() as u32 {
+            let Some((of, number)) = self.start(level, id) else {
+                continue;
+            };
+            for (name, found) in names.iter().zip(&mut found) {
+                if name.number == number && name.of == of.stage.name {
+                    found.push(id);
+                }
+            }
+        }
+        let records: Vec<_> = (found.iter())
+            .map(|ids| {
+                let rows = ids.iter().take(COPIES);
+                json!({
+                    "found": ids.len(),
+                    "chosen": ids.iter().any(|id| chosen.binary_search(id).is_ok()),
+                    "rows": rows.map(|id| self.wire(level, *id, &fields)).collect::<Vec<_>>(),
+                })
+            })
+            .collect();
+        Some(json!({"fields": fields, "records": records}))
     }
 
     /// Approximate memory held, for the limit over all test runs.

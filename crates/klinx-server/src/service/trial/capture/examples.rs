@@ -93,7 +93,7 @@ impl Capture {
     /// Where a record started, which gives it one number at every step it comes
     /// to: its row at a source, as listed for one with an error, or its place
     /// among the groups. A step whose records cannot be followed back counts its own.
-    pub(super) fn from(&self, level: &Level, id: u32) -> Option<Value> {
+    pub(super) fn start<'a>(&'a self, level: &'a Level, id: u32) -> Option<(&'a Level, u64)> {
         let (mut level, mut id) = (level, id);
         loop {
             let event = level.events.get(id as usize)?;
@@ -107,11 +107,13 @@ impl Capture {
             // A record that a step made, such as a total, has no row. It can
             // still be what a call of shared steps starts with.
             let number = number.filter(|row| *row > 0);
-            return Some(json!({
-                "of": level.stage.name, "kind": level.stage.kind,
-                "number": number.unwrap_or(u64::from(id) + 1),
-            }));
+            return Some((level, number.unwrap_or(u64::from(id) + 1)));
         }
+    }
+
+    pub(super) fn from(&self, level: &Level, id: u32) -> Option<Value> {
+        let (level, number) = self.start(level, id)?;
+        Some(json!({"of": level.stage.name, "kind": level.stage.kind, "number": number}))
     }
 
     /// What a record is called in every run over the same data: where it

@@ -860,6 +860,47 @@ fn a_record_its_source_cannot_read_is_shown() {
 }
 
 #[test]
+fn a_named_record_is_found_at_every_step_it_comes_to() {
+    let text = pipeline(&format!(
+        "{}{}{}{}",
+        source("loans", &[("isbn", "string"), ("card", "string")]),
+        source("visits", &[("card", "string"), ("day", "string")]),
+        "  - type: combine\n    name: joined\n    input: { loans: loans, visits: visits }\n    config:\n      where: 'loans.card == visits.card'\n      match: all\n      on_miss: skip\n      cxl: |\n        emit isbn = loans.isbn\n        emit day = visits.day\n      propagate_ck: driver\n",
+        sink("report", "joined"),
+    ));
+    let days: String = (1..=7).map(|day| format!("7,{day}\n")).collect();
+    let visits = format!("card,day\n{days}8,1\n");
+    let data = [
+        ("loans", "isbn,card\n111,7\n222,9\n333,8\n"),
+        ("visits", visits.as_str()),
+    ];
+    let capture = run(&text, &data);
+    let names = |numbers: &[u64]| -> Vec<Name> {
+        (numbers.iter())
+            .map(|n| serde_json::from_value(json!({"of": "loans", "number": n})).unwrap())
+            .collect()
+    };
+    let read = capture.named("loans", &names(&[2]), &[]).unwrap();
+    assert_eq!(read["records"][0]["rows"][0]["cells"], json!(["222", "9"]));
+
+    // Joined to seven visits, to none and to one.
+    let only = [clause(
+        json!({"stage": "loans", "field": {"name": "isbn", "op": "same", "value": "333"}}),
+    )];
+    let joined = capture.named("report", &names(&[1, 2, 3]), &only).unwrap();
+    let said: Vec<_> = (joined["records"].as_array().unwrap().iter())
+        .map(|r| {
+            let listed = r["rows"].as_array().unwrap().len();
+            (r["found"].as_u64().unwrap(), listed, r["chosen"] == true)
+        })
+        .collect();
+    assert_eq!(said, [(7, COPIES, false), (0, 0, false), (1, 1, true)]);
+    let from = &joined["records"][2]["rows"][0]["from"];
+    assert_eq!((&from["of"], &from["number"]), (&json!("loans"), &json!(3)));
+    assert!(capture.named("nowhere", &names(&[1]), &[]).is_none());
+}
+
+#[test]
 fn a_record_a_total_cannot_use_is_not_one_of_its_group() {
     let text = listed(&pipeline(&format!(
         "{}{}{}",

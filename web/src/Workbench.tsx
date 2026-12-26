@@ -1,7 +1,7 @@
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { Failed } from "./api";
-import type { Along, Clause, Followed, Record_, Refused, Trial, Unfit } from "./api";
+import type { Along, Clause, Counted, Followed, Record_, Refused, Trial, Unfit } from "./api";
 import { ChannelCheck, useChannelCheck } from "./ChannelCheck";
 import { ChooseChannel, ForChannel, useChannel } from "./Channels";
 import { Changes, FieldsLens, Records } from "./Details";
@@ -37,6 +37,7 @@ import type { Mark } from "./Steps";
 import { useDraft } from "./useDraft";
 import { useAnswer, useCompiled, useRuns } from "./useRuns";
 import type { Inputs } from "./useRuns";
+import { useHeld, useTable } from "./views";
 import { typeOf, answered, chosen, again, count, does, fails, hasProblem, list, outcome, place, rejection, repeated, show as shownAs, sure, tell, whole } from "./words";
 import { YamlPane, units } from "./YamlPane";
 import type { Problem } from "./YamlPane";
@@ -131,6 +132,9 @@ function whyRefused(why: Refused["refused"]): [string, string?] {
   return ["This version of the pipeline has a problem, so it could not be tested.", why.invalid];
 }
 
+/** Whether a stage still has what a condition asks about. */
+const fits = (clause: Clause, stage: Counted) => ("outcome" in clause ? stage.outcomes.some((o) => o.key === clause.outcome) : "field" in clause && stage.fields.some((f) => f.name === clause.field.name));
+
 export type SaveState = { label: string; busy?: boolean; act: (text: string, inputs: Inputs, along?: Along[]) => void; note?: ReactNode };
 
 export function Workbench({
@@ -206,7 +210,8 @@ export function Workbench({
   const [jump, setJump] = useState(0);
   const [view, setView] = useState<View>("steps");
   const [part, setPart] = useState<Part>("records");
-  const [filters, setFilters] = useState<Filter[]>([]);
+  const table = useTable(opened.document.id);
+  const [filters, setFilters] = useState<Filter[]>(table.view?.filters ?? []);
   const [find, setFind] = useState({ field: "", op: "is", value: "" });
   const [said, setSaid] = useState("");
   const [pin, setPin] = useState<Pin>();
@@ -224,13 +229,13 @@ export function Workbench({
       if (!stage || "record" in f.clause) return false;
       const { clause } = f;
       if ("journey" in clause) return !!shown?.result.journeys?.list.some((j) => j.key === clause.journey);
-      if ("outcome" in clause) return stage.outcomes.some((o) => o.key === clause.outcome);
-      return stage.fields.some((x) => "field" in clause && x.name === clause.field.name);
+      return fits(clause, stage);
     });
   }
   useEffect(() => {
     if (active !== filters) setFilters(active);
   });
+  const [held, setHeld] = useHeld(trial, shown?.inputs, true);
   const only = useMemo(() => active.map((f) => f.clause), [active]);
   const [narrowed, setNarrowed] = useState<{ key: string; result: Trial }>();
   const narrowKey = trial && only.length ? JSON.stringify([trial, only]) : "";
@@ -441,6 +446,13 @@ export function Workbench({
     if (f.clause.stage !== stage?.name) select(f.clause.stage);
     setPart("records");
     if (view === "rejected" || view === "changes") setView("steps");
+  };
+  /** Those of a saved view, without what the pipeline has no place for any more. */
+  const conditions = (wanted: Filter[]) => {
+    const stand = wanted.filter((f) => shown?.result.stages.some((s) => s.name === f.clause.stage && fits(f.clause, s)));
+    const lost = wanted.filter((f) => !stand.includes(f));
+    setSaid(lost.length ? `This view also asks for ${list(lost.map((f) => f.label))}, which this pipeline does not have any more.` : "");
+    setFilters(stand);
   };
   /** Show these records instead of any chosen before. */
   const choose = (f: Filter) => {
@@ -691,6 +703,10 @@ export function Workbench({
           gone={runs.start}
           channel={channel.chosen?.id}
           onErrors={() => setView("rejected")}
+          table={table}
+          held={held}
+          onHold={setHeld}
+          onConditions={conditions}
           onFix={() => {
             landing.current = "form";
             setSelected(stage.name);
@@ -882,6 +898,7 @@ export function Workbench({
             onGo={enter}
             onErrors={() => setView("rejected")}
             onGraph={() => setView("graph")}
+            table={table}
             gone={runs.start}
           />
         ) : (

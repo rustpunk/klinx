@@ -15,6 +15,8 @@ import type { Schemas } from "./schemas";
 import { Steps } from "./Steps";
 import type { Mark } from "./Steps";
 import { useAnswer } from "./useRuns";
+import { useHeld } from "./views";
+import type { Table } from "./views";
 import { answered, count, does, doubt, endedAt, ending, hasProblem, outcome, repeated, sure } from "./words";
 import { at } from "./yaml";
 
@@ -61,6 +63,7 @@ export function Inside({
   onGo,
   onErrors,
   onGraph,
+  table,
   gone,
 }: {
   host: Host;
@@ -81,6 +84,7 @@ export function Inside({
   onGo: (calls: string[]) => void;
   onErrors: () => void;
   onGraph: () => void;
+  table: Table;
   gone: () => void;
 }) {
   const key = JSON.stringify(calls);
@@ -91,6 +95,7 @@ export function Inside({
   const id = trial?.trial;
   const seen = useRef(id);
   const active = seen.current === id ? filters : [];
+  const [held, setHeld] = useHeld(id, undefined, false);
   useEffect(() => {
     if (seen.current !== id) setFilters([]);
     seen.current = id;
@@ -175,6 +180,9 @@ export function Inside({
           gone={gone}
           channel={channel}
           onErrors={onErrors}
+          table={table}
+          held={held}
+          onHold={setHeld}
         />
       ) : (
         <>

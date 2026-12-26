@@ -14,7 +14,7 @@ use std::pin::Pin;
 use tokio::sync::OwnedSemaphorePermit;
 
 mod capture;
-use capture::{Capture, Clause, Problem, Sort};
+use capture::{Capture, Clause, Name, Problem, Sort};
 
 /// Long enough for the largest files over a slow connection.
 const UPLOAD: Duration = Duration::from_secs(120);
@@ -258,6 +258,11 @@ enum Question {
         #[serde(default)]
         offset: usize,
         limit: usize,
+    },
+    /// A few records by where they started, for the ones kept in view.
+    Named {
+        stage: String,
+        records: Vec<Name>,
     },
     Groups {
         stage: String,
@@ -605,6 +610,9 @@ async fn answer(host: App, owner: Owner, input: Ask) -> Result<Json<serde_json::
     if input.only.len() > 16 {
         return Err(Error::InvalidRequest.into());
     }
+    if matches!(&input.ask, Question::Named { records, .. } if records.len() > 16) {
+        return Err(Error::InvalidRequest.into());
+    }
     let capture = host.trials.get(&owner, &input.trial)?;
     let earlier = match &input.ask {
         Question::Since(id) => Some(host.trials.get(&owner, id)?),
@@ -629,6 +637,7 @@ async fn answer(host: App, owner: Owner, input: Ask) -> Result<Json<serde_json::
                 offset,
                 limit,
             } => capture.rows(&stage, only, sort.as_ref(), offset, limit),
+            Question::Named { stage, records } => capture.named(&stage, &records, only),
             Question::Groups { stage, field } => capture.groups(&stage, field.as_deref(), only),
             Question::Columns { stage } => capture.columns(&stage, only),
             Question::Record { stage, id } => capture.record(&stage, id),
