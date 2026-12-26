@@ -1508,7 +1508,21 @@ test("errors and records held back by rules are listed apart, with where they go
     await expect(table.getByRole("row")).toHaveCount(14);
     await view.getByRole("button", { name: /visits minutes could not be converted/ }).click();
     await expect(table.getByRole("row")).toHaveCount(2);
-    await expect(table).toContainText("an hour");
+    // The value is marked in its own field, so it is not repeated in another column.
+    await expect(table.locator("mark")).toHaveText("an hour");
+    await expect(table.getByRole("img", { name: "Bad value" })).toHaveCount(1);
+    await expect(table.getByRole("columnheader", { name: "bad value" })).toHaveCount(0);
+    await button(page, "Read the message").click();
+    await expect(table.getByRole("row").nth(2)).toContainText("an hour");
+    // On a narrow screen the message opens below the button, not out of view.
+    await page.setViewportSize({ width: 320, height: 900 });
+    await button(page, "Hide the message").click();
+    await button(page, "Read the message").click();
+    await expect(table.locator(".full p")).toBeInViewport({ ratio: 0.99 });
+    await accessible(page, "an error with its message");
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await button(page, "Hide the message").click();
+    await expect(table.getByRole("row")).toHaveCount(2);
 
     await expect(view.getByRole("heading", { name: "1 record held back by rules" })).toBeVisible();
     await expect(view.getByRole("listitem").filter({ hasText: "attended" })).toContainText("keeps records where status is not cancelled. Not passed on.");

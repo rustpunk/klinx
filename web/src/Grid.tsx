@@ -53,6 +53,15 @@ export function Value({ cell, places = 0 }: { cell: Cell; places?: number }) {
   );
 }
 
+/** Marks what went wrong, next to the colour that also says so. */
+export function Cross({ says }: { says: string }) {
+  return (
+    <svg role="img" aria-label={says} className="cross" width="9" height="9" viewBox="0 0 12 12">
+      <path d="M2 2l8 8M10 2l-8 8" />
+    </svg>
+  );
+}
+
 const TYPES: { [type: string]: string } = { string: "text", int: "whole number", float: "decimal number", bool: "true or false", date: "date" };
 const sayType = (type?: string) => type && `${TYPES[type.replace("?", "")] ?? type.replace("?", "")}${type.endsWith("?") ? ", can be empty" : ""}`;
 const EMPTY: { [shown: string]: string } = { empty: "has no value", blank: "is a text with nothing in it", "not set": "was never set" };
@@ -339,11 +348,7 @@ export function Grid({
                     if (s === "number")
                       return (
                         <td key={keyOf(s)} {...place(n, c)} aria-selected={on} className="digits nr">
-                          {failed(r) && (
-                            <svg role="img" aria-label="Has a problem" className="cross" width="9" height="9" viewBox="0 0 12 12">
-                              <path d="M2 2l8 8M10 2l-8 8" />
-                            </svg>
-                          )}
+                          {failed(r) && <Cross says="Has a problem" />}
                           <button className="link" tabIndex={-1} aria-label={`Follow ${unit(counted.kind, 1)} ${r.id + 1}`} onClick={() => follow(r)}>
                             {r.id + 1}
                           </button>
