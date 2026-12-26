@@ -277,7 +277,7 @@ button.remove { align-self: start; min-height: 32px; color: var(--text-2); }
 .schema-row > select { width: 104px; }
 .schema-row > :is(.check, .no-check) { width: 84px; }
 .schema-row > .no-check { align-self: stretch; }
-.kinds > .kind-of { padding-top: 12px; border-top: 1px solid var(--line-1); }
+:is(.kinds, dialog) > .kind-of { padding-top: 12px; border-top: 1px solid var(--line-1); }
 h4 { margin: 0; font-size: 14px; font-weight: 600; }
 .check > span { min-width: 0; overflow-wrap: anywhere; }
 .check { display: inline-flex; gap: 6px; align-items: center; min-height: 24px; color: var(--text-2); }

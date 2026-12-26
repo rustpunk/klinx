@@ -26,6 +26,18 @@ export type Layout = {
   /** A list in each record, whose entries become records of their own. */
   split?: string;
   columns: Column[];
+  /** Kinds of record with fields of their own, and what tells them apart.
+   * `columns` then holds the fields of all. */
+  kinds?: { by: { field: string } | { start: number; width: number }; all: LineKind[] };
+};
+export type LineKind = {
+  id: string;
+  tag: string;
+  columns: Column[];
+  /** Read once, for the rules of later steps. */
+  header: boolean;
+  /** The field with the number of records, in the line that closes the file. */
+  count?: string;
 };
 export type Given = { name: string; data: Data };
 
@@ -197,8 +209,8 @@ export function readCsv(file: string, text: string): Layout {
 const stem = (file: string) => file.replace(/\.[^.]*$/, "");
 export const stepName = (file: string) => plainName(stem(file), "input");
 
-const fieldLines = (layout: Layout) =>
-  layout.columns.map((c) => {
+const fieldLines = (columns: Column[]) =>
+  columns.map((c) => {
     const parts = [`name: ${scalar(c.name, true)}`];
     if (c.source_name !== undefined) parts.push(`source_name: ${double(c.source_name)}`);
     parts.push(`type: ${c.empty ? `{ nullable: ${c.type} }` : c.type}`);
@@ -208,9 +220,33 @@ const fieldLines = (layout: Layout) =>
   });
 
 /** A list of the fields of the file, for pipelines to share. */
-export const sharedFields = (layout: Layout) => `${fieldLines(layout).join("\n")}\n`;
+export const sharedFields = (layout: Layout) => `${fieldLines(layout.columns).join("\n")}\n`;
 
-const PLAIN = /^(true|\d+)$/;
+/** The kinds of record in a file, as its schema and what is read from headers. */
+function kindLines({ by, all }: NonNullable<Layout["kinds"]>) {
+  const [counts, headers] = [all.filter((k) => k.count !== undefined), all.filter((k) => k.header)];
+  return [
+    "schema:",
+    `  discriminator: { ${"field" in by ? `field: ${scalar(by.field, true)}` : `start: ${by.start}, width: ${by.width}`} }`,
+    "  records:",
+    ...all.flatMap((k) => [`    - id: ${scalar(k.id, true)}`, `      tag: ${scalar(k.tag, true)}`, "      columns:", ...fieldLines(k.columns).map((l) => `        ${l}`)]),
+    ...(counts.length ? ["  structure:", ...counts.map((k) => `    - { record: ${scalar(k.id, true)}, count: ${scalar(k.count!, true)} }`)] : []),
+    ...(headers.length
+      ? [
+          "envelope:",
+          "  sections:",
+          ...headers.flatMap((k) => [
+            `    ${scalar(k.id, true)}:`,
+            `      extract: { record_type: ${scalar(k.tag, true)} }`,
+            "      fields:",
+            ...k.columns.filter((c) => !("field" in by) || c.name !== by.field || k.columns.length === 1).map((c) => `        ${scalar(c.name, true)}: ${c.type}`),
+          ]),
+        ]
+      : []),
+  ];
+}
+
+const PLAIN = /^(true|false|\d+)$/;
 
 /** A step that reads the file. Lines after the first are not indented. */
 export function source(name: string, file: string, layout: Layout) {
@@ -223,8 +259,7 @@ export function source(name: string, file: string, layout: Layout) {
     `    path: ${scalar(`./${file}`, true)}`,
     ...(layout.options.length ? ["    options:", ...layout.options.map(([k, v]) => `      ${k}: ${PLAIN.test(v) ? v : k === "delimiter" ? double(v) : scalar(v, true)}`)] : []),
     ...(layout.split === undefined ? [] : ["    split_to_rows:", `      - { field: ${scalar(layout.split, true)}, mode: split }`]),
-    "    schema:",
-    ...fieldLines(layout).map((l) => `      ${l}`),
+    ...(layout.kinds ? kindLines(layout.kinds) : ["schema:", ...fieldLines(layout.columns).map((l) => `  ${l}`)]).map((l) => `    ${l}`),
   ].join("\n");
 }
 
