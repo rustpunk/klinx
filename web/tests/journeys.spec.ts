@@ -1,5 +1,6 @@
 import type { Page } from "@playwright/test";
 import type { Counted, Ends, Journey, Totals } from "../src/api";
+import { schedule } from "../src/Flow";
 import { consequence } from "../src/Details";
 import type { Stage } from "../src/pipeline";
 import { draw, unitFor } from "../src/strands";
@@ -606,4 +607,104 @@ test("an edit lights up the steps whose numbers it changed, and a choice lights 
   await page.getByRole("button", { name: "Form", exact: true }).click();
   await page.getByRole("radio", { name: /Leave the record out/ }).check();
   await expect.poll(lit, { intervals: [50] }).toEqual(["product_lookup", "route_priority", "priority_report"]);
+});
+
+const play = (page: Page) => page.getByRole("button", { name: "Show records moving along the lines" });
+const stop = (page: Page) => page.getByRole("button", { name: "Stop the moving records" });
+/** The rows of the list that a dot is drawn beside. */
+const dots = (page: Page) =>
+  page.locator("canvas.flow").evaluate((el: HTMLCanvasElement) => {
+    const { data } = el.getContext("2d")!.getImageData(0, 0, el.width, el.height);
+    const scale = el.height / el.getBoundingClientRect().height;
+    const inked = new Set<number>();
+    for (let i = 3; i < data.length; i += 4) if (data[i]) inked.add(Math.floor(i / 4 / el.width / scale));
+    return [...document.querySelectorAll<HTMLElement>(".steps > li")].flatMap((li) => (inked.has(li.offsetTop + 24) ? li.querySelector("strong")!.textContent! : []));
+  });
+
+test("records move along the lines for a moment, or until they are stopped", async ({ page, demo }) => {
+  await page.goto(`${demo}/?pipeline=order_fulfillment.yaml`);
+  await expect(stop(page)).toBeVisible();
+  await expect.poll(() => dots(page), { intervals: [50] }).not.toEqual([]);
+  // What starts by itself ends within five seconds.
+  await expect(play(page)).toBeVisible({ timeout: 5000 });
+  expect(await dots(page)).toEqual([]);
+  await number(page, "product_lookup", /1 no match found/).click();
+  await stop(page).click();
+  await expect(play(page)).toBeVisible();
+  expect(await dots(page)).toEqual([]);
+  await play(page).click();
+  await page.waitForTimeout(5500);
+  await stop(page).click();
+  await expect(play(page)).toBeVisible();
+});
+
+test("nothing moves by itself for someone who asks for less motion", async ({ page, demo }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto(`${demo}/?pipeline=order_fulfillment.yaml`);
+  await number(page, "product_lookup", /1 no match found/).click();
+  await expect(row(page, "orders")).toContainText("1 read, 4 others");
+  await expect(play(page)).toBeVisible();
+  expect(await dots(page)).toEqual([]);
+  await row(page, "orders").locator(".stage-name").click();
+  await expect(page.locator(".steps.sliding")).toHaveCount(0);
+  await play(page).click();
+  await expect(stop(page)).toBeVisible();
+});
+
+test("one record goes its way on one line and rests at its last step", async ({ page, demo }) => {
+  await page.goto(`${demo}/?pipeline=order_fulfillment.yaml`);
+  await row(page, "orders").locator(".stage-name").click();
+  await page.getByRole("button", { name: "Follow record 1", exact: true }).click();
+  await expect(page.locator(".strands .strand:not(.faint)")).toHaveCount(4);
+  await expect(stop(page)).toBeVisible();
+  await expect(play(page)).toBeVisible();
+  expect(await dots(page)).toEqual(["priority_report"]);
+  // It stays beside its step when the rows above get another height.
+  await row(page, "products").locator(".stage-name").click();
+  await expect(page.locator(".steps.sliding")).toHaveCount(0);
+  await expect.poll(() => dots(page)).toEqual(["priority_report"]);
+});
+
+test("steps slide open, and the lines go with them", async ({ page, demo }) => {
+  await page.goto(`${demo}/?pipeline=order_fulfillment.yaml`);
+  await expect(play(page)).toBeVisible();
+  // How far any mark on the lines is from the nearest name, in each picture.
+  const seen = await page.evaluate(async () => {
+    const rows = [...document.querySelectorAll<HTMLElement>(".steps > li")];
+    const pictures: { sliding: boolean; apart: number; last: number }[] = [];
+    rows[0].querySelector<HTMLElement>(".stage-name")!.click();
+    do {
+      // An observer made now is told last, so this is what gets painted.
+      await new Promise(requestAnimationFrame);
+      await new Promise<void>((done) => {
+        const last = new ResizeObserver(() => {
+          last.disconnect();
+          done();
+        });
+        last.observe(document.body);
+      });
+      const names = rows.map((li) => li.getBoundingClientRect().top + 24);
+      const marks = [...document.querySelectorAll(".station")].map((s) => s.getBoundingClientRect()).map((r) => r.top + r.height / 2);
+      pictures.push({ sliding: !!document.querySelector(".sliding"), apart: Math.max(...marks.map((y) => Math.min(...names.map((n) => Math.abs(n - y))))), last: names[1] });
+    } while (pictures.at(-1)!.sliding || pictures.length < 5);
+    return pictures;
+  });
+  expect(seen.filter((p) => p.sliding).length).toBeGreaterThan(3);
+  expect(Math.max(...seen.map((p) => p.apart))).toBeLessThan(2);
+  // The next step starts where it was, and ends below what was opened.
+  expect(seen[0].last).toBeLessThan(seen.at(-1)!.last - 100);
+  expect(await page.locator(".steps > li").evaluateAll((all) => all.map((li) => (li as HTMLElement).style.transform).join(""))).toBe("");
+});
+
+test("records reach a branch or a group only after they have come to it", () => {
+  const segment = (journey: number, from: number, to: number, x: number, end: number) => ({ journey, from, to, x, end, hot: false });
+  const y = [0, 100, 200, 300];
+  // Two branches of a copied record, and a group made of another.
+  const { begin, took, end } = schedule([segment(0, 1, 2, 8, 8), segment(0, 0, 1, 0, 8), segment(0, 1, 3, 8, 20), segment(1, 2, 3, 40, 40)], y);
+  expect(begin[1]).toBe(0);
+  expect(begin[0]).toBe(took[1]);
+  expect(begin[2]).toBe(took[1]);
+  expect(begin[3]).toBe(begin[0] + took[0]);
+  expect(end).toBe(Math.max(...begin.map((t, i) => t + took[i])));
+  expect(schedule([segment(0, 0, 1, 0, 0)], y, 100).end).toBe(100);
 });

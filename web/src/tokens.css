@@ -26,6 +26,7 @@
   --healthy-edge: oklch(0.379 0.025 225);
   --strand: oklch(0.58 0.095 168);
   --strand-faint: oklch(0.83 0.01 225);
+  --strand-dot: oklch(0.44 0.1 168);
   --healthy-tint: oklch(0.94 0.031 166.7);
   --on-healthy-tint: oklch(0.36 0.07 166.7);
 }
@@ -57,6 +58,7 @@
     --healthy-edge: oklch(0.9 0.016 225);
     --strand: oklch(0.74 0.1 168);
     --strand-faint: oklch(0.38 0.016 225);
+    --strand-dot: oklch(0.9 0.09 168);
     --healthy-tint: oklch(0.33 0.05 166.7);
     --on-healthy-tint: oklch(0.94 0.028 166.7);
   }
@@ -88,6 +90,7 @@
   --healthy-edge: oklch(0.9 0.016 225);
   --strand: oklch(0.74 0.1 168);
   --strand-faint: oklch(0.38 0.016 225);
+  --strand-dot: oklch(0.9 0.09 168);
   --healthy-tint: oklch(0.33 0.05 166.7);
   --on-healthy-tint: oklch(0.94 0.028 166.7);
 }

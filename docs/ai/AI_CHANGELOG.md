@@ -13,6 +13,8 @@ This file is lightweight architecture/change memory for future agents. It should
 - **Pointing at a number or a journey only shows its lines** (`web/src/pointed.ts`). It asks the server nothing and changes no choice.
 - **The bars of all steps have one scale**, the records of the largest step. Groups and sources that are only looked up have no bar, because their rows are not records going through.
 - **A step lights up when a test changed its totals.** The totals are compared, not the numbers on screen, because a choice of records changes those as well.
+- **Dots on the lines show the way of records, not their number** (`web/src/Flow.tsx`). What starts by itself ends within five seconds, can be stopped, and does not start for someone who asks for less motion. A canvas draws them, so React renders nothing while they move.
+- **Steps slide only after someone opened one.** `useSlide` measures the rows on the screen before and after, so scrolling is part of it. The lines get the same distances. Rows never leave the page late.
 
 ## 2026-12-25: The Public Demo Runs the Browser Client
 
