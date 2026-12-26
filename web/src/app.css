@@ -732,8 +732,8 @@ input.places { width: 90px; }
   /* What slides covers what it slides over. */
   .steps.sliding > li { background: var(--ground); }
   .steps.sliding > li[data-on] { background: var(--surface); }
-  :is(button, .button):not(.link, :disabled, .stage-name, .card-head, .tally, .field, .journeys button, .entries > button, .grid button) { transition: transform .12s ease-out, background-color .12s ease-out; }
-  :is(button, .button):not(.link, :disabled, .stage-name, .card-head, .tally, .field, .journeys button, .entries > button, .grid button):active { transform: scale(.97); }
+  :is(button, .button):not(.link, :disabled, .stage-name, .card-head, .tag, .tally, .field, .journeys button, .entries > button, .grid button) { transition: transform .12s ease-out, background-color .12s ease-out; }
+  :is(button, .button):not(.link, :disabled, .stage-name, .card-head, .tag, .tally, .field, .journeys button, .entries > button, .grid button):active { transform: scale(.97); }
   .wire, .carried { transition: stroke-width .28s cubic-bezier(.23, 1, .32, 1); }
   .sheet g { transition: opacity .15s ease; }
   button.tally { transition: background-size .28s cubic-bezier(.23, 1, .32, 1); }
@@ -761,3 +761,48 @@ table.fields tbody th small { margin-left: 8px; font: 13px/20px var(--sans); }
   .rows-size { margin-left: 0; }
   .pop { right: auto; left: 0; }
 }
+
+/* The 3D view. The stage is dark in both themes. */
+.split.deep { grid-template-columns: minmax(0, 60fr) minmax(0, 40fr); }
+.camera { display: flex; flex-wrap: wrap; gap: 4px; }
+.camera button { min-width: 32px; min-height: 32px; padding: 2px 9px; }
+.stage { position: relative; flex: 1 1 420px; min-height: 320px; overflow: hidden; background: var(--night); color: var(--text); }
+.stage canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%; cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.stage[data-held] canvas { cursor: grabbing; }
+.stage svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; transition: opacity .15s; }
+.stage svg path { fill: none; stroke: var(--control-line); }
+.stage ol { list-style: none; margin: 0; padding: 0; }
+.tag { position: absolute; left: 0; top: 0; min-height: 24px; padding: 3px 6px; border: 0; border-radius: 3px; background: color-mix(in oklab, var(--night) 78%, transparent); color: var(--text); font-weight: 400; text-align: left; white-space: nowrap; touch-action: none; }
+.tag:is(:hover, :active) { background: var(--fill-2); transform-origin: 0 0; }
+.tag > span:first-child, .tag > small { display: block; font-size: 13px; line-height: 17px; color: var(--text-3); }
+.tag strong { font: 500 14px/18px var(--mono); font-variant-numeric: tabular-nums; }
+.tag strong + span { font-size: 13px; color: var(--text-3); }
+.tag em { margin-left: 6px; font: 500 13px/18px var(--mono); color: var(--draft-text); }
+.tag.unmatched strong { color: var(--light-unmatched); }
+.tag.wrong :is(strong, small) { color: var(--problem-text); }
+.tag[aria-pressed="true"]:is(*, :hover) { background: var(--text); color: var(--on-text); }
+.tag[aria-pressed="true"] :is(span, small, strong, em) { color: inherit; }
+/* It keeps its size, which is needed to find a place for it. */
+.tag[data-away] { visibility: hidden; }
+.tag[data-away]:focus { visibility: visible; }
+.stage[data-moving] :is(.tag:not([aria-pressed="true"]), svg), .stage[data-held] svg { opacity: 0; }
+.stage-tip { position: absolute; left: 0; top: 0; margin: 0; padding: 5px 9px; border-radius: 4px; background: var(--fill-2); font-size: 13px; line-height: 18px; white-space: nowrap; pointer-events: none; }
+.stage-step { display: flex; gap: 8px 16px; align-items: center; justify-content: space-between; padding: 8px 14px; border-bottom: 1px solid var(--line-2); }
+.stage-step p { min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.stage-step strong { font: 600 13px/20px var(--mono); }
+.stage-step button { flex: none; }
+.ways { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; padding: 8px 16px; border-top: 1px solid var(--line-2); }
+.ways button { display: flex; gap: 8px; align-items: center; min-height: 32px; padding: 4px 9px; border-color: transparent; background: none; font-weight: 400; text-align: left; overflow-wrap: anywhere; }
+.ways button:hover { background: var(--fill-2); }
+.ways button[aria-pressed="true"] { background: var(--text); color: var(--on-text); }
+.ways button[aria-pressed="true"] small { color: inherit; }
+.ways i { flex: none; width: 6px; height: 18px; border-radius: 2px; box-shadow: 0 0 0 1px var(--control-line); }
+.ways small { color: var(--text-3); font-size: 13px; }
+.sheets { position: fixed; inset: 0; z-index: 20; overflow: hidden; background: none; pointer-events: none; }
+.sheets i { position: absolute; border-radius: 2px; transform-origin: 0 0; }
+@media (prefers-reduced-motion: no-preference) { .tag { transition: opacity .15s; } }
+@media (max-width: 1000px) {
+  .split.deep { grid-template-columns: minmax(0, 1fr); }
+  .stage { flex: none; height: clamp(320px, 56dvh, 620px); }
+}
+@media (max-width: 620px) { .ways { padding-inline: 8px; } }

@@ -493,3 +493,12 @@ Klinx and Dioxus Desktop share rfd 0.17.2 with XDG portal support on Linux. This
 - The list of fields names one by one those that a step makes, can change (`rewrites()` in `lineage.ts`) or drops, and those that any later step uses or can change by a rule (`usedBeyond()`). The others are one short list below it. The lineage has only a `passthrough` edge for some uses, such as sorting an output or a log line, so the text of each step on the way is searched as well (`namesField()` in `renames.ts`).
 - A step that reads a field and also hands it on has one edge of the kind `access`, not a `passthrough` edge. Whatever follows a field under its own name has to go on along both (`carries()` in `lineage.ts`).
 - The demo limits how many drafts can be arriving at once to be compiled or previewed (`Door` in `service/demo.rs`), and with it the memory they take. Files for test runs have limits of their own. One more makes the request that has been arriving longest leave. None waits, because a waiting request keeps the part it has already sent in memory.
+
+## 2026-12-26 — The steps in 3D
+
+- The browser client has a third view of the steps, 3D (`web/src/Holo.tsx`). The height of a block is its number of records on one scale for the whole run, except that a layer never gets lower than can be seen (`LEAST` in `solids.ts`), so the few records that stopped look like more than they are beside thousands. Their number is written beside them.
+- It takes everything from the counts and journeys that the other views use, and asks the server for nothing. A layer has the colour of the branch its records took last, which is known only while all journeys are listed. Otherwise a step has one colour for each of its own outcomes.
+- After an edit, records fly from where they were to where they are (`moves()` in `solids.ts`). Two runs only say how many records went each way, so records that changed their way are paired by how long they went together. The totals are exact, but which way the records of one lost way took now is an inference when several ways changed at once.
+- A step without a result keeps its place as a broken outline. The client cannot tell a step that never began from one that was not finished, so both say that the run stopped.
+- The stage is dark in both themes. `.night` in `tokens.css` gives what stands on it the dark colours.
+- Names are placed once the picture rests, and only moved with their blocks before that. Drawing does not go through React.

@@ -22,6 +22,16 @@ Do not optimize from this document alone. Use `docs/perf.md`, targeted profiling
 - **Confidence:** High.
 - **Evidence:** `pipeline_view` tests, field lineage docs/research, component report.
 
+## The 3D View Of The Browser Client
+
+- **Area/module:** `web/src/scene.ts`, `web/src/Holo.tsx`.
+- **Why sensitive:** It draws again for every movement of a finger, also on phones.
+- **Existing choices:** Drawing only while something moves; coarse bars for the glow and the floor; fewer pixels on small screens and when frames take long; names placed only when the picture rests; React not involved in a frame.
+- **Avoid:** React state per frame, measuring elements in a pointer event, a second canvas of full size.
+- **Hooks:** Chrome's CPU throttling. With 18 steps at phone size, slowed six times, the script of a frame took 2.5 ms (median) while dragging. The time a phone's graphics chip needs has not been measured.
+- **Confidence:** Medium.
+- **Evidence:** measured on 2026-12-26 in headless Chrome, which draws in software.
+
 ## Startup And First Paint
 
 - **Area/module:** `main.rs`, `assets/klinx.css`, `docs/perf.md`.
