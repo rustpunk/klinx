@@ -1,4 +1,4 @@
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { Failed } from "./api";
 import type { Along, Clause, Followed, Record_, Refused, Trial, Unfit } from "./api";
@@ -22,6 +22,7 @@ import { readAt, trace, usedLater } from "./lineage";
 import type { Named } from "./lineage";
 import { namesField } from "./renames";
 import type { Pin } from "./lineage";
+import { Holo, Inside, LookInside, endings, find as findCall } from "./Inside";
 import { explain } from "./host";
 import type { Data, Host, Opened } from "./host";
 import { Original, Pick, Tabs } from "./parts";
@@ -36,13 +37,10 @@ import type { Mark } from "./Steps";
 import { useDraft } from "./useDraft";
 import { useAnswer, useCompiled, useRuns } from "./useRuns";
 import type { Inputs } from "./useRuns";
-import { chosen, again, count, does, fails, hasProblem, list, outcome, place, rejection, repeated, show as shownAs, sure, tell, whole } from "./words";
+import { answered, chosen, again, count, does, fails, hasProblem, list, outcome, place, rejection, repeated, show as shownAs, sure, tell, whole } from "./words";
 import { YamlPane, units } from "./YamlPane";
 import type { Problem } from "./YamlPane";
 import { at } from "./yaml";
-
-/** Fetched when it is first opened, because it is large and not everyone needs it. */
-const Holo = lazy(() => import("./Holo"));
 
 type View = "steps" | "graph" | "holo" | "yaml" | "rejected" | "changes";
 /** What the open step shows. */
@@ -93,7 +91,7 @@ function whyRefused(why: Refused["refused"]): [string, string?] {
     const value = first.value ? ` (${first.value})` : "";
     return [
       (failure ? `${fails(varies)}. ${fault(failure).says} ` : "") + "Step counts cannot be shown for this data. In this pipeline one failed record also rejects the others in its group or file.",
-      `The first failure is record ${count(first.row)}${first.origin && first.origin !== first.stage ? ` of ${first.origin}` : ""} at ${place(first.stage)}: ${rejection(first.reason, first.field, !!first.value)}${value}. ${count(rejected)} ${rejected === 1 ? "record" : "records"} ${varies ? `${rejected === 1 ? "was" : "were"} rejected in this test. ${again(varies)}` : "would be rejected."}`,
+      `The first failure is record ${count(first.row)}${first.origin && first.origin !== first.stage ? ` of ${first.origin}` : ""} at ${place(first.stage, first.inside)}: ${rejection(first.reason, first.field, !!first.value)}${value}. ${count(rejected)} ${rejected === 1 ? "record" : "records"} ${varies ? `${rejected === 1 ? "was" : "were"} rejected in this test. ${again(varies)}` : "would be rejected."}`,
     ];
   }
   if ("external" in why) {
@@ -101,7 +99,7 @@ function whyRefused(why: Refused["refused"]): [string, string?] {
     const who = stage ?? "This pipeline";
     return [
       needs === "shared_steps"
-        ? `${who} runs shared steps from another file. Test runs cannot include those yet, so records are not shown.`
+        ? `${who} runs shared steps in a way that a test cannot, so records are not shown.`
         : needs === "other_data"
           ? `${who} reads from somewhere other than files. Test runs cannot do that yet, so records are not shown.`
           : needs === "path"
@@ -112,6 +110,12 @@ function whyRefused(why: Refused["refused"]): [string, string?] {
                 ? `${who} takes rules from another file. Test runs cannot include those yet, so records are not shown.`
                 : "This pipeline takes values from the machine it runs on, written as ${NAME}. A test does not have those, so records are not shown.",
     ];
+  }
+  if ("shared" in why) {
+    const { shared } = why;
+    if ("missing" in shared) return [`The shared steps in ${shared.missing} could not be opened, so records are not shown.`];
+    if ("unreadable" in shared) return [`${shared.unreadable.path} does not hold shared steps that can be read, so records are not shown.`, shared.unreadable.detail];
+    return [`${shared.unfit ?? "This pipeline"} uses something that a test of shared steps cannot, such as an input file of its own, so records are not shown.`];
   }
   if ("source_count" in why)
     return [`${why.source_count} uses $source.count. A test cannot tell what a real run gives for it, so records are not shown.`];
@@ -206,6 +210,8 @@ export function Workbench({
   const [find, setFind] = useState({ field: "", op: "is", value: "" });
   const [said, setSaid] = useState("");
   const [pin, setPin] = useState<Pin>();
+  /** The call of shared steps that is looked into, and a step in there. */
+  const [within, setWithin] = useState<{ calls: string[]; step?: string }>({ calls: [] });
 
   // Row numbers can change with an edit. Conditions on values still apply.
   const trial = shown?.result.trial;
@@ -258,10 +264,11 @@ export function Workbench({
   );
 
   /** The steps with a result. A failed run has none for those it did not finish. */
-  const reached = useMemo(() => (failure ? new Map([...counted].filter(([, c]) => c.outcomes.some((o) => o.total))) : counted), [counted, failure]);
+  const reached = useMemo(() => (failure ? new Map([...counted].filter(([, c]) => answered(c))) : counted), [counted, failure]);
 
   const stage =
     pipeline?.stages.find((s) => s.name === selected) ??
+    pipeline?.stages.find((s) => counted.get(s.name)?.state === "failed") ??
     pipeline?.stages.find((s) => hasProblem(counted.get(s.name))) ??
     pipeline?.stages[0];
   const here = stage && counted.get(stage.name);
@@ -335,6 +342,7 @@ export function Workbench({
   }, [forIt, pipeline]);
   const provenance = compiled?.channel === channel.run.channel ? compiled?.result.outcome.view?.channel_provenance : undefined;
 
+  const ends = useMemo(() => (failure && pipeline ? endings(pipeline.stages, counted) : undefined), [failure, pipeline, counted]);
   const marks = useMemo(() => {
     const all = new Map<string, Mark>();
     if (!pipeline) return all;
@@ -346,10 +354,11 @@ export function Workbench({
       const problem = found?.says;
       const raw = found && found.message !== problem ? found.message : undefined;
       const idle = left.includes(s.name) ? `Does not run for ${channel.chosen!.id}` : undefined;
-      if (changed || problem || idle) all.set(s.name, { changed, problem, raw, idle });
+      const ended = ends?.get(s.name)?.ended;
+      if (changed || problem || idle || ended) all.set(s.name, { changed, problem, raw, idle, ended });
     }
     return all;
-  }, [pipeline, base, saved, problems, fresh, left]);
+  }, [pipeline, base, saved, problems, fresh, left, ends]);
 
   const edited = useMemo(() => {
     const from = earlier ? read(earlier.text)?.stages : base?.stages;
@@ -576,8 +585,18 @@ export function Workbench({
   const fields = here?.fields.map((f) => f.name) ?? [];
   const field = fields.includes(find.field) ? find.field : (fields[0] ?? "");
 
-  const wrong = stage && marks.get(stage.name);
   const listing = view !== "changes" && view !== "rejected";
+  const wrong = stage && marks.get(stage.name);
+  // Shared steps that are open are left once the draft has them no more.
+  const opening = within.calls.length > 0 && listing && view !== "yaml" ? findCall(pipeline, schemas, within.calls) : undefined;
+  const ran = opening && findCall(read(shown?.text ?? ""), shown?.schemas, within.calls);
+  const enter = (calls: string[], step?: string) => {
+    if (!calls.length && within.calls.length) {
+      landing.current = "step";
+      select(within.calls[0]);
+    }
+    setWithin({ calls, step });
+  };
   const details = stage && pipeline && (
     <section className="details" aria-label="Details">
       <Tabs
@@ -608,6 +627,11 @@ export function Workbench({
         </p>
       )}
       {part === "records" && here && shown && stale && run.state !== "running" && <p className="hint">These records are from before your latest change.</p>}
+      {stage.kind === "composition" && findCall(pipeline, schemas, [stage.name]) && (
+        <div className="row">
+          <LookInside name={stage.name} onOpen={() => enter([stage.name])} />
+        </div>
+      )}
       {part === "form" && view !== "steps" && <h2>{stage.name}</h2>}
       {view !== "steps" && wrong?.problem && (
         <div className="stage-problem">
@@ -837,261 +861,289 @@ export function Workbench({
             {said}
           </p>
         )}
-        {journeys && told.length > 0 && !broken && (view === "steps" || view === "graph" || view === "holo") && (
-          <JourneyBar journeys={some === 0 ? { ...journeys, list: journeys.list.map((j) => ({ ...j, shown: 0 })) } : journeys} records={result?.ends?.records ?? 0} told={told} filtered={filtered} copies={copies} picked={picked} onPick={journey} />
-        )}
-        {stages && !journeys && !failure && !broken && !withheld && (view === "steps" || view === "graph" || view === "holo") && <p className="hint more">The journeys of these records take too much room to list.</p>}
-        <div className="choosing">
-          {listing && shown && (
-            <Choice filters={active} stages={fitting?.stages} copies={copies} failed={!!failure} hint={!broken && (!failure || [...counted.values()].some((c) => c.outcomes.some((o) => o.total))) && !withheld && view !== "yaml"} onRemove={toggle} onClear={() => setFilters([])} />
-          )}
-          <div className="controls">
-            {listing && here && shown && (
-              <form
-                className="find"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  const value = find.value.trim();
-                  const op = find.op as "is";
-                  if (!field || (!value && find.op !== "empty")) return;
-                  if ((find.op === "above" || find.op === "below") && !/^-?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i.test(value)) return setSaid("Enter a number to compare with.");
-                  setSaid("");
-                  const words = FIND.find(([k]) => k === find.op)![1];
-                  const clause: Clause = { stage: stage!.name, field: { name: field, op, value } };
-                  const id = `${stage!.name} ${field} ${find.op} ${value}`;
-                  if (!active.some((a) => a.id === id)) toggle({ id, label: `${field} ${words}${find.op === "empty" ? "" : ` ${value}`}`, clause });
-                }}
-              >
-                <span>
-                  Find at <strong className="code">{stage!.name}</strong> where
-                </span>
-                <Pick label="Field to search" value={field} options={fields} onChange={(f) => setFind({ ...find, field: f })} code />
-                <Pick label="Comparison" value={find.op} options={FIND} onChange={(op) => setFind({ ...find, op })} />
-                {find.op !== "empty" && <input aria-label="Value to find" value={find.value} onChange={(e) => setFind({ ...find, value: e.target.value })} />}
-                <button>Find</button>
-              </form>
+        {opening && view !== "yaml" && view !== "rejected" && view !== "changes" ? (
+          <Inside
+            key={JSON.stringify(within)}
+            host={host}
+            opened={opened}
+            name={opened.document.id.path.split("/").at(-1)!}
+            calls={within.calls}
+            call={opening}
+            trial={ran ? shown?.result : undefined}
+            view={view}
+            stale={stale}
+            waiting={run.state === "off" ? "Records are not shown for this pipeline." : run.state === "running" ? "Testing…" : "Records appear here after a test run."}
+            channel={channel.chosen?.id}
+            step={within.step}
+            onGo={enter}
+            onErrors={() => setView("rejected")}
+            onGraph={() => setView("graph")}
+            gone={runs.start}
+          />
+        ) : (
+          <>
+            {journeys && told.length > 0 && !broken && (view === "steps" || view === "graph" || view === "holo") && (
+              <JourneyBar journeys={some === 0 ? { ...journeys, list: journeys.list.map((j) => ({ ...j, shown: 0 })) } : journeys} records={result?.ends?.records ?? 0} told={told} filtered={filtered} copies={copies} picked={picked} onPick={journey} />
             )}
-            {listing && (
-              <div className="tools">
-                {pipeline && pipeline.stages.length > 8 && stage && (
-                  <Pick label="Go to a step" value={stage.name} options={pipeline.stages.map((s) => s.name)} onChange={select} code />
-                )}
-                {troubled.length > 0 && view !== "yaml" && (
-                  <button
-                    className="link bad"
-                    onClick={() => {
-                      const now = troubled.findIndex((s) => s.name === stage?.name);
-                      select(troubled[(now + 1) % troubled.length].name);
-                      setPart("records");
+            {stages && !journeys && !failure && !broken && !withheld && (view === "steps" || view === "graph" || view === "holo") && <p className="hint more">The journeys of these records take too much room to list.</p>}
+            <div className="choosing">
+              {listing && shown && (
+                <Choice filters={active} stages={fitting?.stages} copies={copies} failed={!!failure} hint={!broken && (!failure || [...counted.values()].some((c) => c.outcomes.some((o) => o.total))) && !withheld && view !== "yaml"} onRemove={toggle} onClear={() => setFilters([])} />
+              )}
+              <div className="controls">
+                {listing && here && shown && (
+                  <form
+                    className="find"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const value = find.value.trim();
+                      const op = find.op as "is";
+                      if (!field || (!value && find.op !== "empty")) return;
+                      if ((find.op === "above" || find.op === "below") && !/^-?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i.test(value)) return setSaid("Enter a number to compare with.");
+                      setSaid("");
+                      const words = FIND.find(([k]) => k === find.op)![1];
+                      const clause: Clause = { stage: stage!.name, field: { name: field, op, value } };
+                      const id = `${stage!.name} ${field} ${find.op} ${value}`;
+                      if (!active.some((a) => a.id === id)) toggle({ id, label: `${field} ${words}${find.op === "empty" ? "" : ` ${value}`}`, clause });
                     }}
                   >
-                    {troubled.length === 1 ? "1 step has a problem" : `${troubled.length} steps have problems`}
-                  </button>
+                    <span>
+                      Find at <strong className="code">{stage!.name}</strong> where
+                    </span>
+                    <Pick label="Field to search" value={field} options={fields} onChange={(f) => setFind({ ...find, field: f })} code />
+                    <Pick label="Comparison" value={find.op} options={FIND} onChange={(op) => setFind({ ...find, op })} />
+                    {find.op !== "empty" && <input aria-label="Value to find" value={find.value} onChange={(e) => setFind({ ...find, value: e.target.value })} />}
+                    <button>Find</button>
+                  </form>
+                )}
+                {listing && (
+                  <div className="tools">
+                    {pipeline && pipeline.stages.length > 8 && stage && (
+                      <Pick label="Go to a step" value={stage.name} options={pipeline.stages.map((s) => s.name)} onChange={select} code />
+                    )}
+                    {troubled.length > 0 && view !== "yaml" && (
+                      <button
+                        className="link bad"
+                        onClick={() => {
+                          const now = troubled.findIndex((s) => s.name === stage?.name);
+                          select(troubled[(now + 1) % troubled.length].name);
+                          setPart("records");
+                        }}
+                      >
+                        {troubled.length === 1 ? "1 step has a problem" : `${troubled.length} steps have problems`}
+                      </button>
+                    )}
+                  </div>
                 )}
               </div>
-            )}
-          </div>
-        </div>
-        {pin && (
-          <div className="following" role="status">
-            <span className="wrap">
-              {path ? (
-                <>
-                  Following <strong className="code">{pin.field}</strong> of <strong className="code">{pin.stage}</strong> through {count(path.fields.size)} {path.fields.size === 1 ? "step" : "steps"}
-                  {path.unsure && ". Some links of this pipeline are not known, so the way can be longer"}
-                </>
-              ) : (
-                <>
-                  <strong className="code">{pin.field}</strong> of <strong className="code">{pin.stage}</strong> {lines ? "is not in the pipeline any more" : "can be followed once the pipeline has no problems"}
-                </>
-              )}
-            </span>
-            <button onClick={() => setPin(undefined)}>Stop following</button>
-          </div>
-        )}
-        {view === "changes" ? (
-          <section className="details sheet-page" aria-label="Details">
-            <Changes
-              before={earlier?.text ?? saved}
-              after={text}
-              since={earlier?.label}
-              effects={runs.effects}
-              running={!runs.untested}
-              onSelect={(s) => {
-                show(s);
-              }}
-              pick={opened.history && <Versions host={host} opened={opened} value={earlier} onChange={setEarlier} />}
-              git={git?.(dirty)}
-              fresh={fresh}
-              edited={edited}
-              onOpen={setView}
-              readAt={(stage) => readAt(lines, stage)}
-            >
-              <div className="stack tight">
-                <div className="row">
-                  {earlier && editable && text !== earlier.text && (
-                    <button
-                      onClick={() => {
-                        draft.put(earlier.text);
-                        setEarlier(undefined);
-                      }}
-                    >
-                      Go back to this version
-                    </button>
+            </div>
+            {pin && (
+              <div className="following" role="status">
+                <span className="wrap">
+                  {path ? (
+                    <>
+                      Following <strong className="code">{pin.field}</strong> of <strong className="code">{pin.stage}</strong> through {count(path.fields.size)} {path.fields.size === 1 ? "step" : "steps"}
+                      {path.unsure && ". Some links of this pipeline are not known, so the way can be longer"}
+                    </>
+                  ) : (
+                    <>
+                      <strong className="code">{pin.field}</strong> of <strong className="code">{pin.stage}</strong> {lines ? "is not in the pipeline any more" : "can be followed once the pipeline has no problems"}
+                    </>
                   )}
-                  {editable && unsaved && (
-                    <button className="primary" disabled={save.busy} onClick={() => save.act(text, mine)}>
-                      {save.label}
-                    </button>
-                  )}
-                  {draft.past.length > 0 && <button onClick={undo}>Undo last change</button>}
-                </div>
-                {save.note}
+                </span>
+                <button onClick={() => setPin(undefined)}>Stop following</button>
               </div>
-            </Changes>
-          </section>
-        ) : view === "rejected" && pipeline ? (
-          <section className="details sheet-page" aria-label="Details">
-            <Rejected
-              host={host}
-              opened={opened}
-              pipeline={pipeline}
-              text={good.current!.text}
-              trial={listed}
-              totals={withheld ? undefined : shown?.result}
-              editable={editable}
-              stale={stale && !withheld}
-              following={active.length > 0}
-              gone={runs.start}
-              onFilter={choose}
-              onStage={(s) => {
-                show(s, "form");
-              }}
-              onEdit={(next) => (broken ? setSaid(elsewhere) : edit(next))}
-            />
-          </section>
-        ) : view === "graph" && pipeline && stage ? (
-          <div className="split across">
-            <main aria-label="Steps">
-              <Graph
-                pipeline={pipeline}
-                counted={reached}
-                filtered={filtered}
-                stale={stale && !!shown}
-                failure={failure}
-                copies={copies}
-                certain={certain}
-                selected={stage.name}
-                picked={pickedOutcome}
-                marks={marks}
-                fieldsOf={fieldsOf}
-                pin={pin}
-                path={path}
-                onSelect={(s) => setSelected(s.name)}
-                onOutcome={pickOutcome}
-                onPin={follow}
-              />
-            </main>
-            {details}
-          </div>
-        ) : view === "holo" && pipeline && stage ? (
-          <div className="split deep">
-            <main aria-label="Steps">
-              <Suspense fallback={<p className="empty">Drawing the steps</p>}>
-                <Holo
+            )}
+            {view === "changes" ? (
+              <section className="details sheet-page" aria-label="Details">
+                <Changes
+                  before={earlier?.text ?? saved}
+                  after={text}
+                  since={earlier?.label}
+                  effects={runs.effects}
+                  running={!runs.untested}
+                  onSelect={(s) => {
+                    show(s);
+                  }}
+                  pick={opened.history && <Versions host={host} opened={opened} value={earlier} onChange={setEarlier} />}
+                  git={git?.(dirty)}
+                  fresh={fresh}
+                  edited={edited}
+                  onOpen={setView}
+                  readAt={(stage) => readAt(lines, stage)}
+                >
+                  <div className="stack tight">
+                    <div className="row">
+                      {earlier && editable && text !== earlier.text && (
+                        <button
+                          onClick={() => {
+                            draft.put(earlier.text);
+                            setEarlier(undefined);
+                          }}
+                        >
+                          Go back to this version
+                        </button>
+                      )}
+                      {editable && unsaved && (
+                        <button className="primary" disabled={save.busy} onClick={() => save.act(text, mine)}>
+                          {save.label}
+                        </button>
+                      )}
+                      {draft.past.length > 0 && <button onClick={undo}>Undo last change</button>}
+                    </div>
+                    {save.note}
+                  </div>
+                </Changes>
+              </section>
+            ) : view === "rejected" && pipeline ? (
+              <section className="details sheet-page" aria-label="Details">
+                <Rejected
+                  host={host}
+                  opened={opened}
                   pipeline={pipeline}
-                  counted={reached}
+                  text={good.current!.text}
+                  trial={listed}
+                  totals={withheld ? undefined : shown?.result}
+                  editable={editable}
+                  stale={stale && !withheld}
+                  following={active.length > 0}
+                  gone={runs.start}
+                  onFilter={choose}
+                  onStage={(s) => {
+                    show(s, "form");
+                  }}
+                  onInside={(calls, step) => {
+                    if (!findCall(pipeline, schemas, calls)) return setSaid("The shared steps are not in this version of the pipeline any more.");
+                    setView("steps");
+                    enter(calls, step);
+                  }}
+                  onEdit={(next) => (broken ? setSaid(elsewhere) : edit(next))}
+                />
+              </section>
+            ) : view === "graph" && pipeline && stage ? (
+              <div className="split across">
+                <main aria-label="Steps">
+                  <Graph
+                    pipeline={pipeline}
+                    counted={reached}
+                    filtered={filtered}
+                    stale={stale && !!shown}
+                    failure={failure}
+                    copies={copies}
+                    certain={certain}
+                    selected={stage.name}
+                    picked={pickedOutcome}
+                    marks={marks}
+                    fieldsOf={fieldsOf}
+                    pin={pin}
+                    path={path}
+                    onSelect={(s) => setSelected(s.name)}
+                    onOutcome={pickOutcome}
+                    onPin={follow}
+                  />
+                </main>
+                {details}
+              </div>
+            ) : view === "holo" && pipeline && stage ? (
+              <div className="split deep">
+                <main aria-label="Steps">
+                  <Suspense fallback={<p className="empty">Drawing the steps</p>}>
+                    <Holo
+                      pipeline={pipeline}
+                      counted={reached}
+                      journeys={journeys}
+                      before={saw}
+                      filtered={filtered}
+                      stale={stale && !!shown}
+                      failure={failure}
+                      copies={copies}
+                      selected={stage.name}
+                      picked={pickedOutcome}
+                      marks={marks}
+                      onSelect={(s) => setSelected(s.name)}
+                      onOutcome={pickOutcome}
+                      onGraph={() => setView("graph")}
+                    />
+                  </Suspense>
+                </main>
+                {details}
+              </div>
+            ) : view === "yaml" ? (
+              <div className="split">
+                <main aria-label="Steps">
+                  <YamlPane
+                    text={text}
+                    onChange={(t) => draft.put(t, true)}
+                    onSelect={setSelected}
+                    onUndo={undo}
+                    onRedo={redo}
+                    readOnly={!editable}
+                    jump={jump}
+                    selected={stage?.name ?? ""}
+                    pipeline={parsed}
+                    counted={finished}
+                    stale={stale}
+                    failed={!!failure}
+                    problems={problems}
+                    about={about}
+                    fieldsOf={fieldsOf}
+                    before={fresh ? undefined : saved}
+                  />
+                </main>
+                {details}
+              </div>
+            ) : pipeline && stage ? (
+              <main aria-label="Steps">
+                <Steps
+                  pipeline={pipeline}
+                  counted={counted}
                   journeys={journeys}
-                  before={saw}
                   filtered={filtered}
                   stale={stale && !!shown}
-                  failure={failure}
-                  copies={copies}
+                  testing={run.state === "running"}
+                  failed={!!failure}
+                  certain={certain}
                   selected={stage.name}
-                  picked={pickedOutcome}
                   marks={marks}
-                  onSelect={(s) => setSelected(s.name)}
-                  onOutcome={pickOutcome}
-                  onGraph={() => setView("graph")}
-                />
-              </Suspense>
-            </main>
-            {details}
-          </div>
-        ) : view === "yaml" ? (
-          <div className="split">
-            <main aria-label="Steps">
-              <YamlPane
-                text={text}
-                onChange={(t) => draft.put(t, true)}
-                onSelect={setSelected}
-                onUndo={undo}
-                onRedo={redo}
-                readOnly={!editable}
-                jump={jump}
-                selected={stage?.name ?? ""}
-                pipeline={parsed}
-                counted={finished}
-                stale={stale}
-                failed={!!failure}
-                problems={problems}
-                about={about}
-                fieldsOf={fieldsOf}
-                before={fresh ? undefined : saved}
-              />
-            </main>
-            {details}
-          </div>
-        ) : pipeline && stage ? (
-          <main aria-label="Steps">
-            <Steps
-              pipeline={pipeline}
-              counted={counted}
-              journeys={journeys}
-              filtered={filtered}
-              stale={stale && !!shown}
-              testing={run.state === "running"}
-              failed={!!failure}
-              certain={certain}
-              selected={stage.name}
-              marks={marks}
-              path={path}
-              before={before}
-              single={follows}
-              trail={trail}
-              onSelect={(s) => {
-                setSelected(s.name);
-              }}
-              picked={pickedOutcome}
-              onOutcome={pickOutcome}
-            >
-              {details}
-            </Steps>
-            {editable && (
-              <div className="row add-input">
-                <PickFile
-                  label="Add an input file"
-                  onPick={(file, layout, given) => {
-                    if (broken) return setSaid(elsewhere);
-                    if (replaced(pipeline).some((path) => sameFile(path, file)))
-                      return setSaid(`This pipeline writes a file named ${file} itself, so a run would replace the one you add. Give one of them another name.`);
-                    const name = freeName(pipeline, stepName(file));
-                    if (!edit(insertSource(text, pipeline, name, source(name, file, layout)), name)) return;
-                    onData(name, given);
-                    setPart("form");
+                  path={path}
+                  before={before}
+                  single={follows}
+                  trail={trail}
+                  onSelect={(s) => {
+                    setSelected(s.name);
                   }}
-                />
-              </div>
+                  picked={pickedOutcome}
+                  onOutcome={pickOutcome}
+                >
+                  {details}
+                </Steps>
+                {editable && (
+                  <div className="row add-input">
+                    <PickFile
+                      label="Add an input file"
+                      onPick={(file, layout, given) => {
+                        if (broken) return setSaid(elsewhere);
+                        if (replaced(pipeline).some((path) => sameFile(path, file)))
+                          return setSaid(`This pipeline writes a file named ${file} itself, so a run would replace the one you add. Give one of them another name.`);
+                        const name = freeName(pipeline, stepName(file));
+                        if (!edit(insertSource(text, pipeline, name, source(name, file, layout)), name)) return;
+                        onData(name, given);
+                        setPart("form");
+                      }}
+                    />
+                  </div>
+                )}
+              </main>
+            ) : (
+              <main aria-label="Steps">
+                <p className="empty">
+                  {stepless(text)
+                    ? `This file does not list any steps yet.${editable ? " Open YAML to write them." : ""}`
+                    : `Klinx cannot show this file as steps. Open YAML to ${editable ? "read and change" : "read"} it.`}
+                </p>
+              </main>
             )}
-          </main>
-        ) : (
-          <main aria-label="Steps">
-            <p className="empty">
-              {stepless(text)
-                ? `This file does not list any steps yet.${editable ? " Open YAML to write them." : ""}`
-                : `Klinx cannot show this file as steps. Open YAML to ${editable ? "read and change" : "read"} it.`}
-            </p>
-          </main>
+          </>
         )}
       </div>
     </div>

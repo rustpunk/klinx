@@ -340,10 +340,13 @@ test("a file with an awkward name or content still gives a pipeline that runs", 
   }
 });
 
-test("a pipeline with shared steps says why records are missing", async ({ page, demo }) => {
+test("the demo tests a pipeline with shared steps and shows what is inside", async ({ page, demo }) => {
   await page.goto(`${demo}/?pipeline=customer_clean.yaml`);
-  await expect(page.locator(".run")).toContainText("Test runs cannot include those yet");
-  await expect(page.locator(".steps > li").first()).toBeVisible();
+  await expect(page.locator(".run")).toContainText("Tested on every record: 8 from people.");
+  await expect(row(page, "cleaned_people")).toContainText("8 would be written");
+  await row(page, "clean").locator(".stage-name").click();
+  await button(page, "Look inside clean").click();
+  await expect(page.locator(".inside")).toContainText("8");
 });
 
 test("fields say where they come from and what uses them", async ({ page, demo }) => {
@@ -1546,7 +1549,7 @@ test("a rule that the run did not get to is not said to leave nothing out", asyn
     await page.locator("input[type=file]").first().setInputFiles({ name: "orders.csv", mimeType: "text/csv", buffer: Buffer.from("id,v\n1,4\n9,y\n3,1\n3,2\n") });
     await button(page, "Steps").click();
     await expect(page.locator(".run")).toContainText("This run would fail.");
-    await expect(row(page, "cut")).toContainText("The run failed before this was finished.");
+    await expect(row(page, "cut")).toContainText("This was finished, but its records could not be counted.");
     await button(page, "Rejected").click();
     await expect(details(page)).toContainText("What cut left out could not be counted, because this run fails.");
     await expect(details(page)).not.toContainText("No rule of this pipeline");
@@ -1771,7 +1774,7 @@ test("rules inside a grouping or a look-up are not passed over", async ({ page }
     // One record did reach the look-up, and it ended the run.
     await row(page, "placed").locator(".stage-name").click();
     await button(page, "Records").click();
-    await expect(details(page).getByRole("heading")).toHaveText("The run failed before placed was finished");
+    await expect(details(page).getByRole("heading")).toHaveText("The run failed at placed");
     await button(page, "Form").click();
     await expect(page.locator(".form")).toContainText("Fail the whole run.");
     await expect(page.locator(".form")).not.toContainText(/this data|0 kept|0 left out/);

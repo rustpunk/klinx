@@ -113,6 +113,10 @@ export type Counted = {
   supply: boolean;
   /** Records may have gone on from here without a match, and it is not known which. */
   unsaid: boolean;
+  /** What became of the step itself. `stopped` was at work when another ended the run. */
+  state: "never" | "finished" | "failed" | "stopped";
+  /** Shared steps whose outputs all get the records of the first one. */
+  mixed: boolean;
 };
 
 /** Records that went the same way. */
@@ -168,6 +172,8 @@ export type Totals = {
 export type Stop = {
   /** Absent when the engine does not say which of several splits failed. */
   stage: string | null;
+  /** Where that step runs shared steps, the way to the one in there. */
+  inside: string[];
   origin: string;
   row: number;
   reason: string;
@@ -183,7 +189,7 @@ export type Errors = {
   own: number;
   /** A file without a path stands for errors that would not be listed. */
   files: { path: string | null; rows: number }[];
-  kinds: { id: number; stage: string | null; reason: string; field: string; own: boolean; count: number }[];
+  kinds: { id: number; stage: string | null; inside: string[]; reason: string; field: string; own: boolean; count: number }[];
   total: number;
   /** Why a real run would fail, which leaves its error files unfinished. */
   failure: string | null;
@@ -200,7 +206,7 @@ export type Used = { stage: string; kind: "yours" | "assigned"; name?: string; f
 export type Unfit = "several" | "none" | "folder" | "outside" | "created" | "age" | { missing: string[] } | { alike: string };
 export type Trial = Totals & { trial: string; inputs: Used[] };
 export type Refused = {
-  refused: "limit" | "engine" | "unwritable" | "varies" | "too_large" | { source_count: string } | { names: string } | { invalid: string } | { channel: string } | { schema: { stage: string; path: string; detail: string | null } } | { missing_input: string } | { files: { stage: string; why: Unfit } } | { external: { stage: string | null; needs: "shared_steps" | "other_data" | "path" | "schema" | "rules" | "environment" } } | { together: { first: Stop; rejected: number; failure: string | null; varies: Varies } };
+  refused: "limit" | "engine" | "unwritable" | "varies" | "too_large" | { source_count: string } | { names: string } | { invalid: string } | { channel: string } | { schema: { stage: string; path: string; detail: string | null } } | { shared: { missing: string } | { unreadable: { path: string; detail: string } } | { unfit: string | null } } | { missing_input: string } | { files: { stage: string; why: Unfit } } | { external: { stage: string | null; needs: "shared_steps" | "other_data" | "path" | "schema" | "rules" | "environment" } } | { together: { first: Stop; rejected: number; failure: string | null; varies: Varies } };
   /** Kept when the rejected records can still be listed. */
   trial?: string;
 };

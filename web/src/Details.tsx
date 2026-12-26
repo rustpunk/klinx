@@ -14,7 +14,7 @@ import { driver, lookedUp, rewritten, unread } from "./pipeline";
 import type { Pipeline, Stage } from "./pipeline";
 import { Passing, passes } from "./Steps";
 import { useAnswer } from "./useRuns";
-import { count, doubt, fails, isProblem, isQuiet, list, outcome, share, show, unit } from "./words";
+import { answered, count, doubt, endedAt, fails, isProblem, isQuiet, list, outcome, share, show, unit } from "./words";
 
 export type Filter = { id: string; label: string; clause: Clause };
 
@@ -37,8 +37,7 @@ function headline(counted: Counted, rows: Rows | undefined, filtered: boolean, f
   if (!rows) return [name, ""];
   if (!total && filtered && counted.followed === false)
     return [`Records cannot be followed to ${name} from these conditions`, ""];
-  // A step that counts others was finished.
-  if (!total && failed && !counted.outcomes.some((o) => o.total)) return [`The run failed before ${name} was finished`, ""];
+  if (!total && failed && !answered(counted)) return [endedAt(name, counted), ""];
   if (!total)
     return filtered
       ? [`None of these ${certain ? "reached" : "is counted at"} ${name}`, ""]
@@ -77,7 +76,7 @@ export function consequence(o: Outcome, stage: Stage, { failure, varies }: Total
   if (o.reason === "filter") return `${they} did not fit the rule in ${stage.name}, which does not pass ${them} on.`;
 }
 
-export function Records(props: Shared & { /** The fields of the step in the draft. */ fields: { name: string; type?: string }[]; certain: boolean; stale: boolean; onFix: () => void; onErrors: () => void }) {
+export function Records(props: Shared & { /** The fields of the step in the draft. */ fields: { name: string; type?: string }[]; certain: boolean; stale: boolean; /** Absent where the step cannot be changed. */ onFix?: () => void; onErrors: () => void }) {
   const { fields, host, opened, trial, stage, counted, certain, stale, filters, onFilter, gone, channel, onFix, onErrors } = props;
   const only = useMemo(() => filters.map((f) => f.clause), [filters]);
   const key = JSON.stringify([trial.trial, stage.name, only]);
@@ -146,7 +145,7 @@ export function Records(props: Shared & { /** The fields of the step in the draf
       {effect && (
         <div className="notice">
           <span>{effect}</span>
-          {(focus.kind === "unmatched" || focus.reason) && <button onClick={onFix}>Change what happens</button>}
+          {onFix && (focus.kind === "unmatched" || focus.reason) && <button onClick={onFix}>Change what happens</button>}
           {focus.kind === "stopped" && <button onClick={onErrors}>See every error</button>}
         </div>
       )}
@@ -262,7 +261,7 @@ function soughtBy(stage: Stage) {
 }
 
 /** One record as it came in and as it went out. */
-function One({ host, opened, trial, stage, counted, gone, row, stale, channel, onFix }: Shared & { row: Row; stale: boolean; onFix: () => void }) {
+function One({ host, opened, trial, stage, counted, gone, row, stale, channel, onFix }: Shared & { row: Row; stale: boolean; onFix?: () => void }) {
   const { value } = useAnswer<Record_>(host, opened, trial.trial, { record: { stage: stage.name, id: row.id } }, [], gone);
   const [all, setAll] = useState(false);
   const o = counted.outcomes.find((x) => x.key === row.outcome);
@@ -303,7 +302,7 @@ function One({ host, opened, trial, stage, counted, gone, row, stale, channel, o
       {effect && (
         <div className="notice">
           <span>{effect}</span>
-          {(o.kind === "unmatched" || o.reason) && <button onClick={onFix}>Change what happens</button>}
+          {onFix && (o.kind === "unmatched" || o.reason) && <button onClick={onFix}>Change what happens</button>}
         </div>
       )}
       <div className="table" tabIndex={0} role="region" aria-label="Fields of this record">

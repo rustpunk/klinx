@@ -38,7 +38,7 @@ const pipeline = read(TEXT)!;
 const step = (name: string, kind: string, from: [string, string | null][], outcomes: Partial<Counted["outcomes"][number]>[], received?: number): Counted => {
   const all = outcomes.map((o) => ({ kind: "passed", ends: false, shown: o.total, ...o }) as Counted["outcomes"][number]);
   const n = all.reduce((t, o) => t + o.total, 0);
-  return { name, kind, inputs: from.map(([stage, port]) => ({ stage, port, lookup: false })), group_by: [], received: received ?? n, out: n, outcomes: all, fields: [], selects: false, traced: true, seen: true, varies: null as unknown as Counted["varies"], by_time: false, supply: false, unsaid: false };
+  return { name, kind, inputs: from.map(([stage, port]) => ({ stage, port, lookup: false })), group_by: [], received: received ?? n, out: n, outcomes: all, fields: [], selects: false, traced: true, seen: true, varies: null as unknown as Counted["varies"], by_time: false, supply: false, unsaid: false, state: "finished", mixed: false };
 };
 /** A run in which so many of 100 records take the first branch, and some stop at the source. */
 const run = (x: number, stopped = 0) => {
@@ -198,7 +198,7 @@ test("a failed run keeps every step in the picture", async ({ page, demo }) => {
   await button(page, "3D").click();
   await expect(tag(page, "product_lookup")).toContainText("The run failed here");
   await expect(page.locator(".tag")).toHaveCount(7);
-  await expect(tag(page, "fulfilled_orders")).toContainText("no result, the run stopped");
+  await expect(tag(page, "fulfilled_orders")).toContainText("did not run");
 });
 
 test("after an edit each step says how many more or fewer records leave it", async ({ page, demo }) => {

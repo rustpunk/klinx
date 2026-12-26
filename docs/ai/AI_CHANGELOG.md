@@ -499,6 +499,17 @@ Klinx and Dioxus Desktop share rfd 0.17.2 with XDG portal support on Linux. This
 - The browser client has a third view of the steps, 3D (`web/src/Holo.tsx`). The height of a block is its number of records on one scale for the whole run, except that a layer never gets lower than can be seen (`LEAST` in `solids.ts`), so the few records that stopped look like more than they are beside thousands. Their number is written beside them.
 - It takes everything from the counts and journeys that the other views use, and asks the server for nothing. A layer has the colour of the branch its records took last, which is known only while all journeys are listed. Otherwise a step has one colour for each of its own outcomes.
 - After an edit, records fly from where they were to where they are (`moves()` in `solids.ts`). Two runs only say how many records went each way, so records that changed their way are paired by how long they went together. The totals are exact, but which way the records of one lost way took now is an inference when several ways changed at once.
-- A step without a result keeps its place as a broken outline. The client cannot tell a step that never began from one that was not finished, so both say that the run stopped.
+- A step without a result keeps its place as a broken outline.
 - The stage is dark in both themes. `.night` in `tokens.css` gives what stands on it the dark colours.
 - Names are placed once the picture rests, and only moved with their blocks before that. Drawing does not go through React.
+
+## 2026-12-26 — Inside shared steps, and steps that never ran
+
+- A test runs pipelines with composition nodes. `compile/shared.rs` puts the `.comp.yaml` files sent along where the engine looks for them. `shared_steps` in `klinx-core` decides which files are needed and which cannot be used. A compile takes them too, so such a pipeline is no longer called uncheckable. A run for a channel still refuses shared steps, because a channel can change their settings.
+- No output can be attached to a step inside a composition. `compile/trial/inside.rs` listens to the engine's `StepObserver` and makes a pipeline of its own from each call, so counts, journeys, records and conditions are the same code inside and outside. `Capture::inside` finds it by the names of the calls.
+- `StepObserver` also gives the state of every step. A step it never names never began. A step can be finished while the output attached to it is not, because the run failed in between. `doubt()` then drops that table, so a count that is shown is a whole one, except at a step that is `failed` or `stopped`.
+- `answered()` and `ending()` in `web/src/words.ts` are the only places that decide whether no records is an answer and what is said otherwise. In 3D a step that got no records is a flat frame, and one that never ran a broken outline.
+- The engine calls the added outputs of the counting run and those of the run without them differently often. A step finished in one and not in the other is not counted.
+- A composition opens as a view of its own with the way to it above, in Steps, Graph and 3D. Its steps can be read there and not edited, because the same file can be used by other pipelines.
+- Rejected rows name a step inside a composition with its calls, as `transform:clean.normalize_names`. The labels that Klinx reads are those of the engine from this pin on.
+- **All eight Clinker crates are pinned to `cc691ea37`** (was `1f8f14b99`). A group whose total cannot be worked out is now a rejected group under `strategy: continue`, and no longer ends the run.

@@ -7,10 +7,11 @@ import type { Edit } from "./edits";
 import { onError } from "./edits";
 import { Cross, Value, Waiting } from "./Grid";
 import type { Host, Opened } from "./host";
+import { LookInside } from "./Inside";
 import { Entry, Line, Pager, Pick } from "./parts";
 import type { Pipeline, Stage } from "./pipeline";
 import { useAnswer } from "./useRuns";
-import { again, count, does, doubt, fails, isDigits, list, namesFile, place, reason, rejection, sayRoute, show } from "./words";
+import { again, answered, count, does, doubt, fails, isDigits, list, namesFile, place, reason, rejection, sayRoute, show } from "./words";
 import { at, stated, string } from "./yaml";
 
 type Props = {
@@ -27,6 +28,8 @@ type Props = {
   gone: () => void;
   onFilter: (filter: Filter) => void;
   onStage: (stage: string) => void;
+  /** Open the shared steps of a call at one of them. */
+  onInside: (calls: string[], step: string) => void;
   onEdit: (next: Edit) => void;
 };
 
@@ -59,7 +62,7 @@ export function Rejected(props: Props) {
 /** The most errors on one page. */
 const SIZE = 50;
 
-function ErrorList({ host, opened, pipeline, trial, gone, onFilter, stale }: Props) {
+function ErrorList({ host, opened, pipeline, trial, gone, onFilter, onInside, stale }: Props) {
   const [kind, setKind] = useState<number | null>(null);
   const [from, setFrom] = useState(0);
   const [read, setRead] = useState<number>();
@@ -90,6 +93,8 @@ function ErrorList({ host, opened, pipeline, trial, gone, onFilter, stale }: Pro
   const named = data.files.filter((f) => f.path && f.rows);
   const unlisted = data.files.filter((f) => !f.path).reduce((n, f) => n + f.rows, 0);
   const sources = new Set(data.rows.map((r) => r.origin)).size > 1 || pipeline.stages.filter((s) => s.kind === "source").length > 1;
+  // One way in for each step that rejected something in there.
+  const within = data.kinds.filter((k, i) => k.stage !== null && k.inside.length && (kind === null || kind === k.id) && data.kinds.findIndex((o) => place(o.stage, o.inside) === place(k.stage, k.inside)) === i);
   const mixed = kind === null && data.kinds.length > 1;
   // A value that stands in the field it was meant for is marked there. Others,
   // such as one that was worked out on the way, need a column of their own.
@@ -120,11 +125,16 @@ function ErrorList({ host, opened, pipeline, trial, gone, onFilter, stale }: Pro
           <button key={k.id} aria-pressed={kind === k.id} onClick={() => choose(k.id)}>
             <strong className="amount">{count(k.count)}</strong>{" "}
             <span className="grow">
-              <strong className="code">{place(k.stage)}</strong> <span>{sayKind(k, reads(k.stage))}</span>
+              <strong className="code">{place(k.stage, k.inside)}</strong> <span>{sayKind(k, reads(k.stage))}</span>
             </span>
           </button>
         ))}
       </div>
+      {within.map((k) => (
+        <p key={k.id} className="row">
+          <LookInside name={[k.stage, ...k.inside.slice(0, -1)].join(" › ")} onOpen={() => onInside([k.stage!, ...k.inside.slice(0, -1)], k.inside.at(-1)!)} />
+        </p>
+      ))}
       {data.rows.some((r) => r.reason === "aggregate_finalize") && (
         <p className="hint">When a total cannot be worked out, Clinker does not say for which group. The record listed for it can belong to another group, and other groups can be missing as well.</p>
       )}
@@ -172,7 +182,7 @@ function ErrorList({ host, opened, pipeline, trial, gone, onFilter, stale }: Pro
                   </td>
                   {mixed && (
                     <td className="why">
-                      {place(r.stage)}: {sayKind(r, !!r.value)}
+                      {place(r.stage, r.inside)}: {sayKind(r, !!r.value)}
                     </td>
                   )}
                   {values && <td className={r.value ? "" : "quiet"}>{stands(r) ? "–" : r.value || "–"}</td>}
@@ -392,7 +402,7 @@ function Rules({ pipeline, totals, onFilter, onStage, dim }: Props & { totals: T
               .filter((o) => o.kind === "to")
               .map((o) => (
                 <li key={o.key}>
-                  <strong className="amount" aria-hidden="true">{totals.failure && !o.total ? "–" : count(o.total)}</strong>
+                  <strong className="amount" aria-hidden="true">{totals.failure && !o.total && !answered(c) ? "–" : count(o.total)}</strong>
                   <span className="grow">
                     <strong className="code">{o.port}</strong>: {sayRoute(stage, o.port!)}. <span className="hint">{goes(stage, o.port)}</span>
                   </span>
@@ -401,7 +411,7 @@ function Rules({ pipeline, totals, onFilter, onStage, dim }: Props & { totals: T
                       Show {records(o.total)}
                     </button>
                   ) : (
-                    <span className="hint">{totals.failure ? "Not known, because this run fails" : "No records"}</span>
+                    <span className="hint">{totals.failure && !answered(c) ? "Not known, because this run fails" : "No records"}</span>
                   )}
                 </li>
               ))}

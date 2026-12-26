@@ -13,7 +13,7 @@ import { pointing } from "./pointed";
 import { Original } from "./parts";
 import { Strands } from "./Strands";
 import { draw } from "./strands";
-import { LOST, absent, became, count, does, doubled, doubt, isProblem, isQuiet, show, repeated, tally } from "./words";
+import { LOST, absent, answered, became, count, does, doubled, doubt, isProblem, isQuiet, show, repeated, tally } from "./words";
 
 const LANE = 18;
 const x = (lane: number) => 17 + lane * LANE;
@@ -149,7 +149,7 @@ export function Passing({ path, stage }: { path: Path; stage: Stage }) {
   );
 }
 
-export type Mark = { changed?: "changed" | "new"; problem?: string; /** The words of the engine, where those above are others. */ raw?: string; /** Why it has no records. */ idle?: string };
+export type Mark = { changed?: "changed" | "new"; problem?: string; /** The words of the engine, where those above are others. */ raw?: string; /** Why it has no records. */ idle?: string; /** What became of it in a run that failed, where that leaves something out. */ ended?: { says: string; short: string } };
 
 export function Steps({
   pipeline,
@@ -272,7 +272,7 @@ export function Steps({
             const on = s.name === selected;
             const c = counted.get(s.name);
             const mark = marks.get(s.name);
-            const empty = failed && c && !c.outcomes.some((o) => o.total);
+            const empty = failed && !answered(c);
             const none = filtered && c && c.followed !== false && !c.outcomes.some((o) => o.shown);
             const lost = filtered && c?.followed === false;
             const was = before?.get(s.name);
@@ -298,11 +298,12 @@ export function Steps({
                           onOutcome(s, k);
                         }} />
                       ) : (
-                        <div className="outcomes quiet">{mark?.idle ?? (empty ? "The run failed before this was finished." : "")}</div>
+                        <div className="outcomes quiet">{mark?.idle ?? (empty ? mark?.ended?.says : "")}</div>
                       )}
                       {c && !lost && !empty && <Strip stage={c} most={most} />}
                       {c && record && !on && <Made stage={c} record={record} reached={[...trail!.keys()].indexOf(s.name) * stride(trail!.size)} />}
                       {c && s.kind === "aggregate" && c.kind === "aggregate" && !!c.out && !filtered && !failed && <p className="hint">{became(c)}</p>}
+                      {c && !empty && mark?.ended && <p className="hint">{mark.ended.says}</p>}
                       {c && doubt(c) && !empty && <p className="hint">{doubt(c)}</p>}
                       {c?.unsaid && !empty && <p className="hint">Records go on from here with or without a match, and it is not known which found one.</p>}
                       {mark?.problem && (

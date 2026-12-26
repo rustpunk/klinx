@@ -41,6 +41,7 @@ use clinker_plan::{
     error::PipelineError,
     plan::{execution::PlanNode, properties::PartitioningKind},
     security::validate_path,
+    yaml::Spanned,
 };
 use klinx_core::{
     pipeline_view::{Timed, reads_source_count, relies_on_order, shared_reads, timed},
@@ -59,7 +60,9 @@ use std::{
 };
 
 mod files;
+mod inside;
 pub(crate) use files::{Read, Unfit};
+pub(crate) use inside::State;
 
 /// Names no authored pipeline is expected to use. A draft that does is refused.
 const TAP: &str = "klinx_tap_";
@@ -88,7 +91,8 @@ pub(crate) struct Request {
     pub text: String,
     /// The files given for each source stage.
     pub inputs: BTreeMap<String, Vec<Upload>>,
-    /// The text of schema files, by the path that the draft names them with.
+    /// The text of the files that hold its schemas and shared steps, by the path
+    /// that the draft names them with.
     #[serde(default)]
     pub schemas: super::Schemas,
     /// The channel to run it for.
@@ -158,6 +162,8 @@ pub(crate) enum Kind {
     Reshape,
     Cull,
     Envelope,
+    /// Steps shared through a file of their own.
+    Composition,
 }
 
 /// What a stage does with records it does not pass on, read from its settings.
@@ -220,6 +226,22 @@ pub(crate) struct Stage {
     /// Those of them that this stage sets.
     #[serde(default)]
     pub stamps: Vec<String>,
+    /// What a run of the draft as written did with it.
+    #[serde(default)]
+    pub state: State,
+    /// Shared steps that make new records, such as the rows of groups, so the
+    /// ones that leave are not the ones that came.
+    #[serde(default)]
+    pub regroups: bool,
+    /// Shared steps with a split somewhere in them.
+    #[serde(default)]
+    pub splits: bool,
+    /// The inputs of a call, in the order of `inputs`.
+    #[serde(skip)]
+    ports: Vec<String>,
+    /// The step in a call whose records leave it.
+    #[serde(skip)]
+    end: Option<Input>,
     /// Passes its records on in an order that is not the same in every run.
     #[serde(skip)]
     shuffles: bool,
@@ -238,6 +260,10 @@ pub(crate) struct Stop {
     /// Absent when a split failed and the draft has several. The engine does
     /// not say which.
     pub stage: Option<String>,
+    /// For one in a call, which `stage` then names: the calls inside that one
+    /// and the step itself. Empty when it is not known which step it was.
+    #[serde(default)]
+    pub inside: Vec<String>,
     pub origin: String,
     pub row: u64,
     pub reason: String,
@@ -251,6 +277,59 @@ pub(crate) struct Stop {
     /// The record as rejected: indexes into the report's columns, and text.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub record: Vec<(usize, String)>,
+}
+
+impl Stage {
+    /// The records that leave it are not the ones that came.
+    pub(crate) fn makes_new(&self) -> bool {
+        self.kind == Kind::Aggregate || self.regroups
+    }
+
+    /// Its records are not known.
+    fn forget(&mut self) {
+        self.matched = None;
+        for output in &mut self.outputs {
+            output.table = None;
+        }
+    }
+
+    /// Shared steps with several outputs. Clinker gives every reader the records
+    /// of the first (clinker issue 1315), so a run does not do what it says.
+    pub(crate) fn mixed(&self) -> bool {
+        self.kind == Kind::Composition && self.outputs.len() > 1
+    }
+}
+
+impl Stop {
+    /// The same as the steps of a call see it, if it was in there.
+    fn inside(&self, calls: &[String]) -> Option<Self> {
+        let Some(stage) = &self.stage else {
+            return Some(self.clone());
+        };
+        let place = [std::slice::from_ref(stage), &self.inside].concat();
+        // Somewhere in there, or in a call around it.
+        if place.len() <= calls.len() {
+            return (self.inside.is_empty() && calls.starts_with(&place)).then(|| Self {
+                stage: None,
+                ..self.clone()
+            });
+        }
+        let (stage, inside) = place.strip_prefix(calls)?.split_first()?;
+        Some(Self {
+            stage: Some(stage.clone()),
+            inside: inside.to_vec(),
+            ..self.clone()
+        })
+    }
+}
+
+/// What the steps of one call did, as a run of their own. Its sources are the
+/// inputs of the call.
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct Within {
+    /// The names of the calls around them, outermost first.
+    pub calls: Vec<String>,
+    pub report: Report,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -287,6 +366,9 @@ pub(crate) struct Report {
     #[serde(default)]
     pub by_time: bool,
     pub failure: Option<String>,
+    /// The calls of shared steps. Their tables follow those of the pipeline.
+    #[serde(default)]
+    pub within: Vec<Within>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -304,6 +386,8 @@ pub(crate) enum Refusal {
         stage: Option<String>,
         needs: Needs,
     },
+    /// Its shared steps cannot be used.
+    Shared(klinx_core::snapshot::SharedProblem),
     MissingInput(String),
     /// This stage reads how many records a source has. The attached outputs can
     /// give that a value where a real run has none.
@@ -364,6 +448,12 @@ pub(crate) fn conduct(
         Ok((written, _)) => written.report,
         Err(refusal) => return Ok(Err(refusal)),
     };
+    // Nor does another tell which steps it comes to.
+    settle(&mut report.stages, &written.stages);
+    for (within, found) in report.within.iter_mut().zip(&written.within) {
+        settle(&mut within.report.stages, &found.report.stages);
+        within.report.failure.clone_from(&written.failure);
+    }
     report.failure = written.failure;
     report.written = written.written.or(report.written);
     if first.grouped {
@@ -392,6 +482,7 @@ pub(crate) fn conduct(
             report.together = true;
             report.stages.clear();
             report.tables.clear();
+            report.within.clear();
             records.clear();
         }
     }
@@ -410,6 +501,17 @@ pub(crate) fn conduct(
         }));
     }
     Ok(Ok((report, records)))
+}
+
+/// Take the states of the draft as written. A step that was done there and not
+/// here has only a part of its records here, and nothing says how large a part.
+fn settle(stages: &mut [Stage], found: &[Stage]) {
+    for (stage, found) in stages.iter_mut().zip(found) {
+        if found.state == State::Finished && stage.state != State::Finished {
+            stage.forget();
+        }
+        stage.state = found.state;
+    }
 }
 
 /// Run in the single-use worker. The header is one JSON line and the tables
@@ -518,7 +620,8 @@ fn run(most: u64, pass: Pass, request: &Request, root: &Path) -> Outcome {
             },
         )?;
     super::elsewhere::move_in(&mut config);
-    if let Some((stage, needs)) = klinx_core::snapshot::needs_beside_files(&request.text, &config) {
+    if let Some((stage, needs)) = klinx_core::snapshot::needs_beside_shared(&request.text, &config)
+    {
         return Err(Refusal::External {
             stage: stage.map(str::to_owned),
             needs,
@@ -527,6 +630,13 @@ fn run(most: u64, pass: Pass, request: &Request, root: &Path) -> Outcome {
     if request.text.contains(TAP) {
         return Err(Refusal::Invalid(format!(
             "Names starting with {TAP} are reserved for test runs."
+        )));
+    }
+    let shared = super::shared::put(&request.text, &config, &request.schemas, root)
+        .map_err(Refusal::Shared)?;
+    if let Some((path, _)) = shared.files.iter().find(|(_, f)| f.text.contains(TAP)) {
+        return Err(Refusal::Invalid(format!(
+            "{path} uses a name starting with {TAP}, which is reserved for test runs."
         )));
     }
     let context = CompileContext::new(root);
@@ -544,21 +654,24 @@ fn run(most: u64, pass: Pass, request: &Request, root: &Path) -> Outcome {
         .transpose()
         .map_err(Refusal::Channel)?
         .unwrap_or_default();
-    if let Some(node) = config.nodes.iter().find(|n| reads_source_count(n)) {
+    let inside = shared.files.values().flat_map(|file| &file.nodes);
+    if let Some(node) = (config.nodes.iter().chain(inside)).find(|n| reads_source_count(n)) {
         return Err(Refusal::SourceCount(node.value.name().to_owned()));
     }
     if let Some(stage) = config.nodes.iter().find_map(|n| misnamed(&n.value)) {
         return Err(Refusal::Names(stage.to_owned()));
     }
     let (texts, inputs) = use_own_files(&mut config, &request.inputs, root)?;
-    let mut stages: Vec<Stage> = config.nodes.iter().map(|n| stage(&n.value)).collect();
+    let (mut stages, mut bodies) = inside::stages(&config, &shared);
     let aging = files::aging(&request.text);
     for stage in &mut stages {
         stage.by_time = stage.kind == Kind::Source && aging.contains(&stage.name);
     }
-    settle_ports(&mut stages);
-    trace(&config, &mut stages);
-    let varies = varies(&config, &stages);
+    let mut flat = inside::Flat::new(&config, &stages, &bodies);
+    trace(&flat.nodes, &mut flat.stages);
+    let varies = varies(&config, &flat.stages);
+    let places = Places::new(&flat.stages);
+    flat.tell(&mut stages, &mut bodies);
     let by_time = stages.iter().any(|s| s.by_time);
     let written = compile(&config)?;
     let data = Data {
@@ -570,15 +683,15 @@ fn run(most: u64, pass: Pass, request: &Request, root: &Path) -> Outcome {
     };
     let mut tables: Vec<Shared> = vec![];
     let mut known = vec![];
-    let (wrote, found) = match pass {
-        Pass::Written => data.run(&written, &config, &[])?,
+    let (wrote, found, mut heard) = match pass {
+        Pass::Written => data.run(&written, &config, &[], &bodies)?,
         Pass::Rejected => {
             // Listing every rejected record changes no decision about them.
             // The limits are left out, because one would end the list early.
             let mut listed = config.clone();
             list_all(&mut listed);
             lift_limits(&mut listed);
-            data.run(&compile(&listed)?, &listed, &[])?
+            data.run(&compile(&listed)?, &listed, &[], &[])?
         }
         Pass::Stages => {
             // Try every attachment together. One the planner rejects must not
@@ -615,10 +728,14 @@ fn run(most: u64, pass: Pass, request: &Request, root: &Path) -> Outcome {
             })?;
             tables = taps.iter().map(|_| Shared::default()).collect();
             known = taps.into_iter().map(|t| t.fields).collect();
-            data.run(&compile(&tapped)?, &tapped, &tables)?
+            data.run(&compile(&tapped)?, &tapped, &tables, &bodies)?
         }
     };
-    let errors = Errors::read(&found, &stages);
+    let errors = Errors::read(&found, &places);
+    heard.settle(&mut stages, &[]);
+    if wrote.is_err() {
+        heard.doubt(&mut stages);
+    }
     let grouped = config.nodes.iter().any(|n| match &n.value {
         PipelineNode::Source { config, .. } => {
             config.correlation_key.is_some()
@@ -628,31 +745,36 @@ fn run(most: u64, pass: Pass, request: &Request, root: &Path) -> Outcome {
     });
     let places: Vec<_> = inputs.iter().flat_map(|i| i.files.clone()).collect();
     let tables = tables.iter().map(|t| shown(take(t), &places));
-    let tables: Vec<Vec<u8>> = tables.collect();
+    let mut tables: Vec<Vec<u8>> = tables.collect();
     let lines = |t: &Vec<u8>| t.iter().filter(|b| **b == b'\n').count() as u64;
     let attached: u64 = tables.iter().map(lines).sum();
     let written = wrote.as_ref().ok().and_then(|n| n.checked_sub(attached));
     let failure = wrote.err();
-    Ok((
-        Answer {
-            grouped,
-            report: Report {
-                stops: errors.stops,
-                columns: errors.columns,
-                files: errors.files,
-                stages,
-                inputs,
-                tables: tables.iter().map(|t| t.len() as u64).collect(),
-                known,
-                written,
-                together: false,
-                varies,
-                by_time,
-                failure,
-            },
-        },
-        tables,
-    ))
+    let mut report = Report {
+        stops: errors.stops,
+        columns: errors.columns,
+        files: errors.files,
+        stages,
+        inputs,
+        tables: tables.iter().map(|t| t.len() as u64).collect(),
+        known,
+        written,
+        together: false,
+        varies,
+        by_time,
+        failure,
+        within: vec![],
+    };
+    for body in bodies {
+        let (mut within, given) = heard.report(body, &report);
+        for table in given {
+            let table = shown(table, &places);
+            within.report.tables.push(table.len() as u64);
+            tables.push(table);
+        }
+        report.within.push(within);
+    }
+    Ok((Answer { grouped, report }, tables))
 }
 
 /// The run ended for want of memory or disk space. That says more about the
@@ -709,7 +831,8 @@ impl Data<'_> {
         plan: &clinker_plan::plan::CompiledPlan,
         config: &PipelineConfig,
         tables: &[Shared],
-    ) -> Result<(Result<u64, String>, Found), Refusal> {
+        bodies: &[inside::Body<'_>],
+    ) -> Result<(Result<u64, String>, Found, inside::Heard), Refusal> {
         let mut readers: clinker_exec::executor::SourceReaders = HashMap::new();
         for (source, texts) in &self.texts {
             let slot = |(path, bytes): &(String, Cow<'_, [u8]>)| {
@@ -726,7 +849,7 @@ impl Data<'_> {
         let writers = match self.open(config, &files) {
             Ok(writers) => writers,
             Err(e) if exhausted(&e) => return Err(Refusal::Limit),
-            Err(e) => return Ok((Err(e.to_string()), vec![])),
+            Err(e) => return Ok((Err(e.to_string()), vec![], Default::default())),
         };
         let mut single = writers.single;
         for (index, rows) in tables.iter().enumerate() {
@@ -738,6 +861,7 @@ impl Data<'_> {
             single.insert(format!("{TAP}{index}_out"), Box::new(BufWriter::new(table)));
         }
         let rejected = Arc::<Mutex<Found>>::default();
+        let watch = inside::Watch::new(bodies, !tables.is_empty(), budget, full.clone());
         let result = PipelineExecutor::run_plan_with_readers_writers(
             plan,
             readers,
@@ -757,6 +881,7 @@ impl Data<'_> {
                 pipeline_vars: self.vars.pipeline_vars.clone(),
                 source_vars: self.vars.source_vars.clone(),
                 record_vars: self.vars.record_vars.clone(),
+                step_observer: Some(watch.clone()),
                 memory_test: MemoryTestOverrides::process(),
                 // The service removes this directory even if it has to stop
                 // the worker, which could not then clean up after itself.
@@ -773,7 +898,7 @@ impl Data<'_> {
         let wrote = result
             .map(|report| report.counters.records_written)
             .map_err(|e| e.to_string());
-        Ok((wrote, found))
+        Ok((wrote, found, watch.heard()))
     }
 
     /// Take the names of the outputs, as the command line does before a run.
@@ -1042,21 +1167,10 @@ fn settle_ports(stages: &mut [Stage]) {
     }
 }
 
-fn stage(node: &PipelineNode) -> Stage {
-    let read = |input: &NodeInput, lookup| match input {
-        NodeInput::Single(name) => Input {
-            stage: name.clone(),
-            port: None,
-            lookup,
-        },
-        NodeInput::Port { node, port } => Input {
-            stage: node.clone(),
-            port: Some(port.clone()),
-            lookup,
-        },
-    };
-    let mut result = Stage {
-        name: node.name().to_owned(),
+/// A step that takes the records of nothing yet and has one output.
+fn plain(name: &str) -> Stage {
+    Stage {
+        name: name.to_owned(),
         kind: Kind::Transform,
         inputs: vec![],
         outputs: vec![Output {
@@ -1073,10 +1187,31 @@ fn stage(node: &PipelineNode) -> Stage {
         by_time: false,
         timed: vec![],
         stamps: vec![],
+        state: State::Never,
+        regroups: false,
+        splits: false,
+        ports: vec![],
+        end: None,
         shuffles: false,
         relies: false,
         picks: false,
+    }
+}
+
+fn stage(node: &PipelineNode) -> Stage {
+    let read = |input: &NodeInput, lookup| match input {
+        NodeInput::Single(name) => Input {
+            stage: name.clone(),
+            port: None,
+            lookup,
+        },
+        NodeInput::Port { node, port } => Input {
+            stage: node.clone(),
+            port: Some(port.clone()),
+            lookup,
+        },
     };
+    let mut result = plain(node.name());
     let named = |port: &String| Output {
         port: Some(port.clone()),
         table: None,
@@ -1189,7 +1324,7 @@ fn stage(node: &PipelineNode) -> Stage {
                 .chain(framing.map(|i| read(&i.value, true)))
                 .collect();
         }
-        // Refused earlier: a call needs the files it refers to.
+        // What it does is up to its file. See `inside::stages`.
         PipelineNode::Composition { .. } => {}
     }
     result
@@ -1207,11 +1342,11 @@ struct Early {
 
 /// Mark the stages whose records or values can differ between two runs over
 /// the same data, by the order the engine gives them or by what is new in every run.
-fn trace(config: &PipelineConfig, stages: &mut [Stage]) {
+fn trace(nodes: &[Option<&Spanned<PipelineNode>>], stages: &mut [Stage]) {
     let mut early = Early::default();
     // A step that sets such a variable can read another one.
     loop {
-        let found = trace_with(config, stages, &early);
+        let found = trace_with(nodes, stages, &early);
         if found.varies.is_subset(&early.varies) && found.timed.is_subset(&early.timed) {
             return;
         }
@@ -1222,7 +1357,11 @@ fn trace(config: &PipelineConfig, stages: &mut [Stage]) {
 
 /// As `trace`, with what is known of the variables set early. Returns what
 /// the steps that set them then make of them.
-fn trace_with(config: &PipelineConfig, stages: &mut [Stage], early: &Early) -> Early {
+fn trace_with(
+    nodes: &[Option<&Spanned<PipelineNode>>],
+    stages: &mut [Stage],
+    early: &Early,
+) -> Early {
     struct Leaving {
         loose: bool,
         varies: bool,
@@ -1233,7 +1372,7 @@ fn trace_with(config: &PipelineConfig, stages: &mut [Stage], early: &Early) -> E
     let mut known: HashMap<String, Leaving> = HashMap::new();
     // Stages may be declared in any order. Each is read after its inputs.
     for _ in 0..stages.len() {
-        for (stage, node) in stages.iter_mut().zip(&config.nodes) {
+        for (stage, node) in stages.iter_mut().zip(nodes) {
             if known.contains_key(&stage.name)
                 || stage.inputs.iter().any(|i| !known.contains_key(&i.stage))
             {
@@ -1246,7 +1385,7 @@ fn trace_with(config: &PipelineConfig, stages: &mut [Stage], early: &Early) -> E
             let framed = |i: &Input| stage.kind == Kind::Envelope && i.lookup;
             let loose = stage.inputs.iter().any(|i| !framed(i) && before(i).loose);
             let picks = stage.picks && stage.inputs.iter().any(|i| i.lookup && before(i).loose);
-            let variables = shared_reads(node);
+            let variables = node.map(shared_reads).unwrap_or_default();
             stage.varies = any(|l| l.varies)
                 || (loose && stage.relies)
                 || picks
@@ -1260,12 +1399,13 @@ fn trace_with(config: &PipelineConfig, stages: &mut [Stage], early: &Early) -> E
             // Known to this stage alone: a later one that reads it says so.
             let read = variables.intersection(&early.timed).cloned();
             let given: HashSet<String> = read.chain(arriving.iter().cloned()).collect();
-            let own = by_time(&node.value, &given, |name| {
-                known.get(name).map(|l| &l.timed)
-            });
+            // A step names others of its own file only.
+            let around = stage.name.rfind('.').map_or("", |i| &stage.name[..=i]);
+            let of = |name: &str| known.get(&format!("{around}{name}")).map(|l| &l.timed);
+            let own = node.map_or_else(Timed::default, |node| by_time(&node.value, &given, of));
             // A source is marked before, if it goes by the age of its files.
             stage.by_time |= any(|l| l.by_time) || own.decides;
-            if let PipelineNode::Transform { config, .. } = &node.value
+            if let Some(PipelineNode::Transform { config, .. }) = node.map(|node| &node.value)
                 && config.phase == Phase::Init
             {
                 let set = |all: &HashSet<String>, or: bool| {
@@ -1511,6 +1651,10 @@ fn attachments(stages: &[Stage]) -> Vec<Tap> {
     let mut taps = vec![];
     for (index, stage) in stages.iter().enumerate() {
         for (output, port) in stage.outputs.iter().enumerate() {
+            // See `inside::call`.
+            if stage.kind == Kind::Composition && port.port.is_some() {
+                continue;
+            }
             taps.push(Tap {
                 stage: index,
                 output,
@@ -1838,6 +1982,64 @@ impl DlqRowWriter for Rejected {
     }
 }
 
+/// The steps that an error row can mean, by the names of the calls around them
+/// joined with dots, which no name of a step has in it.
+struct Places(Vec<(String, Kind)>);
+
+impl Places {
+    fn new(stages: &[Stage]) -> Self {
+        Self(stages.iter().map(|s| (s.name.clone(), s.kind)).collect())
+    }
+
+    /// The step of the pipeline that a label is about, and for one inside
+    /// shared steps the way to it from there.
+    fn find(&self, label: &str, origin: &str) -> Option<(String, Vec<String>)> {
+        let known = |name: &str| self.0.iter().any(|(known, _)| known == name);
+        let path = |name: &str| {
+            let mut parts = name.split('.').map(str::to_owned);
+            Some((parts.next()?, parts.collect()))
+        };
+        let (kind, name) = match label.split_once(':') {
+            Some(parts) => parts,
+            None if label == "source" => return Some((origin.to_owned(), vec![])),
+            None if label == "route_eval" => return self.one(|_, kind| kind == Kind::Route),
+            None if label.is_empty() => return None,
+            None => ("", label),
+        };
+        // Some labels add the rule after the name of the step.
+        let short = name.split_once(':').map_or(name, |(short, _)| short);
+        let name = if known(name) { name } else { short };
+        // The engine names the calls around these.
+        if ["transform", "combine"].contains(&kind) {
+            return path(name);
+        }
+        let inside = |all: &str| all.rsplit('.').next() == Some(name);
+        let named = |all: &str, kind| {
+            inside(all) && ![Kind::Transform, Kind::Combine, Kind::Composition].contains(&kind)
+        };
+        if self.0.iter().any(|(all, kind)| named(all, *kind)) {
+            return self.one(named);
+        }
+        path(name)
+    }
+
+    /// The only step that fits, or the one call that all those that do are in.
+    fn one(&self, fits: impl Fn(&str, Kind) -> bool) -> Option<(String, Vec<String>)> {
+        let found: Vec<_> = (self.0.iter())
+            .filter(|(name, kind)| fits(name, *kind))
+            .map(|(name, _)| name.split('.').collect::<Vec<_>>())
+            .collect();
+        let first = found.first()?;
+        let top = first.first()?;
+        let inside = match found.len() {
+            1 => first[1..].iter().map(|part| (*part).to_owned()).collect(),
+            _ if first.len() > 1 && found.iter().all(|f| f.first() == Some(top)) => vec![],
+            _ => return None,
+        };
+        Some(((*top).to_owned(), inside))
+    }
+}
+
 #[derive(Default)]
 struct Errors {
     stops: Vec<Stop>,
@@ -1846,13 +2048,8 @@ struct Errors {
 }
 
 impl Errors {
-    fn read(found: &Found, stages: &[Stage]) -> Self {
+    fn read(found: &Found, steps: &Places) -> Self {
         let mut result = Self::default();
-        let mut routes = stages.iter().filter(|s| s.kind == Kind::Route);
-        let route = match (routes.next(), routes.next()) {
-            (Some(only), None) => Some(only.name.clone()),
-            _ => None,
-        };
         for (path, bytes) in found {
             let file = result.files.len();
             result
@@ -1888,15 +2085,9 @@ impl Errors {
                 };
                 let origin = get("_cxl_dlq_source_name");
                 let label = get("_cxl_dlq_stage");
-                let stage = match label.split_once(':') {
-                    // Some labels add the rule after the stage name.
-                    Some((_, name)) => Some(match name.split_once(':') {
-                        Some((short, _)) if !stages.iter().any(|s| s.name == name) => short.into(),
-                        _ => name.to_owned(),
-                    }),
-                    None if label == "source" => Some(origin.clone()),
-                    None if label == "route_eval" => route.clone(),
-                    None => Some(label).filter(|l| !l.is_empty()),
+                let (stage, inside) = match steps.find(&label, &origin) {
+                    Some((stage, inside)) => (Some(stage), inside),
+                    None => (None, vec![]),
                 };
                 // A hidden double of a lookup fails wherever the lookup does.
                 if stage.as_ref().is_some_and(|s| s.starts_with(TAP)) {
@@ -1904,6 +2095,7 @@ impl Errors {
                 }
                 result.stops.push(Stop {
                     stage,
+                    inside,
                     origin,
                     row: get("_cxl_dlq_source_row").parse().unwrap_or(0),
                     reason: get("_cxl_dlq_error_category"),

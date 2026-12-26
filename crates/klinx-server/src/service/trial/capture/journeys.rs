@@ -100,7 +100,7 @@ impl Journeys {
         let mut starts: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
         for at in order.iter().rev().copied() {
             let level = &levels[at];
-            let grouping = level.stage.kind == Kind::Aggregate;
+            let grouping = level.stage.makes_new();
             let mut own = HashMap::new();
             let mut began = vec![NONE; level.events.len()];
             for (index, event) in level.events.iter().enumerate() {
@@ -298,7 +298,7 @@ impl Ends {
         let mut ahead: Vec<Vec<u8>> = levels.iter().map(|l| vec![0; l.events.len()]).collect();
         for at in order.iter().rev().copied() {
             let level = &levels[at];
-            let grouping = level.stage.kind == Kind::Aggregate;
+            let grouping = level.stage.makes_new();
             let known = level.traced && level.seen;
             let mut told = HashSet::new();
             for (index, event) in level.events.iter().enumerate() {
@@ -390,7 +390,7 @@ impl Capture {
         };
         (self.levels.iter())
             .map(|level| {
-                let started = matches!(level.stage.kind, Kind::Source | Kind::Aggregate);
+                let started = level.stage.kind == Kind::Source || level.stage.makes_new();
                 let orphan = (level.events.iter()).any(|e| {
                     e.parent == UNKNOWN
                         && matches!(

@@ -111,14 +111,15 @@ export function Graph({
   path?: Path;
   onSelect: (stage: Stage) => void;
   onOutcome: (stage: Stage, key: string) => void;
-  onPin: (pin: Pin) => void;
+  /** Absent where fields cannot be followed. */
+  onPin?: (pin: Pin) => void;
 }) {
   const [every, setEvery] = useState(false);
   const [full, setFull] = useState<string[]>([]);
   const [chosen, setWhole] = useState<boolean>();
   const [over, setOver] = useState<string>();
 
-  const at = useMemo(() => (failure ? broke(failure, pipeline.stages.map((s) => s.name)) : undefined), [failure, pipeline]);
+  const at = useMemo(() => (failure ? broke(failure, pipeline.stages.map((s) => s.name), counted) : undefined), [failure, pipeline, counted]);
   const measure = useCallback((far: boolean, whole = far) => {
     const cards = pipeline.stages.map((stage): Card => {
       const c = counted.get(stage.name);
@@ -128,8 +129,8 @@ export function Graph({
       const said: Card["said"] = [];
       const say = (text: string, bad: boolean, most: number) => said.push({ text, bad, height: far ? 0 : room(text, most) });
       if (mark?.problem) say(mark.problem, true, 4);
-      if (stage.name === at) say("The run failed here.", true, 1);
-      else if (failure && !c) say("The run failed before this was finished.", false, 2);
+      const ended = failure ? (mark?.ended?.says ?? (stage.name === at ? "The run failed here." : "")) : "";
+      if (ended && !mark?.idle) say(ended, stage.name === at, 3);
       if (lost) say(LOST, false, 3);
       const values = path?.fields.get(stage.name) ?? [];
       const deciders = path?.deciders.get(stage.name) ?? [];
@@ -278,7 +279,7 @@ export function Graph({
       // A copy of a chosen record can have gone this way, which is not known here.
       const unsure = filtered && (copies.has(from) || copies.has(s.name));
       const passed = way ? (filtered && !unsure ? way.shown : way.total) : a?.out;
-      const idle = failure ? !a : (!unsure && (none(a) || none(b))) || (!!a && !(filtered && a.followed === false) && passed === 0);
+      const idle = failure ? !a || !passed : (!unsure && (none(a) || none(b))) || (!!a && !(filtered && a.followed === false) && passed === 0);
       const start = row && !far ? row.top + row.height / 2 : PORT;
       const known = a && !failure && !path && !a.supply;
       return [
@@ -403,7 +404,7 @@ export function Graph({
             it only decides something
           </span>
         ) : (
-          <span className="hint">Select a field to follow it from start to end.</span>
+          onPin && <span className="hint">Select a field to follow it from start to end.</span>
         )}
         {!path && lines.some((w) => w.all) && (
           <span className="legend hint">
@@ -419,7 +420,7 @@ export function Graph({
             <svg aria-hidden="true" width="28" height="8">
               <line className="idle" x1="0" x2="28" y1="4" y2="4" />
             </svg>
-            {failure ? "not finished when the run failed" : filtered ? "none of the chosen records went this way" : "no records went this way"}
+            {failure ? "no records are known to have gone this way" : filtered ? "none of the chosen records went this way" : "no records went this way"}
           </span>
         )}
       </div>
@@ -547,7 +548,8 @@ export function Graph({
                             style={{ height: l.height }}
                             aria-pressed={pin?.stage === stage.name && pin.field === l.field}
                             title={l.says ? `${l.field}: ${l.says}` : l.field}
-                            onClick={() => onPin({ stage: stage.name, field: l.field })}
+                            disabled={!onPin}
+                            onClick={() => onPin?.({ stage: stage.name, field: l.field })}
                           >
                             <span>{l.field}</span>
                             {l.says && <small>{l.says}</small>}

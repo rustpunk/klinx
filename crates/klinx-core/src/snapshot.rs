@@ -8,7 +8,8 @@ use std::path::{Component, Path};
 
 mod composition;
 pub use composition::{
-    CompositionBindings, composition_bindings, composition_inputs, direct_composition_paths,
+    CompositionBindings, SharedFile, SharedProblem, SharedSteps, composition_bindings,
+    composition_inputs, direct_composition_paths, shared_steps,
 };
 
 fn relative(value: &str) -> bool {
@@ -205,14 +206,35 @@ pub fn needs_beside_files<'a>(
     needs(text, config, Files::Found)
 }
 
+/// The same for a pipeline that is given together with the files of its shared
+/// steps. What those need is for [`shared_steps`] to say.
+pub fn needs_beside_shared<'a>(
+    text: &str,
+    config: &'a PipelineConfig,
+) -> Option<(Option<&'a str>, Needs)> {
+    needs_where(text, config, Files::Found, |node| {
+        !matches!(node, PipelineNode::Composition { .. })
+    })
+}
+
 fn needs<'a>(
     text: &str,
     config: &'a PipelineConfig,
     files: Files,
 ) -> Option<(Option<&'a str>, Needs)> {
+    needs_where(text, config, files, |_| true)
+}
+
+fn needs_where<'a>(
+    text: &str,
+    config: &'a PipelineConfig,
+    files: Files,
+    counts: impl Fn(&PipelineNode) -> bool,
+) -> Option<(Option<&'a str>, Needs)> {
     config
         .nodes
         .iter()
+        .filter(|n| counts(&n.value))
         .find_map(|n| {
             let needs =
                 node_needs(&n.value, files).or_else(|| imports(n).then_some(Needs::Rules))?;
