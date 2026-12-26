@@ -1,5 +1,5 @@
 // Where pipelines come from: the bundled demo, or a signed-in workspace.
-import { Failed, patient, post } from "./api";
+import { Failed, again, full, patient, post } from "./api";
 import type { Channel, ChannelPage, ChannelTurn, Clause, Compiled, Document, Id, Ref, Refused, Sample, SchemaCheck, Trial } from "./api";
 import type { Schemas } from "./schemas";
 
@@ -80,10 +80,12 @@ let revision = 0;
 
 export function host(demo: boolean): Host {
   const at = demo ? "demo/" : "";
+  // The demo saves nothing, so its requests can be repeated.
+  const ask = demo ? again : post;
   return {
     demo,
     compile: (from, text, schemas, signal) =>
-      post(
+      ask(
         `${at}compile`,
         {
           identity: {
@@ -112,14 +114,15 @@ export function host(demo: boolean): Host {
     saveChannel: ({ document }, id, text, hash) => post("channel-save", { document: document.id, id, text, expected: hash === null ? "create" : { match: hash } }),
     createChannel: ({ document }, id, labels) => post("channel-create", { document: document.id, id, labels }),
     start: ({ document, channel, channel_text }, text, inputs, schemas, signal) =>
-      post(`${at}trial/start`, { document: document.id, text, inputs, schemas, channel, channel_text }, signal),
+      // Everybody's tests take turns. One that failed is not repeated.
+      patient(() => ask(`${at}trial/start`, { document: document.id, text, inputs, schemas, channel, channel_text }, signal), full),
     sample: ({ document, channel, channel_text }, text, inputs, schemas, sample, signal) =>
       // The test of the draft itself can be using the places for tests.
-      patient(() => post(`${at}trial/start`, { document: document.id, text, inputs, schemas, channel, channel_text, sample }, signal)),
+      patient(() => ask(`${at}trial/start`, { document: document.id, text, inputs, schemas, channel, channel_text, sample }, signal), full),
     versions: (document) => post<{ details: Version[] }>("git/history", { document }).then((r) => r.details),
     version: (document, revision) => post<{ text: string }>("git/version", { document, revision }).then((r) => r.text),
-    ask: (document, trial, ask, only, signal) =>
-      post(`${at}trial/ask`, { document, trial, ask, only }, signal),
+    ask: (document, trial, question, only, signal) =>
+      ask(`${at}trial/ask`, { document, trial, ask: question, only }, signal),
   };
 }
 

@@ -1,0 +1,7 @@
+[Unit]
+Description=Limits of the Klinx public demo, all releases together
+
+[Slice]
+MemoryMax=2600M
+MemorySwapMax=0
+CPUWeight=50

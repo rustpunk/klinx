@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Failed, post } from "./api";
+import { Failed, again, post } from "./api";
 import type { Along, Id } from "./api";
 import { explain, host as connect } from "./host";
 import type { Host, Opened } from "./host";
@@ -110,7 +110,7 @@ function Demo() {
   const [started, setStarted] = useState<Started>();
   const host = useMemo(() => connect(true), []);
   useEffect(() => {
-    post<Opened[]>("demo/examples")
+    again<Opened[]>("demo/examples")
       .then((examples) => {
         // Shared steps are parts of a pipeline, not pipelines to open.
         const whole = examples.filter((e) => /^nodes:/m.test(e.document.text) && !e.document.id.path.startsWith("compositions/"));

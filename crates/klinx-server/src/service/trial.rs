@@ -6,8 +6,10 @@ use crate::compile::channels::{Selection, read};
 use crate::compile::trial::{MAX_INPUT, Refusal, Request as Run, Upload};
 use axum::extract::{FromRequest, Request};
 use futures_core::Stream;
+use serde::de::{Error as _, MapAccess, SeqAccess, Visitor};
 use std::collections::BTreeMap;
 use std::future::poll_fn;
+use std::marker::PhantomData;
 use std::pin::Pin;
 use tokio::sync::OwnedSemaphorePermit;
 
@@ -18,6 +20,7 @@ use capture::{Capture, Clause, Problem, Sort};
 const UPLOAD: Duration = Duration::from_secs(120);
 /// The most files one test can have, over all sources.
 const MAX_FILES: usize = 500;
+const MAX_SOURCES: usize = 64;
 pub(super) const LIFETIME: Duration = Duration::from_secs(30 * 60);
 pub(super) const SWEEP: Duration = Duration::from_secs(60);
 /// Drafts are tested often. Keep a few so a client can compare two of them.
@@ -25,6 +28,8 @@ const PER_OWNER: usize = 8;
 /// Over all sessions. The oldest run makes room for a new one.
 const TOTAL: usize = 64;
 const TOTAL_BYTES: usize = 1024 * 1024 * 1024;
+/// Over all visitors of the demo, whose host is small. Room for the largest run.
+const DEMO_BYTES: usize = 512 * 1024 * 1024;
 
 #[derive(Clone, PartialEq)]
 struct Owner {
@@ -38,12 +43,32 @@ struct Held {
     used: Instant,
 }
 
-#[derive(Default)]
-pub(super) struct Trials(Mutex<HashMap<String, Held>>);
+pub(super) struct Trials {
+    held: Mutex<HashMap<String, Held>>,
+    /// The bytes that all runs may take together.
+    most: usize,
+}
+
+impl Default for Trials {
+    fn default() -> Self {
+        Self::within(TOTAL_BYTES)
+    }
+}
 
 impl Trials {
+    fn within(most: usize) -> Self {
+        Self {
+            held: Mutex::default(),
+            most,
+        }
+    }
+
+    pub(super) fn demo() -> Self {
+        Self::within(DEMO_BYTES)
+    }
+
     fn retain(&self, keep: impl Fn(&Held) -> bool) {
-        let mut held = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
         held.retain(|_, h| keep(h));
     }
 
@@ -58,7 +83,7 @@ impl Trials {
 
     fn keep(&self, owner: Owner, capture: Capture) -> Result<String> {
         self.expire(LIFETIME);
-        let mut held = self.0.lock().map_err(|_| Error::Unavailable)?;
+        let mut held = self.held.lock().map_err(|_| Error::Unavailable)?;
         // The public demo has no sessions, and its visitors are told apart only
         // by the random id of their run. They share the overall limits, so a
         // busy demo can let go of a run early. The client then repeats it.
@@ -67,7 +92,7 @@ impl Trials {
         loop {
             let crowded = held.values().filter(|h| mine(h)).count() >= PER_OWNER;
             let used: usize = held.values().map(|h| h.capture.size()).sum();
-            if !crowded && held.len() < TOTAL && used + size <= TOTAL_BYTES {
+            if !crowded && held.len() < TOTAL && used + size <= self.most {
                 break;
             }
             let Some(id) = held
@@ -94,7 +119,7 @@ impl Trials {
 
     fn get(&self, owner: &Owner, id: &str) -> Result<Arc<Capture>> {
         self.expire(LIFETIME);
-        let mut held = self.0.lock().map_err(|_| Error::Unavailable)?;
+        let mut held = self.held.lock().map_err(|_| Error::Unavailable)?;
         // One answer for "expired" and "not yours".
         let found = held
             .get_mut(id)
@@ -121,10 +146,13 @@ struct Start {
     document: DocumentId,
     text: String,
     /// Test data by source stage. A source left out uses its default.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "few_named::<_, _, MAX_SOURCES>")]
     inputs: BTreeMap<String, Data>,
     /// The schema files that the draft names, as in a compile request.
-    #[serde(default)]
+    #[serde(
+        default,
+        deserialize_with = "few_named::<_, _, { compile::MAX_SCHEMAS }>"
+    )]
     schemas: compile::Schemas,
     /// The channel to run it for.
     #[serde(default)]
@@ -142,9 +170,66 @@ struct Start {
 #[serde(rename_all = "snake_case")]
 enum Data {
     /// Sent by the person testing. Used for this run only.
-    Files(Vec<Upload>),
+    Files(#[serde(deserialize_with = "few")] Vec<Upload>),
     /// A file the operator assigned to this pipeline.
     Assigned(String),
+}
+
+/// Stops at one entry too many. Millions of tiny ones fit into a request, and
+/// take many times its size in memory once they are read.
+fn few_named<'de, D, T, const MOST: usize>(
+    from: D,
+) -> std::result::Result<BTreeMap<String, T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    struct Few<T, const MOST: usize>(PhantomData<T>);
+    impl<'de, T: Deserialize<'de>, const MOST: usize> Visitor<'de> for Few<T, MOST> {
+        type Value = BTreeMap<String, T>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            write!(f, "at most {MOST} named entries")
+        }
+        fn visit_map<A: MapAccess<'de>>(
+            self,
+            mut from: A,
+        ) -> std::result::Result<Self::Value, A::Error> {
+            let mut read = BTreeMap::new();
+            while let Some((name, one)) = from.next_entry()? {
+                if read.len() == MOST {
+                    return Err(A::Error::invalid_length(MOST + 1, &self));
+                }
+                read.insert(name, one);
+            }
+            Ok(read)
+        }
+    }
+    from.deserialize_map(Few::<T, MOST>(PhantomData))
+}
+
+/// The same for the files of one source.
+fn few<'de, D: serde::Deserializer<'de>>(from: D) -> std::result::Result<Vec<Upload>, D::Error> {
+    struct Few;
+    impl<'de> Visitor<'de> for Few {
+        type Value = Vec<Upload>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            write!(f, "at most {MAX_FILES} files")
+        }
+        fn visit_seq<A: SeqAccess<'de>>(
+            self,
+            mut from: A,
+        ) -> std::result::Result<Self::Value, A::Error> {
+            let mut read = vec![];
+            while let Some(one) = from.next_element()? {
+                if read.len() == MAX_FILES {
+                    return Err(A::Error::invalid_length(MAX_FILES + 1, &self));
+                }
+                read.push(one);
+            }
+            Ok(read)
+        }
+    }
+    from.deserialize_seq(Few)
 }
 
 #[derive(Deserialize)]
@@ -240,7 +325,7 @@ async fn receive(host: &Host, request: Request) -> Result<(Start, OwnedSemaphore
             }
         };
         let _ = tokio::time::timeout(UPLOAD, pass).await;
-        return Err(Error::Unavailable.into());
+        return Err(Error::Busy.into());
     };
     let Json(input) = tokio::time::timeout(UPLOAD, Json::from_request(request, &()))
         .await
@@ -380,7 +465,7 @@ async fn execute(
     });
     let sent: usize = sent.sum();
     if input.text.len() > 1024 * 1024
-        || input.inputs.len() > 64
+        || input.inputs.len() > MAX_SOURCES
         || sent > MAX_FILES
         || !compile::schemas_fit(&input.schemas)
     {

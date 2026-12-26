@@ -4,6 +4,14 @@
 
 This file is lightweight architecture/change memory for future agents. It should record durable facts, major changes, and resolved uncertainty. Do not invent past decisions.
 
+## 2026-12-25: The Public Demo Runs the Browser Client
+
+- **`deploy/demo` holds the public demo**, which used to be deployed from outside this repository. Guide: [../server.md](../server.md#public-demo).
+- **All visitors share one `klinx-server --demo`.** It has no sessions and no files. Drafts are in the browser, and the client repeats a test whose result the server let go. There is no container for each visitor any more, and no limit on their number.
+- **An update overlaps two servers on one port** (`shared_listener` in `linux.rs`), and the client repeats a request that is cut off (`again` in `web/src/api.ts`), so people keep working. The new server must accept the requests of the client before it.
+- **The start page has no script.** It takes its colours from `web/src/tokens.css` and shows values of the `order_fulfillment` example.
+- **Not covered:** the demo has no sign-in or Git, and no automated test runs the worker or the update.
+
 ## 2026-12-24: Clinker Pin Bump for Large Workspaces
 
 - **All eight Clinker crates are pinned to `1f8f14b99`** (was `81ab4737c`). The only change in the engine's behavior is that `clinker.toml` may have 65,536 entries instead of 1,024, so a workspace can run with thousands of channels.

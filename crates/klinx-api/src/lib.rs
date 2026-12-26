@@ -219,6 +219,8 @@ pub enum WorkspaceError {
     },
     StaleInputs,
     Unavailable,
+    /// Every place in a queue is taken, so the same request can work later.
+    Busy,
 }
 
 impl std::fmt::Display for WorkspaceError {
@@ -232,6 +234,7 @@ impl std::fmt::Display for WorkspaceError {
             Self::Conflict { .. } => "The saved document changed",
             Self::StaleInputs => "The compilation inputs changed",
             Self::Unavailable => "Workspace operation unavailable",
+            Self::Busy => "Every place is taken. Try again in a moment",
         })
     }
 }

@@ -638,6 +638,7 @@ fn a_kept_run_never_exceeds_the_limit_for_one() {
     let capture = readings(80);
     assert!(capture.size() <= MOST);
     const { assert!(MOST < super::super::TOTAL_BYTES) };
+    const { assert!(MOST <= super::super::DEMO_BYTES) };
 }
 
 /// Shipments where one failure rejects every record of the same parcel.
@@ -2557,6 +2558,60 @@ fn a_run_is_given_only_to_the_session_and_document_it_belongs_to() {
     assert!(kept.get(&owner("ben", "first"), &other).is_ok());
 }
 
+#[test]
+fn the_oldest_run_makes_room_when_all_together_would_take_too_much() {
+    use crate::service::trial::{Owner, Trials};
+    let owner = || Owner {
+        session: None,
+        document: klinx_api::DocumentId {
+            workspace: klinx_api::WorkspaceId("demo".into()),
+            path: klinx_api::WorkspacePath::try_from("pipeline.yaml").unwrap(),
+        },
+    };
+    let kept = Trials::within(2 * readings(1).size());
+    let ids: Vec<_> = (0..3)
+        .map(|_| kept.keep(owner(), readings(1)).ok().unwrap())
+        .collect();
+    let there: Vec<_> = ids
+        .iter()
+        .map(|id| kept.get(&owner(), id).is_ok())
+        .collect();
+    assert_eq!(there, [false, true, true]);
+}
+
+/// Read whole, millions of tiny entries would take the memory of everybody.
+#[test]
+fn a_request_with_too_many_entries_is_not_read_to_its_end() {
+    use crate::service::trial::{MAX_FILES, MAX_SOURCES, Start};
+    let file = r#"{"name":"a","text":""}"#;
+    let list = |n: usize| vec![file; n].join(",");
+    let named = |n: usize, one: &str| {
+        let all: Vec<_> = (0..n).map(|i| format!(r#""{i}":{one}"#)).collect();
+        all.join(",")
+    };
+    // What follows the entries is not JSON, so only one that stops early
+    // complains about their number.
+    let read = |inputs: &str, schemas: &str, end: &str| {
+        let text = format!(
+            r#"{{"document":{{"workspace":"demo","path":"a.yaml"}},"text":"","schemas":{{{schemas}}},"inputs":{{{inputs}}}{end}"#
+        );
+        serde_json::from_str::<Start>(&text).map_err(|e| e.to_string())
+    };
+    let files = |n| format!(r#""a":{{"files":[{}]}}"#, list(n));
+    let schemas = crate::compile::MAX_SCHEMAS;
+    let source = r#"{"files":[]}"#;
+    assert!(read(&files(MAX_FILES), &named(schemas, "\"\""), "}").is_ok());
+    assert!(read(&named(MAX_SOURCES, source), "", "}").is_ok());
+    for (inputs, schemas) in [
+        (files(MAX_FILES + 1), String::new()),
+        (named(MAX_SOURCES + 1, source), String::new()),
+        (String::new(), named(schemas + 1, "\"\"")),
+    ] {
+        let error = read(&inputs, &schemas, "?").err().unwrap();
+        assert!(error.contains("expected at most"), "{error}");
+    }
+}
+
 /// The records of a test may be private. They must not stay on a server that
 /// nobody uses.
 #[tokio::test]
@@ -2572,7 +2627,7 @@ async fn an_expired_run_is_dropped_without_another_request() {
     };
     let host = Arc::new(Host::new("http://127.0.0.1:5555".into()));
     let id = host.trials.keep(owner, readings(1)).ok().unwrap();
-    let held = Arc::downgrade(&host.trials.0.lock().unwrap()[&id].capture);
+    let held = Arc::downgrade(&host.trials.held.lock().unwrap()[&id].capture);
     let (tick, long) = (Duration::from_millis(1), Duration::from_secs(60));
     let idle = tokio::spawn(trial::sweep(Arc::downgrade(&host), tick, long));
     tokio::time::sleep(20 * tick).await;

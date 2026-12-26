@@ -1,0 +1,39 @@
+[Unit]
+Description=Klinx public demo, release %i
+After=network.target
+
+[Service]
+ExecStart=/opt/klinx-demo/releases/%i/klinx-server --demo /opt/klinx-demo/releases/%i/dist 18700 https://demo-klinx.rustpunk.rs
+# Large results come and go. More arenas keep much of the memory they free.
+Environment=MALLOC_ARENA_MAX=2
+Restart=on-failure
+RestartSec=2
+# Ten tests can wait for two places, and each may take 60 seconds, after two
+# minutes to send its files.
+TimeoutStopSec=450
+KillMode=mixed
+Slice=klinx-demo.slice
+# When memory runs out, the kernel ends a test and the server goes on.
+OOMPolicy=continue
+DynamicUser=yes
+# One name for all releases. Only servers of the same user can share a port.
+User=klinx-demo
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_UNIX
+IPAddressDeny=any
+IPAddressAllow=localhost
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+TasksMax=256
+
+[Install]
+WantedBy=multi-user.target

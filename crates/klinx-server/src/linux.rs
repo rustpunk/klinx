@@ -34,14 +34,24 @@ pub(crate) fn run() -> ExitCode {
 #[tokio::main]
 async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    const USAGE: &str = "expected --demo WEB_DIST or --local or --local-history WEB_DIST PIPELINE_PATH CHECKOUT [CHECKOUT ...] \
+    const USAGE: &str = "expected --demo WEB_DIST [PORT PUBLIC_ORIGIN] or --local or --local-history WEB_DIST PIPELINE_PATH CHECKOUT [CHECKOUT ...] \
                          or --oidc WEB_DIST CONFIG_JSON or --visitor WEB_DIST CONFIG_JSON";
     let visitor = args.first().is_some_and(|mode| mode == "--visitor");
     let (assets, path, port, roots, oidc) = match args.as_slice() {
-        [mode, assets] if mode == "--demo" => {
-            let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
-            let origin = format!("http://{}", listener.local_addr()?);
+        [mode, assets, public @ ..] if mode == "--demo" && matches!(public.len(), 0 | 2) => {
+            // Read first: once it listens, the release before it is stopped.
             let frontend = web(Path::new(assets), "demo")?;
+            let (listener, origin) = match public {
+                [port, origin] => {
+                    let origin = public_origin(origin)?;
+                    (shared_listener(port.parse()?)?, origin)
+                }
+                _ => {
+                    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+                    let origin = format!("http://{}", listener.local_addr()?);
+                    (listener, origin)
+                }
+            };
             let router = service::demo::router(origin.clone()).merge(frontend);
             let stopped = stopped()?;
             eprintln!("Open {origin}/");
@@ -270,6 +280,27 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// The next release listens on the same port before this one stops. A request
+/// that arrives just as this one closes can still be lost, so the client sends
+/// it again.
+fn shared_listener(port: u16) -> io::Result<tokio::net::TcpListener> {
+    let socket = tokio::net::TcpSocket::new_v4()?;
+    socket.set_reuseaddr(true)?;
+    socket.set_reuseport(true)?;
+    socket.bind(([127, 0, 0, 1], port).into())?;
+    socket.listen(1024)
+}
+
+/// The address under which a proxy on this machine makes the demo public.
+fn public_origin(text: &str) -> Result<String, &'static str> {
+    match text.strip_prefix("https://") {
+        Some(host) if !host.is_empty() && !host.contains(['/', '?', '#', '@', ' ']) => {
+            Ok(text.to_owned())
+        }
+        _ => Err("PUBLIC_ORIGIN must be https:// and a host, without a path"),
+    }
+}
+
 /// Waits until the server is asked to stop.
 fn stopped() -> io::Result<impl Future<Output = ()>> {
     use tokio::signal::unix::{SignalKind, signal};
@@ -366,6 +397,32 @@ fn web(root: &Path, auth: &str) -> io::Result<axum::Router> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn two_releases_of_the_demo_share_a_port_during_an_update() {
+        let before = shared_listener(0).unwrap();
+        let port = before.local_addr().unwrap().port();
+        let after = shared_listener(port).unwrap();
+        drop(before);
+        let client = tokio::net::TcpStream::connect(("127.0.0.1", port));
+        let (client, served) = tokio::join!(client, after.accept());
+        assert_eq!(client.unwrap().local_addr().unwrap(), served.unwrap().1);
+    }
+
+    #[test]
+    fn a_public_demo_names_its_origin_as_a_browser_does() {
+        assert!(public_origin("https://demo.example.org").is_ok());
+        for wrong in [
+            "",
+            "https://",
+            "http://demo.example.org",
+            "https://demo.example.org/",
+            "https://a@b",
+        ] {
+            assert!(public_origin(wrong).is_err(), "{wrong}");
+        }
+    }
+
     #[test]
     fn never_serve_a_sample_when_the_entry_marker_is_missing() {
         let root = std::env::temp_dir().join(format!("klinx-web-test-{}", Uuid::new_v4()));
