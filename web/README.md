@@ -1,6 +1,6 @@
 # Klinx browser client
 
-Shows what a Clinker pipeline does to its records, stage by stage, and edits the pipeline through forms or its YAML. `klinx-server` serves it and does all the work that needs the engine, files or Git.
+Shows what a Clinker pipeline does to its records, step by step, and edits the pipeline through forms or its YAML. `klinx-server` serves it and does all the work that needs the engine, files or Git.
 
 ## Run it
 

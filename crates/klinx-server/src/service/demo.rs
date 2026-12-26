@@ -1,6 +1,18 @@
 //! Loopback playground. The tab owns its drafts and checkpoints. This router
 //! has no account, checkout, storage, provider or Git endpoints.
 use super::*;
+use axum::body::Body;
+use futures_core::Stream;
+use std::{
+    collections::BTreeMap,
+    future::poll_fn,
+    pin::Pin,
+    sync::{
+        Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
+};
+use tokio::sync::Notify;
 
 macro_rules! examples {
     ($($path:literal),+ $(,)?) => {
@@ -73,17 +85,108 @@ pub(crate) fn router(origin: String) -> Router {
         ..host
     };
     let host = host.shared();
-    let routes = Router::new();
-    #[cfg(feature = "debugger")]
-    let routes = trial::demo_routes(routes.route("/demo/preview", post(preview)));
-    let routes = routes
-        .route("/demo/examples", post(examples))
+    let routes = Router::new()
         .route("/demo/compile", post(project))
-        .route("/demo/composition", post(composition))
-        .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
+        .route("/demo/composition", post(composition));
+    #[cfg(feature = "debugger")]
+    let routes = routes.route("/demo/preview", post(preview));
+    let routes = routes
+        .layer(middleware::from_fn_with_state(Door::new(ARRIVING), whole))
+        .layer(DefaultBodyLimit::max(DRAFT));
+    // Whoever opens the demo sends nothing to keep.
+    let routes = routes.route("/demo/examples", post(examples));
+    // Tests bring data files, and have limits of their own.
+    #[cfg(feature = "debugger")]
+    let routes = trial::demo_routes(routes);
+    let routes = routes
         .layer(middleware::from_fn_with_state(host.clone(), guard))
         .with_state(host);
     Router::new().nest(klinx_api::v1::PREFIX, routes)
+}
+
+/// How large a draft with its schemas and shared steps can be.
+const DRAFT: usize = 2 * 1024 * 1024;
+/// How many drafts can be arriving at once. A flood of large ones would
+/// otherwise take the memory that tests of others need.
+const ARRIVING: usize = 64;
+
+/// The requests that are still arriving, oldest first.
+struct Door {
+    most: usize,
+    arriving: Mutex<BTreeMap<u64, Arc<Notify>>>,
+    /// Numbers are never given twice, so one that leaves late takes only itself
+    /// off the list.
+    next: AtomicU64,
+}
+
+/// A request that is still arriving. It is off the list however it ends.
+struct Arriving<'a>(&'a Door, u64);
+
+impl Drop for Arriving<'_> {
+    fn drop(&mut self) {
+        self.0.list().remove(&self.1);
+    }
+}
+
+impl Door {
+    fn new(most: usize) -> Arc<Self> {
+        Arc::new(Self {
+            most,
+            arriving: Mutex::default(),
+            next: AtomicU64::new(0),
+        })
+    }
+
+    fn list(&self) -> MutexGuard<'_, BTreeMap<u64, Arc<Notify>>> {
+        self.arriving.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Let a request in. If that is one too many, the one that has been arriving
+    /// longest has to leave, so nobody keeps others out by stalling.
+    fn enter(&self) -> (Arriving<'_>, Arc<Notify>) {
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let leave = Arc::new(Notify::new());
+        let mut list = self.list();
+        if list.len() >= self.most
+            && let Some((_, oldest)) = list.pop_first()
+        {
+            oldest.notify_one();
+        }
+        list.insert(id, leave.clone());
+        (Arriving(self, id), leave)
+    }
+}
+
+/// The whole text of a request. Its parts are copied, because each can hold on
+/// to a buffer much larger than itself.
+async fn read(body: Body) -> Option<Vec<u8>> {
+    let mut parts = body.into_data_stream();
+    let mut text = Vec::new();
+    while let Some(part) = poll_fn(|cx| Pin::new(&mut parts).poll_next(cx)).await {
+        let part = part.ok()?;
+        if text.len() + part.len() > DRAFT {
+            return None;
+        }
+        text.extend_from_slice(&part);
+    }
+    Some(text)
+}
+
+/// Read a request before anything else is done with it.
+async fn whole(State(door): State<Arc<Door>>, request: Request, next: Next) -> Response {
+    let (head, body) = request.into_parts();
+    let text = {
+        let (_arriving, leave) = door.enter();
+        tokio::select! {
+            text = tokio::time::timeout(Duration::from_secs(30), read(body)) => text.ok(),
+            () = leave.notified() => None,
+        }
+    };
+    match text {
+        Some(Some(text)) => next.run(Request::from_parts(head, text.into())).await,
+        Some(None) => Failure(Error::InvalidRequest).into_response(),
+        None => Failure(Error::Unavailable).into_response(),
+    }
 }
 
 async fn examples() -> Result<impl IntoResponse> {
@@ -189,4 +292,56 @@ async fn composition(
         compile::bindings::run(&request)
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::task::{Context, Poll};
+    use tower::ServiceExt;
+
+    /// Sends a part and then nothing more.
+    struct Slow(Option<Vec<u8>>);
+    impl Stream for Slow {
+        type Item = std::result::Result<Vec<u8>, std::convert::Infallible>;
+        fn poll_next(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+            match self.0.take() {
+                Some(part) => Poll::Ready(Some(Ok(part))),
+                None => Poll::Pending,
+            }
+        }
+    }
+
+    /// Requests that stall do not keep others out, and only so many are kept.
+    #[tokio::test]
+    async fn a_stalled_request_makes_room_for_others() {
+        let door = Door::new(2);
+        let routes = Router::new()
+            .route("/", post(|text: String| async { text }))
+            .layer(middleware::from_fn_with_state(door.clone(), whole));
+        let ask = |body: Body| {
+            let request = Request::post("/").body(body).unwrap();
+            tokio::spawn(routes.clone().oneshot(request))
+        };
+        let mut slow = vec![];
+        for n in 1..=2 {
+            slow.push(ask(Body::from_stream(Slow(Some(b"1234".to_vec())))));
+            while door.list().len() < n {
+                tokio::task::yield_now().await;
+            }
+        }
+        let small = ask("ok".into()).await.unwrap().unwrap();
+        let text = axum::body::to_bytes(small.into_body(), 9).await.unwrap();
+        assert_eq!(text, "ok");
+        // The first to come is the first to go, and the other can stay.
+        let left = slow.remove(0).await.unwrap().unwrap().status();
+        assert_eq!(left, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(!slow[0].is_finished());
+        assert_eq!(door.list().len(), 1);
+        slow[0].abort();
+        assert!(slow.remove(0).await.unwrap_err().is_cancelled());
+        assert!(door.list().is_empty());
+        let large = ask(vec![b' '; DRAFT + 1].into()).await.unwrap().unwrap();
+        assert_eq!(large.status(), StatusCode::BAD_REQUEST);
+    }
 }

@@ -588,7 +588,7 @@ test("a change names some of the records it affects", async ({ page, demo }) => 
   await page.getByLabel("Value of line_total").press("Enter");
   await expect(page.locator(".run")).toContainText("Your unsaved draft");
   await button(page, /^Review/).click();
-  await expect(details(page).locator(".effects > li", { hasText: "normalize_fields" }).locator(".examples li").first()).toContainText("Record 1 of orders: line_total 149.95 → 299.9");
+  await expect(details(page).locator(".effects > li", { hasText: "normalize_fields" }).locator(".examples li").first()).toContainText(/Record 1 of orders:\s*line_total\s*149\.95 → 299\.9/);
 });
 
 test("only the steps behind a branch count as later ones", () => {
@@ -628,6 +628,7 @@ test("a step that only writes a field on names it", () => {
     input: same
     config:
       sort_order: [day]
+      split: { max_records: 1, group_key: zone }
       mapping:
         - Cost: price
 `;
@@ -640,6 +641,16 @@ test("a step that only writes a field on names it", () => {
   expect(names("out", "same", "price")).toBe(true);
   expect(names("out", "same", "day")).toBe(true);
   expect(names("out", "same", "Cost")).toBe(false);
+  // A field that is only written on is not used there. One to sort by is.
+  const used = (step: string, from: string, field: string, all = text) => namesField(all, read(all)!.stages.find((s) => s.name === step)!, from, field, true);
+  expect(used("same", "a", "price")).toBe(false);
+  expect(used("find", "b", "price")).toBe(false);
+  expect(used("find", "b", "id")).toBe(true);
+  expect(used("out", "same", "price")).toBe(false);
+  expect(used("out", "same", "day")).toBe(true);
+  expect(used("out", "same", "zone")).toBe(true);
+  for (const [line, is] of [["emit price = price emit x = 1", false], ["emit price = price * 2", true], ["emit cost = price", true], ["emit $record.kept = price", true], ['emit note = price == ""', true]] as const)
+    expect(used("same", "a", "price", text.replace("emit price = price\n", `${line}\n`)), line).toBe(is);
 });
 
 test("a step that only writes a removed field on is told too", async ({ page, demo }) => {

@@ -97,13 +97,13 @@ function ErrorList({ host, opened, pipeline, trial, gone, onFilter, stale }: Pro
         {along > 0 && `${count(along)} did not fail but ${along === 1 ? "is" : "are"} rejected along with a record that did. `}
         {again(data.varies)}
       </Heading>
-      <div className="breakdown kinds">
+      <div className="entries kinds">
         {data.kinds.map((k) => (
           <button key={k.id} aria-pressed={kind === k.id} onClick={() => choose(k.id)}>
+            <strong className="amount">{count(k.count)}</strong>{" "}
             <span className="grow">
               <strong className="code">{place(k.stage)}</strong> <span>{sayKind(k, reads(k.stage))}</span>
             </span>
-            <span className="code number">{count(k.count)}</span>
           </button>
         ))}
       </div>
@@ -235,21 +235,27 @@ function Rules({ pipeline, totals, onFilter, onStage, dim }: Props & { totals: T
   const counted = new Map(totals.stages.map((s) => [s.name, s]));
   const held: { stage: Stage; outcome: Outcome }[] = [];
   const splits: { stage: Stage; counted: Counted }[] = [];
+  const missed: { stage: Stage; outcome: Outcome }[] = [];
   const unknown: string[] = [];
   for (const stage of pipeline.stages) {
     const c = counted.get(stage.name);
     if (!c) continue;
+    for (const outcome of c.outcomes) if (outcome.kind === "unmatched" && outcome.total) missed.push({ stage, outcome });
     if (stage.kind === "route") splits.push({ stage, counted: c });
     for (const outcome of c.outcomes)
       if (outcome.total && (outcome.kind === "left_out" || (stage.kind === "cull" && outcome.kind === "to"))) held.push({ stage, outcome });
     const rule = c.selects || (stage.kind === "combine" && ["skip", undefined].includes(stated(stage.node, "null_fields", "config", "on_miss")));
+    // A step that was not finished lists no records, also where it removes some.
+    const stopped = stage.kind === "cull" && totals.failure && !c.outcomes.some((o) => o.total);
     // The engine groups what a filter keeps, without saying what it left out.
     const inside = stage.kind === "aggregate" && rule;
-    if (inside || (rule && (!c.traced || !c.seen || totals.failure))) unknown.push(stage.name);
+    if (inside || stopped || (rule && (!c.traced || !c.seen || totals.failure))) unknown.push(stage.name);
   }
-  const unsure = [...held, ...splits].map((h) => counted.get(h.stage.name)!).find((c) => c.varies || c.by_time || !c.seen);
+  // Steps that were not reached say nothing about the rules in them.
+  const short = !!totals.failure && pipeline.stages.some((s) => !counted.has(s.name));
+  const unsure = [...held, ...missed, ...splits].map((h) => counted.get(h.stage.name)!).find((c) => c.varies || c.by_time || !c.seen);
   const total = held.reduce((n, h) => n + h.outcome.total, 0);
-  if (!held.length && !splits.length && !unknown.length) return null;
+  if (!held.length && !splits.length && !missed.length && !unknown.length) return null;
   const follow = (stage: Stage, o: Outcome, label: string) => onFilter({ id: `${stage.name} ${o.key}`, label, clause: { stage: stage.name, outcome: o.key } });
   const goes = (stage: Stage, port?: string) => {
     const readers = pipeline.stages.filter((s) => s.inputs.some((i) => i.stage === stage.name && i.port === port));
@@ -260,13 +266,18 @@ function Rules({ pipeline, totals, onFilter, onStage, dim }: Props & { totals: T
   return (
     <div className={`stack rules ${dim ? "stale" : ""}`}>
       <Heading title={total ? `${records(total)} held back by rules` : unknown.length || totals.failure ? "Held back by rules" : "No records held back by rules"}>
-        These did not fail. The pipeline's own rules left them out, so they are not in the errors file.
+        {total || unknown.length
+          ? "These did not fail. The pipeline's own rules left them out, so they are not in the errors file."
+          : short
+          ? "The run stopped before these could be counted."
+          : `No rule of this pipeline left a record out${totals.failure ? " before the run stopped" : ""}.`}
       </Heading>
       {unsure && <p className="hint">{doubt(unsure)}</p>}
       {held.length > 0 && (
-        <ul className="ruled">
+        <ul className="entries">
           {held.map(({ stage, outcome }) => (
             <li key={`${stage.name} ${outcome.key}`}>
+              <strong className="amount" aria-hidden="true">{count(outcome.total)}</strong>
               <span className="grow">
                 <strong className="code">{stage.name}</strong> {why(stage, outcome, pipeline)} <span className="hint">{goes(stage, outcome.port)}</span>
               </span>
@@ -282,6 +293,29 @@ function Rules({ pipeline, totals, onFilter, onStage, dim }: Props & { totals: T
           ))}
         </ul>
       )}
+      {missed.length > 0 && (
+        <div className="stack tight">
+          <h3>Went on without a match</h3>
+          <ul className="entries">
+            {missed.map(({ stage, outcome }) => (
+              <li key={`${stage.name} ${outcome.key}`}>
+                <strong className="amount" aria-hidden="true">{count(outcome.total)}</strong>
+                <span className="grow">
+                  <strong className="code">{stage.name}</strong> found nothing for {outcome.total === 1 ? "it" : "them"}. <span className="hint">{totals.failure ? (outcome.total === 1 ? "It would go" : "They would go") : outcome.total === 1 ? "It goes" : "They go"} on without the looked-up values.</span>
+                </span>
+                <span className="row">
+                  <button className="link" onClick={() => follow(stage, outcome, `no match at ${stage.name}`)}>
+                    Show {records(outcome.total)}
+                  </button>
+                  <button className="link" onClick={() => onStage(stage.name)}>
+                    Change what happens
+                  </button>
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       {unknown.length > 0 && (
         <p>
           What {list(unknown)} left out could not be counted{totals.failure ? ", because this run fails" : ""}.
@@ -292,11 +326,12 @@ function Rules({ pipeline, totals, onFilter, onStage, dim }: Props & { totals: T
           <h3>
             Where <span className="code">{stage.name}</span> sent records
           </h3>
-          <ul className="ruled">
+          <ul className="entries">
             {c.outcomes
               .filter((o) => o.kind === "to")
               .map((o) => (
                 <li key={o.key}>
+                  <strong className="amount" aria-hidden="true">{totals.failure && !o.total ? "–" : count(o.total)}</strong>
                   <span className="grow">
                     <strong className="code">{o.port}</strong>: {sayRoute(stage, o.port!)}. <span className="hint">{goes(stage, o.port)}</span>
                   </span>

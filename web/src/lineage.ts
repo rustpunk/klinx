@@ -6,6 +6,9 @@ import type { Pipeline, Stage } from "./pipeline";
 import { list } from "./words";
 import { at, string, strings } from "./yaml";
 
+/** What a step does with a field that it only hands on. */
+export const AS_IS = "goes on as it is";
+
 export type Pin = { stage: string; field: string };
 export type View = NonNullable<Compiled["outcome"]["view"]>;
 /** `from.field` at one stage is used at another. */
@@ -27,11 +30,17 @@ export type Path = {
 
 const DECIDES = new Set(["filter", "join_key", "conditional", "group_by", "time_window"]);
 
+/** Whether a step hands a field on under its own name. It can use it as well. */
+const carries = (e: FieldEdge) => e.kind === "passthrough" || (e.kind === "access" && e.to_field === e.from_field);
+
+/** Whether a step names a field that it passes on, such as to sort by it. The
+ * lineage does not tell every such use. */
+export type Named = (step: string, from: string, field: string) => boolean;
+
 /** The later steps that use a field of a stage for more than passing it on.
- * `next` leaves out the steps that read another branch of the stage. `named`
- * says whether a step that passes a field on names it for that. None while the
- * stage is not known. */
-export function usedLater(view: View | undefined, stage: string, field: string, next?: string[], named?: (step: string, from: string, field: string) => boolean): string[] | undefined {
+ * `next` leaves out the steps that read another branch of the stage. None while
+ * the stage is not known. */
+export function usedLater(view: View | undefined, stage: string, field: string, next?: string[], named?: Named): string[] | undefined {
   const start = view?.stages.findIndex((s) => s.id === stage) ?? -1;
   if (!view || start < 0) return;
   const users = new Set<string>();
@@ -42,7 +51,7 @@ export function usedLater(view: View | undefined, stage: string, field: string, 
       if (next && e.from_node === start && !next.includes(view.stages[e.to_node].id)) continue;
       const to = view.stages[e.to_node].id;
       if (e.kind !== "passthrough" || named?.(to, view.stages[e.from_node].id, e.from_field)) users.add(to);
-      if (e.kind === "passthrough") met.add(`${e.to_node} ${e.to_field}`);
+      if (carries(e)) met.add(`${e.to_node} ${e.to_field}`);
     }
   return view.stages.flatMap((s) => (users.has(s.id) ? [s.id] : []));
 }
@@ -93,13 +102,13 @@ export function trace(view: View | undefined, pin: Pin, pipeline?: Pipeline): Pa
   // A decision is recorded for every field that leaves the stage. Name it once.
   const decisions = new Map<string, Path["decisions"][number]>();
   // A rule can write over the field on its way on.
-  const rewrites = (e: FieldEdge) => e.kind === "conditional" && view.stages[e.to_node].kind === "reshape" && after.has(key(e.to_node, e.to_field));
+  const overwrites = (e: FieldEdge) => e.kind === "conditional" && view.stages[e.to_node].kind === "reshape" && after.has(key(e.to_node, e.to_field));
   // The fields that form the groups decide about every total made of them.
   const forms = (e: FieldEdge) => e.kind === "group_by" && !decides(e);
   const totals = new Set([...before].filter((at) => !into.get(at)?.some(forms)).map((at) => Number(at.split(" ")[0])));
   const groups = (e: FieldEdge) => forms(e) && totals.has(e.to_node);
   for (const e of view.field_edges)
-    if (groups(e) || (decides(e) && (after.has(key(e.from_node, e.from_field)) || before.has(key(e.to_node, e.to_field)) || rewrites(e)))) {
+    if (groups(e) || (decides(e) && (after.has(key(e.from_node, e.from_field)) || before.has(key(e.to_node, e.to_field)) || overwrites(e)))) {
       const link = { from: name(e.from_node), field: e.from_field, to: name(e.to_node), kind: e.kind };
       decisions.set(JSON.stringify(link), link);
       if (!fields.get(link.from)?.includes(link.field)) add(deciders, link.from, link.field);
@@ -122,9 +131,27 @@ export function trace(view: View | undefined, pin: Pin, pipeline?: Pipeline): Pa
   };
 }
 
-/** Each output field of a step and the expression that makes it. */
-export const expressions = (stage: Stage) =>
-  new Map(statements(string(stage.config, "cxl") ?? "").flatMap((s) => (s.word === "emit" && s.name ? [[s.name, s.body.trim()] as const] : [])));
+/** Each output field of a step and the expression that makes it. A name that
+ * was given with `let` stands for its own expression. */
+export function expressions(stage: Stage): Map<string, string> {
+  const given = new Map<string, string>();
+  const made = new Map<string, string>();
+  for (const s of statements(string(stage.config, "cxl") ?? "")) {
+    if (!s.name) continue;
+    const body = s.body.trim();
+    (s.word === "let" ? given : made).set(s.name, given.get(body) ?? body);
+  }
+  return made;
+}
+
+/** Whether a step can write another value into a field that comes in under the
+ * same name, without an expression of its own that says so. */
+export const rewrites = (view: View | undefined, stage: Stage, field: string) =>
+  (stage.kind === "reshape" || stage.kind === "composition") &&
+  !!view?.field_edges.some((e) => view.stages[e.to_node].id === stage.name && e.to_field === field && (e.kind === "boundary" || (!DECIDES.has(e.kind) && e.precision === "approximate")));
+
+/** Whether a rule of the step that an edge goes to can write over the field. */
+const overwritten = (view: View, e: FieldEdge) => view.stages[e.to_node].kind === "reshape" && e.to_field === e.from_field && !DECIDES.has(e.kind) && e.precision === "approximate";
 
 /** How a field on the way came to be at a stage. Empty when it is unchanged. */
 export function how(path: Path, stage: Stage, field: string): string {
@@ -144,19 +171,44 @@ export function how(path: Path, stage: Stage, field: string): string {
 
 /** What the next steps do with a field: the fields they make from its value, or
  * what it decides there. Where they do neither, it only goes on. */
-export function uses(view: View, at: number, field: string, pipeline: Pipeline): { to: string; says: string }[] {
+export function uses(view: View, at: number, field: string, pipeline: Pipeline, named: Named): { to: string; says: string }[] {
   const all = new Map<number, FieldEdge[]>();
   for (const e of view.field_edges) if (e.from_node === at && e.from_field === field) all.set(e.to_node, [...(all.get(e.to_node) ?? []), e]);
   return [...all].map(([to, edges]) => {
     const { id } = view.stages[to];
     const stage = pipeline.stages.find((s) => s.name === id);
-    const made = [...new Set(edges.filter((e) => e.kind !== "passthrough" && !DECIDES.has(e.kind) && !e.to_field.startsWith("$")).map((e) => e.to_field))];
+    const made = [...new Set(edges.filter((e) => !carries(e) && !DECIDES.has(e.kind) && !e.to_field.startsWith("$")).map((e) => e.to_field))];
     const kinds = [...new Set(edges.filter((e) => DECIDES.has(e.kind)).map((e) => e.kind))];
     const none: Path = { values: [], decisions: kinds.map((kind) => ({ from: view.stages[at].id, field, to: id, kind })), fields: new Map(), deciders: new Map(), unwritten: new Map(), unsure: false };
     const decides = stage ? decided(none, stage) : [];
-    const parts = [made.length ? `${list(made.slice(0, 4))}${made.length > 4 ? ` and ${made.length - 4} more` : ""}` : "", ...decides.map((d) => (d.startsWith(field) ? d : d.replace(/^./, (c) => c.toLowerCase())))].filter(Boolean);
-    return { to: id, says: parts.join(". ") || "goes on as it is" };
+    const rule = edges.some((e) => overwritten(view, e)) ? ["a rule can change it"] : [];
+    const parts = [...rule, made.length ? `${list(made.slice(0, 4))}${made.length > 4 ? ` and ${made.length - 4} more` : ""}` : "", ...decides.map((d) => (d.startsWith(field) ? d : d.replace(/^./, (c) => c.toLowerCase())))].filter(Boolean);
+    return { to: id, says: parts.join(". ") || (edges.every((e) => e.kind === "passthrough") && !named(id, view.stages[at].id, field) ? AS_IS : "is read there") };
   });
+}
+
+/** The steps after the next ones at which a field is more than handed on under
+ * its own name, or can get another value. */
+export function usedBeyond(view: View, named: Named): (at: number, field: string) => string[] {
+  const from = new Map<string, FieldEdge[]>();
+  const key = (node: number, field: string) => `${node} ${field}`;
+  for (const e of view.field_edges) {
+    const k = key(e.from_node, e.from_field);
+    (from.get(k) ?? from.set(k, []).get(k)!).push(e);
+  }
+  return (at, field) => {
+    const steps = new Set<string>();
+    const met = new Set([key(at, field)]);
+    for (const k of met)
+      for (const e of from.get(k) ?? []) {
+        const on = carries(e) && e.to_field === field && (e.from_node === at || !overwritten(view, e));
+        // The groups are written with the field that makes them.
+        if (on || (e.kind === "group_by" && e.to_field === field)) met.add(key(e.to_node, field));
+        const passes = on && e.kind === "passthrough" && !named(view.stages[e.to_node].id, view.stages[e.from_node].id, field);
+        if (e.from_node !== at && !passes && (DECIDES.has(e.kind) || !e.to_field.startsWith("$"))) steps.add(view.stages[e.to_node].id);
+      }
+    return [...steps];
+  };
 }
 
 /** What the fields of a path decide at a stage, in words. */

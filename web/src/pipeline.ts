@@ -278,6 +278,23 @@ export function driver(stage: Stage) {
   return stage.inputs.find((i) => i.role === named) ?? stage.inputs[0];
 }
 
+/** What a lookup compares: a field of the records that go on, and one of the
+ * records it looks in. Undefined for a rule that is not of that form. */
+export function lookedUp(stage: Stage) {
+  if (stage.kind !== "combine") return;
+  const role = driver(stage)?.role;
+  const pairs = matches(string(stage.config, "where") ?? "")?.map((pair) => pair.map((side) => side.split(".")));
+  // A comparison within the records that go on looks nowhere.
+  if (pairs?.some(([a, b]) => a[0] === b[0])) return;
+  const known = pairs?.map(([a, b]) => (a[0] === role ? { field: a[1], from: b[0], key: b[1] } : b[0] === role ? { field: b[1], from: a[0], key: a[1] } : undefined));
+  if (!known?.length || known.some((k) => !k)) return;
+  // Another branch of a split can have what this one has not.
+  return known.map((k) => {
+    const input = stage.inputs.find((i) => i.role === k!.from);
+    return { ...k!, from: input ? [input.stage, input.port].filter(Boolean).join(".") : k!.from };
+  });
+}
+
 /** The sources whose files a stage still keeps apart in what it hands on. */
 function origins(pipeline: Pipeline, name: string): Stage[] {
   const stage = pipeline.stages.find((s) => s.name === name);
