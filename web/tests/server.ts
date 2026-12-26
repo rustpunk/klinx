@@ -39,6 +39,8 @@ const axe = readFileSync("node_modules/axe-core/axe.min.js", "utf8");
 
 /** Nothing on the page breaks WCAG 2.2 AA, or makes it scroll sideways. */
 export async function accessible(page: Page, where?: string) {
+  // Colours are judged once they have arrived. Some movements have no end.
+  await page.evaluate(() => Promise.allSettled(document.getAnimations().flatMap((a) => (a.effect?.getComputedTiming().endTime === Infinity ? [] : a.finished))));
   await page.evaluate(axe);
   const found = await page.evaluate(async () => {
     const { axe } = window as unknown as { axe: typeof Axe };

@@ -559,3 +559,51 @@ for (const fails of [false, true])
     await expect(choice(page)).toContainText("No records fit: order_id is nope");
     await expect(page.getByRole("region", { name: "Details" }).getByRole("heading").first()).toHaveText(`None of these ${fails ? "is counted at" : "reached"} orders`);
   });
+
+test("pointing at a number shows its lines, without choosing it", async ({ page, demo }) => {
+  await page.goto(`${demo}/?pipeline=order_fulfillment.yaml`);
+  const lines = page.locator(".strands .strand:not(.faint)");
+  await expect(page.locator(".strands .strand.hot")).toHaveCount(2);
+  const every = await lines.count();
+  await number(page, "product_lookup", /1 no match found/).hover();
+  await expect(lines).toHaveCount(4);
+  await expect(bar(page).locator("li.aside")).toHaveCount(2);
+  await expect(row(page, "orders")).toContainText(/^(?!.*other).*5 read/s);
+  await page.locator(".headline").hover();
+  await expect(lines).toHaveCount(every);
+  // The same from the keyboard, and it ends where the focus leaves.
+  await number(page, "product_lookup", /4 matched/).focus();
+  await page.keyboard.press("Tab");
+  await expect(lines).toHaveCount(4);
+  await page.keyboard.press("Shift+Tab");
+  await expect(lines).not.toHaveCount(4);
+});
+
+test("bars of all steps have one scale, and fill with what is chosen", async ({ page, demo }) => {
+  await page.goto(`${demo}/?pipeline=order_fulfillment.yaml`);
+  const strip = (stage: string) => row(page, stage).locator(".strip");
+  const width = async (stage: string) => (await strip(stage).boundingBox())!.width;
+  await expect(strip("orders")).toBeVisible();
+  const all = await width("orders");
+  expect(await width("product_lookup")).toBeCloseTo(all, 0);
+  expect(await width("fulfilled_orders")).toBeCloseTo((all * 3) / 5, 0);
+  // What is only looked up is no part of the records that go through.
+  await expect(strip("products")).toHaveCount(0);
+  await number(page, "product_lookup", /1 no match found/).click();
+  const filled = (stage: string) => strip(stage).evaluate((el) => [...el.children].map((part) => Math.round((part.firstElementChild!.getBoundingClientRect().width / part.getBoundingClientRect().width) * 100)));
+  await expect.poll(() => filled("orders")).toEqual([20]);
+  await expect.poll(() => filled("product_lookup")).toEqual([0, 100]);
+  expect(await width("orders")).toBeCloseTo(all, 0);
+});
+
+test("an edit lights up the steps whose numbers it changed, and a choice lights up none", async ({ page, demo }) => {
+  await page.goto(`${demo}/?pipeline=order_fulfillment.yaml`);
+  await number(page, "product_lookup", /1 no match found/).click();
+  await expect(row(page, "orders")).toContainText("1 read, 4 others");
+  const lit = () => page.locator(".stage-head").evaluateAll((all) => all.flatMap((el) => (el.getAnimations().length ? el.querySelector("strong")!.textContent : [])));
+  expect(await lit()).toEqual([]);
+  await page.getByRole("button", { name: "Show all" }).click();
+  await page.getByRole("button", { name: "Form", exact: true }).click();
+  await page.getByRole("radio", { name: /Leave the record out/ }).check();
+  await expect.poll(lit, { intervals: [50] }).toEqual(["product_lookup", "route_priority", "priority_report"]);
+});

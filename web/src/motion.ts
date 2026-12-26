@@ -1,5 +1,5 @@
 // Movement that shows where something went. None of it carries a meaning alone.
-import { useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import type { RefObject } from "react";
 
 const calm = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -23,3 +23,41 @@ export function useGlide(box: RefObject<HTMLElement | null>, key: string) {
     }
   }, [box, key]);
 }
+
+const NUMBER = /\d[\d,]*/g;
+const amounts = (text: string) => text.match(NUMBER)?.map((n) => Number(n.replaceAll(",", ""))) ?? [];
+const COUNTING = 300;
+
+/** A text whose numbers run from their last value to the new one. Texts that change together end together. */
+export function Counting({ children: text }: { children: string }) {
+  const [now, setNow] = useState(text);
+  const seen = useRef(text);
+  useLayoutEffect(() => {
+    const [from, to] = [amounts(seen.current), amounts(text)];
+    const other = seen.current.replace(NUMBER, "#") !== text.replace(NUMBER, "#");
+    const put = (next: string) => {
+      seen.current = next;
+      setNow(next);
+    };
+    if (other || calm() || from.every((n, i) => n === to[i])) return put(text);
+    const clock = () => Number(document.timeline.currentTime);
+    const began = clock();
+    let frame = 0;
+    const step = () => {
+      const t = Math.min(1, (clock() - began) / COUNTING);
+      let i = 0;
+      const between = () => {
+        const [a, b] = [from[i], to[i++]];
+        return Math.round(b - (b - a) * (1 - t) ** 3).toLocaleString("en-US");
+      };
+      put(t === 1 ? text : text.replace(NUMBER, between));
+      if (t < 1) frame = requestAnimationFrame(step);
+    };
+    step();
+    return () => cancelAnimationFrame(frame);
+  }, [text]);
+  return now;
+}
+
+/** Lights up an element for a moment, because what it says was changed by an edit. */
+export const light = (el: Element) => void (calm() || el.animate([{ background: "var(--draft-tint)" }, { background: "var(--draft-tint)", offset: 0.35 }, { background: "transparent" }], { duration: 1800, easing: "ease-out" }));
