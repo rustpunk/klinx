@@ -139,6 +139,9 @@ header select { max-width: min(340px, 100%); font-weight: 600; }
 .columns { display: grid; grid-template-columns: var(--rail) 290px minmax(0, 1fr) 100px; padding: 14px 28px 6px 0; border-bottom: 1px solid var(--line-1); color: var(--text-2); }
 .columns > :first-child { padding-left: 24px; }
 .columns > :last-child { text-align: right; }
+.columns .play { display: inline-grid; place-items: center; width: 24px; min-height: 24px; margin: -2px 0 -2px -24px; padding: 0; border: 0; border-radius: 50%; background: none; vertical-align: middle; }
+.columns .play:hover { background: var(--fill-2); }
+.play path { fill: currentColor; }
 .band { position: relative; }
 .steps { position: relative; list-style: none; }
 .ledger.stale :is(.outcomes, .out, .made) { color: var(--text-3); }
@@ -186,7 +189,7 @@ header select { max-width: min(340px, 100%); font-weight: 600; }
 .rail line { stroke: var(--control-line); stroke-width: 2; }
 .rail circle { stroke: var(--control-line); stroke-width: 2; fill: var(--ground); }
 .rail circle.on { stroke: var(--text); fill: var(--text); }
-.strands { position: absolute; left: 0; top: 0; pointer-events: none; }
+:is(.strands, .flow) { position: absolute; left: 0; top: 0; pointer-events: none; }
 .strands path { fill: none; }
 .strand { stroke: var(--strand); stroke-width: var(--thin); }
 .strand.picked { stroke-width: calc(var(--thin) * 1.3); }
@@ -421,7 +424,7 @@ dialog::backdrop { background: oklch(0 0 0 / 0.45); }
   .journeys strong { font-size: 18px; line-height: 22px; }
   .columns { display: block; padding: 10px 14px 6px; }
   .columns > :not(:first-child) { display: none; }
-  .columns > :first-child { padding: 0; }
+  .columns > :first-child { padding: 0 0 0 24px; }
   .stage-head { grid-template-columns: minmax(0, 1fr); padding-right: 14px; }
   .stage-name { padding: 14px 0 0; }
   .out > span:only-child { display: none; }
@@ -662,6 +665,11 @@ input.places { width: 90px; }
 .bones > div + div { border-top: 1px solid var(--line-2); }
 .bones i { flex: none; height: 9px; border-radius: 2px; background: var(--fill-2); }
 @media (prefers-reduced-motion: no-preference) {
+  .made { animation: arrive .26s var(--reached) cubic-bezier(.23, 1, .32, 1) backwards; }
+  .steps .details { animation: appear .26s ease-out; }
+  /* What slides covers what it slides over. */
+  .steps.sliding > li { background: var(--ground); }
+  .steps.sliding > li[data-on] { background: var(--surface); }
   .strand { transition: opacity .25s ease, stroke-width .25s cubic-bezier(.23, 1, .32, 1); }
   .station { transition: stroke .25s ease, fill .25s ease; }
   :is(.journeys li, .counts) button { transition: background-color .2s ease, color .2s ease; }
@@ -669,6 +677,7 @@ input.places { width: 90px; }
   .parts i { transition: flex-grow .28s cubic-bezier(.23, 1, .32, 1); }
   :is(.group-all, .group-bar, .takes i, .strip, .strip i, .part i) { transition: width .28s cubic-bezier(.23, 1, .32, 1); }
 }
+@keyframes arrive { from { opacity: 0; transform: translateY(-6px); } }
 @media (prefers-reduced-motion: reduce) {
   .on-its-way { background-position: 0 0; background-size: 100% 100%; animation: appear .1s .15s backwards; }
 }

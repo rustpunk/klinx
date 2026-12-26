@@ -321,11 +321,12 @@ test("a channel gets a value of its own, tried before it is saved", async ({ pag
     await least.fill("9");
     await least.press("Enter");
     await expect(out).toHaveText("3 went on");
+    // The check of the 9 can come after this, and reads the file again as well.
+    const again = page.waitForResponse((r) => r.url().endsWith("/api/v1/channel"));
     writeFileSync(overlay, `${before}# theirs\n`);
     await press(`Save for ${name(4335)}`);
     await expect(page.locator(".said")).toContainText("Someone else changed them since you started.");
     // Going on makes the page read the changed file, which leaves the message.
-    const again = page.waitForResponse((r) => r.url().endsWith("/api/v1/channel"));
     await least.fill("10");
     await least.press("Enter");
     await again;

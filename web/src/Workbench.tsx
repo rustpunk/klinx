@@ -1010,6 +1010,7 @@ export function Workbench({
               marks={marks}
               path={path}
               before={before}
+              single={follows}
               trail={trail}
               onSelect={(s) => {
                 setSelected(s.name);

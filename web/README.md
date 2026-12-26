@@ -32,6 +32,7 @@ npm test        # editing rules, then every screen against the real server
 | `Choice.tsx` | Which records the numbers are about, and the way back to all of them |
 | `Steps.tsx`, `lanes.ts` | The list of stages, with the open one's details in place. `lanes.ts` is the rail for branches and joins where records were not counted |
 | `strands.ts`, `Strands.tsx` | The lines beside the steps. Each stands for up to so many records that went the same way. `strands.ts` is the whole layout and draws nothing |
+| `Flow.tsx` | The dots that go along those lines: all records for a moment or until stopped, or the one that is followed |
 | `Graph.tsx`, `layout.ts` | The same stages as cards from left to right, with what happened to the records on each card and the lines between them. `layout.ts` is the whole layout; it uses no library |
 | `lineage.ts` | The way of one field through the whole pipeline |
 | `StageForm.tsx`, `AddStep.tsx` | Forms for one stage and for a new one |
@@ -48,7 +49,7 @@ npm test        # editing rules, then every screen against the real server
 | `YamlPane.tsx` | The YAML, with each stage's counts above it, problems below their line, and what a field is under the pointer |
 | `Details.tsx` | Records, one record, fields and the effect of a change |
 | `Grid.tsx` | The table of records: its columns, one selected value, and the keyboard |
-| `motion.ts` | Rows that slide to their new place, numbers that run to their new value, and steps that light up after an edit, unless the system asks for less motion |
+| `motion.ts` | Rows and steps that slide to their new place, numbers that run to their new value, and steps that light up after an edit, unless the system asks for less motion |
 | `pointed.ts` | The number or journey under the pointer or the focus, whose lines stand out while it is there |
 | `Git.tsx`, `Versions.tsx`, `Repositories.tsx` | Commit and push, earlier versions, linked accounts |
 | `useRuns.ts` | Tests the saved version and the draft, and compares them |
