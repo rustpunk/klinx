@@ -2012,6 +2012,10 @@ impl Capture {
                     "before": before, "after": after, "differ": differ,
                     "examples": self.examples(old, draft, level, &fields)})
             };
+            let ways = Self::moved(old, level);
+            if !ways.is_empty() {
+                effect["ways"] = json!(ways);
+            }
             if !timed.is_empty() {
                 effect["timed"] = json!(timed);
             }

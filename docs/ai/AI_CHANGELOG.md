@@ -16,6 +16,8 @@ This file is lightweight architecture/change memory for future agents. It should
 - **Dots on the lines show the way of records, not their number** (`web/src/Flow.tsx`). What starts by itself ends within five seconds, can be stopped, and does not start for someone who asks for less motion. A canvas draws them, so React renders nothing while they move.
 - **Steps slide only after someone opened one.** `useSlide` measures the rows on the screen before and after, so scrolling is part of it. The lines get the same distances. Rows never leave the page late.
 - **A line in the graph is as thick as its records**, on one scale for the pipeline. Grey is all records and colour the chosen ones. It has no thickness where the server cannot tell the chosen records from the others, after a failed run, and for sources that are only looked up.
+- **The difference between two runs counts every way at a step** (`ways`), and each example carries its first fields (`record`), so the client shows records without asking for each of them.
+- **The editor marks lines that differ from the saved file** with `edits` in `web/src/diff.ts`, the same comparison as in Changes.
 - **A pipeline of more than eight steps is shown whole at first** if its names are at least half their size then.
 
 ## 2026-12-25: The Public Demo Runs the Browser Client

@@ -1,3 +1,4 @@
+import { edits } from "../src/diff";
 // Help while a pipeline is being changed: what a value gives before it is
 // applied, problems in plain words, and which records a change affects.
 import type { Page } from "@playwright/test";
@@ -588,7 +589,58 @@ test("a change names some of the records it affects", async ({ page, demo }) => 
   await page.getByLabel("Value of line_total").press("Enter");
   await expect(page.locator(".run")).toContainText("Your unsaved draft");
   await button(page, /^Review/).click();
-  await expect(details(page).locator(".effects > li", { hasText: "normalize_fields" }).locator(".examples li").first()).toContainText(/Record 1 of orders:\s*line_total\s*149\.95 → 299\.9/);
+  const step = (name: string) => details(page).locator(".compared > tbody", { has: page.getByRole("button", { name, exact: true }) });
+  const some = details(page).getByRole("region", { name: "Some of the records that differ at normalize_fields" });
+  await expect(step("normalize_fields").locator("th").first()).toContainText("you changed this");
+  await expect(some.locator("thead")).toHaveText(/record.*order_id.*line_total.*quantity.*unit_price/);
+  await expect(some.locator("tbody tr").first()).toHaveText(/1 of orders.*149\.95 → 299\.9/);
+  // Later steps tell only when asked.
+  await expect(details(page).locator(".examples")).toHaveCount(1);
+  await step("priority_report").getByRole("button", { name: /show some/ }).click();
+  await expect(details(page).locator(".examples")).toHaveCount(2);
+});
+
+test("a change shows from and to, and where records go now", async ({ page, demo }) => {
+  await form(page, demo, "product_lookup");
+  await page.getByRole("radio", { name: /Leave the record out/ }).check();
+  await expect(page.locator(".run")).toContainText("Your unsaved draft");
+  await button(page, /^Review/).click();
+  const rows = details(page).locator(".compared > tbody > tr:not(:has(.shown))");
+  // As many as the counts in Steps say, before and after.
+  await expect(rows.filter({ has: page.getByRole("button", { name: "product_lookup", exact: true }) })).toHaveText(/product_lookup.*54−1/);
+  await expect(rows.filter({ hasText: "left out, no match" })).toHaveText(/01\+1/);
+  await expect(rows.filter({ hasText: "no match found" })).toHaveText(/10−1/);
+  await expect(details(page).locator(".examples .goes").first()).toHaveText("no match found → left out, no match");
+  // A record that is gone further on is told as it was.
+  const report = rows.filter({ has: page.getByRole("button", { name: "priority_report", exact: true }) });
+  await expect(report).toHaveText(/21−1/);
+  await report.getByRole("button", { name: /^Show some/ }).click();
+  await expect(details(page).getByRole("region", { name: /differ at priority_report/ })).toContainText("no longer comes here");
+});
+
+test("the editor marks what differs from the saved file", async ({ page, demo }) => {
+  await form(page, demo, "normalize_fields");
+  await page.getByLabel("Value of line_total").fill("quantity * unit_price * 2");
+  await page.getByLabel("Value of line_total").press("Enter");
+  await button(page, "YAML").click();
+  await expect(page.locator(".cm-came")).toHaveText(/emit line_total = .*\* 2/);
+  await expect(page.locator(".cm-edits .came")).toHaveAttribute("title", /^Before: emit line_total = quantity/);
+  await accessible(page, "a marked line");
+  await button(page, "Undo").click();
+  await expect(page.locator(".cm-came")).toHaveCount(0);
+});
+
+test("changed lines know what they were, and gone ones where they stood", () => {
+  const told = (before: string, after: string) => {
+    const { came, gone } = edits(before, after);
+    return [[...came], [...gone]];
+  };
+  expect(told("a\nb\nc\nd", "a\nB\nc\nd")).toEqual([[[2, "b"]], []]);
+  expect(told("a\nb\nc\nd", "a\nb\nx\nc\nd")).toEqual([[[3, undefined]], []]);
+  expect(told("a\nb\nc\nd", "a\nd")).toEqual([[], [[2, ["b", "c"]]]]);
+  expect(told("a\nb", "a")).toEqual([[], [[2, ["b"]]]]);
+  // One more above, and one fewer below it.
+  expect(told("a\nb\nc\nd", "x\na\nb\nd")).toEqual([[[1, undefined]], [[4, ["c"]]]]);
 });
 
 test("only the steps behind a branch count as later ones", () => {
@@ -780,7 +832,7 @@ for (const colorScheme of ["light", "dark"] as const)
       await page.getByLabel("Value of line_total").press("Enter");
       await expect(page.locator(".run")).toContainText("Your unsaved draft");
       await button(page, /^Review/).click();
-      await expect(page.locator(".examples li").first()).toBeVisible();
+      await expect(page.locator(".examples tbody tr").first()).toBeVisible();
       await accessible(page, "examples");
       await button(page, "Steps").click();
       await button(page, "Form").click();

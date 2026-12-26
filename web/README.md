@@ -49,6 +49,7 @@ npm test        # editing rules, then every screen against the real server
 | `suggest.ts` | Which fields, settings and steps can stand at a place in the YAML, for the names offered while someone types |
 | `YamlPane.tsx` | The YAML, with each stage's counts above it, problems below their line, and what a field is under the pointer |
 | `Details.tsx` | Records, one record, fields and the effect of a change |
+| `Effects.tsx` | What a change does at each step: how many records before and after, which way they go now, and some of them |
 | `Grid.tsx` | The table of records: its columns, one selected value, and the keyboard |
 | `motion.ts` | Rows and steps that slide to their new place, numbers that run to their new value, and steps that light up after an edit, unless the system asks for less motion |
 | `pointed.ts` | The number or journey under the pointer or the focus, whose lines stand out while it is there |

@@ -211,6 +211,12 @@ export function usedBeyond(view: View, named: Named): (at: number, field: string
   };
 }
 
+/** The fields that a step does more with than hand on: it goes by them, or makes others of them. */
+export function readAt(view: View | undefined, stage: string): string[] {
+  const at = view?.stages.findIndex((s) => s.id === stage) ?? -1;
+  return [...new Set(view?.field_edges.filter((e) => e.to_node === at && !carries(e) && !e.from_field.startsWith("$")).map((e) => e.from_field))];
+}
+
 /** What the fields of a path decide at a stage, in words. */
 export function decided(path: Path, stage: Stage): string[] {
   const by = new Map<string, string[]>();
