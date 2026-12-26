@@ -37,6 +37,12 @@ export function JourneyBar({
   const room = Math.min(bad.length, SHOWN - Math.min(good.length, 2));
   const first = [...good.slice(0, SHOWN - room), ...bad.slice(0, room)];
   const visible = [...good, ...bad].filter((i) => all || first.includes(i) || journeys.list[i].key === picked);
+  // Only two lines of it are shown, so what few of the others say comes first.
+  const apart = (i: number) => {
+    const parts = told[i].where.split(", ");
+    const often = (part: string) => visible.filter((k) => told[k].where.split(", ").includes(part)).length;
+    return parts.sort((a, b) => often(a) - often(b)).join(", ");
+  };
   const hidden = journeys.list.length - visible.length;
   const rest = journeys.all - visible.length;
   const pointed = usePointed();
@@ -57,7 +63,8 @@ export function JourneyBar({
         </li>
         {visible.map((i) => {
           const { key, start, count: n, shown, way } = journeys.list[i];
-          const { what, where, bad } = told[i];
+          const { what, bad } = told[i];
+          const where = apart(i);
           const others = filtered && shown !== null ? n - shown : 0;
           // Only those that a source read are a part of all records. Rows of
           // groups are others, and copies are in several journeys.
@@ -80,7 +87,9 @@ export function JourneyBar({
                   )}
                   {what}
                 </span>
-                <span>{where}</span>
+                <span className="where" title={where}>
+                  {where}
+                </span>
                 {filtered && shown === null && <span>It is not known which of these fit</span>}
                 {read && (
                   <span className="part" aria-hidden="true">

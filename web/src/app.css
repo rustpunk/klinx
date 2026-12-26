@@ -96,32 +96,35 @@ header select { max-width: min(340px, 100%); font-weight: 600; }
 
 .page { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; }
 .page > * { flex: none; }
-.head { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 40px; padding: 18px 28px 0; }
+.head { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 4px 32px; padding: 12px 28px 0; }
 .summary { flex: 1 1 420px; min-width: 0; }
 /* Without counts, what kept the test from giving any is the headline. */
-.headline, .run:first-child > span:first-child > strong:first-child { font-size: 28px; line-height: 34px; letter-spacing: -0.022em; }
+.headline, .run:first-child > span:first-child > strong:first-child { font-size: 20px; line-height: 26px; letter-spacing: -0.014em; }
 .run:first-child > span:first-child > strong:first-child { display: block; }
 .views { display: flex; flex-wrap: wrap; gap: 0 22px; }
 .views button { min-height: 36px; padding: 6px 0; border: 0; border-bottom: 3px solid transparent; border-radius: 0; background: none; font-size: 15px; font-weight: 400; color: var(--text-2); }
 .views button:hover:not(:disabled) { background: none; border-color: var(--control-line); }
 .views button[aria-pressed="true"] { border-color: var(--text); color: var(--text); font-weight: 600; }
 
-.journeys { padding: 14px 28px 0; }
-.journeys ul { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); list-style: none; overflow: hidden; border-top: 3px solid var(--text); border-bottom: 1px solid var(--text); }
+/* These views have a heading of their own. */
+.page:is(.at-rejected, .at-changes, .at-yaml) .headline { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.page:is(.at-rejected, .at-changes, .at-yaml) .head { align-items: center; }
+.journeys { padding: 8px 28px 0; }
+.journeys ul { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); list-style: none; overflow: hidden; border: solid var(--line-1); border-width: 1px 0; }
 .journeys li { display: grid; margin: 0 -1px -1px 0; border: solid var(--line-1); border-width: 0 1px 1px 0; }
-.journeys li button { display: flex; flex-direction: column; align-items: flex-start; padding: 9px 14px 10px; border: 0; border-radius: 0; background: none; font-weight: 400; line-height: 19px; text-align: left; overflow-wrap: anywhere; }
+.journeys li button { display: flex; flex-direction: column; align-items: flex-start; padding: 8px 14px 10px; border: 0; border-radius: 0; background: none; font-weight: 400; line-height: 19px; text-align: left; overflow-wrap: anywhere; }
 .journeys li button:hover { background: var(--fill-2); }
-.journeys strong { font-size: 24px; line-height: 30px; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+.journeys .where { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.journeys strong { font-size: 20px; line-height: 25px; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
 .journeys .many { font-size: 14px; }
 .journeys .bad :is(strong, .what) { color: var(--problem-text); }
 .journeys .bad .what { font-weight: 600; }
 .journeys svg { margin-right: 6px; stroke: currentColor; stroke-width: 2; fill: none; }
-.journeys li button[aria-pressed="true"] { background: var(--text); color: var(--on-text); }
-.journeys [aria-pressed="true"].bad :is(strong, .what) { color: var(--problem-on-text); }
+.journeys li button[aria-pressed="true"] { background: var(--surface); box-shadow: inset 0 3px 0 var(--text); }
 .journeys .none:not([aria-pressed="true"]) :is(strong, span) { color: var(--text-3); }
 .journeys button:focus-visible { outline-offset: -4px; }
-.journeys .hint { padding-top: 6px; }
-.picked-out { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; min-height: 49px; margin-top: 8px; padding: 6px 28px; color: var(--text-2); }
+.journeys .hint { padding-top: 2px; }
+.picked-out { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; min-height: 48px; margin-top: 2px; padding: 6px 28px; color: var(--text-2); }
 .picked-out.on > p { min-width: 0; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow-wrap: anywhere; }
 .picked-out.on { position: sticky; top: 0; z-index: 3; background: var(--ground); border-bottom: 1px solid var(--text); color: var(--text); }
 .picked-out.on { display: grid; grid-template-columns: fit-content(calc(100% - 100px)) auto minmax(0, 1fr); }
@@ -134,9 +137,22 @@ header select { max-width: min(340px, 100%); font-weight: 600; }
 .controls:not(:has(> :not(:empty))) { display: none; }
 .tools { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin-left: auto; }
 .tools:empty { display: none; }
+/* The search shares the row of the choice where there is room. Elsewhere the
+   choice alone stays in view, so its way down must not end with this row. */
+.choosing { display: contents; }
+@media (min-width: 1281px) {
+  .choosing:has(.picked-out) { display: flex; align-items: stretch; margin-top: 2px; background: var(--ground); }
+  .choosing:has(.picked-out.on) { position: sticky; top: 0; z-index: 3; border-bottom: 1px solid var(--text); }
+  .choosing .picked-out { flex: 0 1 auto; min-width: 0; margin: 0 auto 0 0; }
+  .choosing .picked-out.on { flex: 1; position: static; border: 0; }
+  .choosing:has(.picked-out) .controls { flex: none; flex-wrap: nowrap; gap: 8px 20px; padding: 0 28px 0 0; }
+  .choosing .find input { width: 96px; }
+  .choosing .find select { max-width: 150px; }
+  .choosing .tools select { max-width: 170px; }
+}
 
 .ledger { position: relative; }
-.columns { display: grid; grid-template-columns: var(--rail) 290px minmax(0, 1fr) 100px; padding: 14px 28px 6px 0; border-bottom: 1px solid var(--line-1); color: var(--text-2); }
+.columns { display: grid; grid-template-columns: var(--rail) 290px minmax(0, 1fr) 100px; padding: 10px 28px 6px 0; font-size: 13px; border-bottom: 1px solid var(--line-1); color: var(--text-2); }
 .columns > :first-child { padding-left: 24px; }
 .columns > :last-child { text-align: right; }
 .columns .play { display: inline-grid; place-items: center; width: 24px; min-height: 24px; margin: -2px 0 -2px -24px; padding: 0; border: 0; border-radius: 50%; background: none; vertical-align: middle; }
@@ -148,6 +164,7 @@ header select { max-width: min(340px, 100%); font-weight: 600; }
 .table.stale :is(td, td *):not([aria-pressed="true"], [aria-pressed="true"] *) { color: var(--text-3); }
 .steps > li { position: relative; padding-left: var(--rail); }
 .steps > li[data-on] { background: var(--surface); }
+.steps > li:not([data-on]) .stage-head:hover { background: var(--fill-1); }
 .stage-body { min-width: 0; border-top: 1px solid var(--line-1); }
 .steps > li:first-child > .stage-body { border-top: 0; }
 .stage-head { display: grid; grid-template-columns: 290px minmax(0, 1fr) 100px; align-items: start; padding-right: 28px; }
@@ -171,8 +188,8 @@ header select { max-width: min(340px, 100%); font-weight: 600; }
 .counts button[aria-pressed="true"].bad { color: var(--problem-on-text); }
 .counts button[aria-pressed="true"] .rest { color: inherit; }
 .counts strong { font-variant-numeric: tabular-nums; }
-.out { display: flex; flex-direction: column; padding: 14px 0; text-align: right; font: 600 14px/20px var(--mono); }
-.out small { font: 400 13px/20px var(--mono); color: var(--text-2); }
+.out { display: flex; flex-direction: column; padding: 14px 0; text-align: right; font: 600 15px/20px var(--sans); font-variant-numeric: tabular-nums; }
+.out small { font: 400 13px/20px var(--sans); color: var(--text-2); }
 .out:has(small) > span { color: var(--draft-text); }
 .steps > li.none :is(.stage-name strong, .out) { font-weight: 400; color: var(--text-3); }
 .made { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 6px 16px; margin: 0; font: 13px/19px var(--mono); }
@@ -217,7 +234,7 @@ header select { max-width: min(340px, 100%); font-weight: 600; }
 .page > .split.across { flex: 1 0 auto; grid-template: auto auto / minmax(0, 1fr); }
 .across > .details { overflow: visible; }
 .across > main { border-right: 0; border-bottom: 1px solid var(--line-1); }
-.sheet-page { margin-top: 12px; border-top: 1px solid var(--line-1); background: var(--surface); flex: 1 0 auto; padding-inline: 28px; }
+.sheet-page { margin-top: 0; border-top: 1px solid var(--line-1); background: var(--surface); flex: 1 0 auto; padding-inline: 28px; }
 
 .form { padding: 4px 20px 20px 4px; display: flex; flex-direction: column; gap: 18px; }
 fieldset { border: 0; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
@@ -609,7 +626,6 @@ input.places { width: 90px; }
 .part i { position: absolute; inset: 0 auto 0 0; background: var(--line-1); }
 .part i + i { background: var(--strand); }
 .journeys .bad .part i + i { background: var(--problem); }
-.journeys [aria-pressed="true"] .part { background: color-mix(in oklch, var(--on-text) 25%, transparent); }
 .journeys li.aside :is(strong, span) { color: var(--text-3); }
 .journeys li.aside .part { opacity: .3; }
 /* The records as a table to work in. The head and the first field stay in view. */
@@ -711,6 +727,8 @@ input.places { width: 90px; }
   /* What slides covers what it slides over. */
   .steps.sliding > li { background: var(--ground); }
   .steps.sliding > li[data-on] { background: var(--surface); }
+  :is(button, .button):not(.link, :disabled, .stage-name, .card-head, .tally, .field, .journeys button, .entries > button, .grid button) { transition: transform .12s ease-out, background-color .12s ease-out; }
+  :is(button, .button):not(.link, :disabled, .stage-name, .card-head, .tally, .field, .journeys button, .entries > button, .grid button):active { transform: scale(.97); }
   .wire, .carried { transition: stroke-width .28s cubic-bezier(.23, 1, .32, 1); }
   .sheet g { transition: opacity .15s ease; }
   button.tally { transition: background-size .28s cubic-bezier(.23, 1, .32, 1); }

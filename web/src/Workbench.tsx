@@ -733,7 +733,7 @@ export function Workbench({
           {channel.problem}
         </p>
       )}
-      <div className="page">
+      <div className={`page at-${view}`}>
         <div className="head">
           <div className="summary">
             {headline && !refused && <h2 className="headline">{headline}</h2>}
@@ -834,54 +834,56 @@ export function Workbench({
           <JourneyBar journeys={some === 0 ? { ...journeys, list: journeys.list.map((j) => ({ ...j, shown: 0 })) } : journeys} records={result?.ends?.records ?? 0} told={told} filtered={filtered} copies={copies} picked={picked} onPick={journey} />
         )}
         {stages && !journeys && !failure && !broken && !withheld && (view === "steps" || view === "graph") && <p className="hint more">The journeys of these records take too much room to list.</p>}
-        {listing && shown && (
-          <Choice filters={active} stages={fitting?.stages} copies={copies} failed={!!failure} hint={!broken && (!failure || [...counted.values()].some((c) => c.outcomes.some((o) => o.total))) && !withheld && view !== "yaml"} onRemove={toggle} onClear={() => setFilters([])} />
-        )}
-        <div className="controls">
-          {listing && here && shown && (
-            <form
-              className="find"
-              onSubmit={(e) => {
-                e.preventDefault();
-                const value = find.value.trim();
-                const op = find.op as "is";
-                if (!field || (!value && find.op !== "empty")) return;
-                if ((find.op === "above" || find.op === "below") && !/^-?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i.test(value)) return setSaid("Enter a number to compare with.");
-                setSaid("");
-                const words = FIND.find(([k]) => k === find.op)![1];
-                const clause: Clause = { stage: stage!.name, field: { name: field, op, value } };
-                const id = `${stage!.name} ${field} ${find.op} ${value}`;
-                if (!active.some((a) => a.id === id)) toggle({ id, label: `${field} ${words}${find.op === "empty" ? "" : ` ${value}`}`, clause });
-              }}
-            >
-              <span>
-                Find at <strong className="code">{stage!.name}</strong> where
-              </span>
-              <Pick label="Field to search" value={field} options={fields} onChange={(f) => setFind({ ...find, field: f })} code />
-              <Pick label="Comparison" value={find.op} options={FIND} onChange={(op) => setFind({ ...find, op })} />
-              {find.op !== "empty" && <input aria-label="Value to find" value={find.value} onChange={(e) => setFind({ ...find, value: e.target.value })} />}
-              <button>Find</button>
-            </form>
+        <div className="choosing">
+          {listing && shown && (
+            <Choice filters={active} stages={fitting?.stages} copies={copies} failed={!!failure} hint={!broken && (!failure || [...counted.values()].some((c) => c.outcomes.some((o) => o.total))) && !withheld && view !== "yaml"} onRemove={toggle} onClear={() => setFilters([])} />
           )}
-          {listing && (
-            <div className="tools">
-              {pipeline && pipeline.stages.length > 8 && stage && (
-                <Pick label="Go to a step" value={stage.name} options={pipeline.stages.map((s) => s.name)} onChange={select} code />
-              )}
-              {troubled.length > 0 && view !== "yaml" && (
-                <button
-                  className="link bad"
-                  onClick={() => {
-                    const now = troubled.findIndex((s) => s.name === stage?.name);
-                    select(troubled[(now + 1) % troubled.length].name);
-                    setPart("records");
-                  }}
-                >
-                  {troubled.length === 1 ? "1 step has a problem" : `${troubled.length} steps have problems`}
-                </button>
-              )}
-            </div>
-          )}
+          <div className="controls">
+            {listing && here && shown && (
+              <form
+                className="find"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const value = find.value.trim();
+                  const op = find.op as "is";
+                  if (!field || (!value && find.op !== "empty")) return;
+                  if ((find.op === "above" || find.op === "below") && !/^-?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i.test(value)) return setSaid("Enter a number to compare with.");
+                  setSaid("");
+                  const words = FIND.find(([k]) => k === find.op)![1];
+                  const clause: Clause = { stage: stage!.name, field: { name: field, op, value } };
+                  const id = `${stage!.name} ${field} ${find.op} ${value}`;
+                  if (!active.some((a) => a.id === id)) toggle({ id, label: `${field} ${words}${find.op === "empty" ? "" : ` ${value}`}`, clause });
+                }}
+              >
+                <span>
+                  Find at <strong className="code">{stage!.name}</strong> where
+                </span>
+                <Pick label="Field to search" value={field} options={fields} onChange={(f) => setFind({ ...find, field: f })} code />
+                <Pick label="Comparison" value={find.op} options={FIND} onChange={(op) => setFind({ ...find, op })} />
+                {find.op !== "empty" && <input aria-label="Value to find" value={find.value} onChange={(e) => setFind({ ...find, value: e.target.value })} />}
+                <button>Find</button>
+              </form>
+            )}
+            {listing && (
+              <div className="tools">
+                {pipeline && pipeline.stages.length > 8 && stage && (
+                  <Pick label="Go to a step" value={stage.name} options={pipeline.stages.map((s) => s.name)} onChange={select} code />
+                )}
+                {troubled.length > 0 && view !== "yaml" && (
+                  <button
+                    className="link bad"
+                    onClick={() => {
+                      const now = troubled.findIndex((s) => s.name === stage?.name);
+                      select(troubled[(now + 1) % troubled.length].name);
+                      setPart("records");
+                    }}
+                  >
+                    {troubled.length === 1 ? "1 step has a problem" : `${troubled.length} steps have problems`}
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
         </div>
         {pin && (
           <div className="following" role="status">
@@ -915,6 +917,7 @@ export function Workbench({
               git={git?.(dirty)}
               fresh={fresh}
               edited={edited}
+              onOpen={setView}
               readAt={(stage) => readAt(lines, stage)}
             >
               <div className="stack tight">
@@ -1016,6 +1019,7 @@ export function Workbench({
               journeys={journeys}
               filtered={filtered}
               stale={stale && !!shown}
+              testing={run.state === "running"}
               failed={!!failure}
               certain={certain}
               selected={stage.name}

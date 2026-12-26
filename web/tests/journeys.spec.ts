@@ -708,3 +708,59 @@ test("records reach a branch or a group only after they have come to it", () => 
   expect(end).toBe(Math.max(...begin.map((t, i) => t + took[i])));
   expect(schedule([segment(0, 0, 1, 0, 0)], y, 100).end).toBe(100);
 });
+
+test("the choice and the search share a row where there is room", async ({ page, demo }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`${demo}/?pipeline=layout_benchmark_order_lifecycle.yaml`);
+  await bar(page).getByRole("button", { name: /no match at product_enriched/ }).click();
+  const middle = (at: string) => page.locator(at).evaluate((e) => (e.getBoundingClientRect().top + e.getBoundingClientRect().bottom) / 2);
+  await expect(page.locator(".picked-out")).toContainText("Showing 1 of 5 records");
+  expect(Math.abs((await middle(".picked-out")) - (await middle(".find")))).toBeLessThan(4);
+  await page.locator(".page").evaluate((e) => e.scrollTo(0, 600));
+  await expect(page.getByRole("button", { name: "Show all", exact: true })).toBeInViewport({ ratio: 1 });
+  await page.setViewportSize({ width: 1100, height: 900 });
+  await page.locator(".page").evaluate((e) => e.scrollTo(0, 0));
+  expect((await middle(".find")) - (await middle(".picked-out"))).toBeGreaterThan(20);
+});
+
+test("a short number says first what sets it apart, and all of it on request", async ({ page, demo }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`${demo}/?pipeline=layout_benchmark_order_lifecycle.yaml`);
+  const urgent = bar(page).locator(".where", { hasText: "through urgent" });
+  await expect(urgent).toHaveText(/^from orders through urgent, /);
+  await expect(urgent).toHaveAttribute("title", (await urgent.textContent())!);
+});
+
+test("views with a heading of their own keep what the test found for screen readers", async ({ page, demo }) => {
+  await page.goto(`${demo}/?pipeline=order_fulfillment.yaml`);
+  const found = page.getByRole("heading", { name: "5 records go through, 1 of them without a match" });
+  await expect(found).toBeInViewport();
+  for (const view of ["Rejected", "Changes", "YAML"]) {
+    await page.getByRole("button", { name: view, exact: true }).click();
+    await expect(found).toHaveCount(1);
+    expect((await found.boundingBox())!.height).toBe(1);
+  }
+});
+
+test("a test under way is seen at the steps, and Changes leads back to them", async ({ page, demo }) => {
+  await page.goto(`${demo}/?pipeline=order_fulfillment.yaml`);
+  await expect(page.locator(".headline")).toBeVisible();
+  await expect(page.locator(".band .on-its-way")).toHaveCount(0);
+  await page.getByRole("button", { name: "Changes", exact: true }).click();
+  await page.getByRole("button", { name: "Go to the YAML" }).click();
+  await expect(page.locator(".cm-content")).toBeVisible();
+  await page.getByRole("button", { name: "Changes", exact: true }).click();
+  await page.getByRole("button", { name: "Go to the steps" }).click();
+  let answer = () => {};
+  const held = new Promise<void>((done) => (answer = done));
+  await page.route("**/demo/trial/start", async (r) => {
+    await held;
+    await r.continue();
+  });
+  await page.getByRole("button", { name: "Form", exact: true }).click();
+  await page.getByRole("radio", { name: /Leave the record out/ }).check();
+  await expect(page.locator(".band .on-its-way")).toHaveCount(1);
+  answer();
+  await expect(page.locator(".run")).toContainText("Nothing was written");
+  await expect(page.locator(".band .on-its-way")).toHaveCount(0);
+});
