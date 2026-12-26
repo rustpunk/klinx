@@ -270,11 +270,74 @@ fn records_are_grouped_by_the_most_telling_field() {
     assert_eq!(groups["field"], "ok");
     assert_eq!(
         groups["top"][0],
-        json!({"value": "y", "count": 3, "bad": 0})
+        json!({"value": "y", "count": 3, "bad": 0, "of": 3})
     );
     let one = [clause(json!({"stage": "readings", "record": 0}))];
     let alone = readings(80).groups("readings", None, &one).unwrap();
     assert_eq!(alone["field"], Value::Null);
+}
+
+#[test]
+fn a_breakdown_says_how_many_of_all_records_have_each_value() {
+    let warm = [clause(
+        json!({"stage": "readings", "field": {"name": "celsius", "op": "above", "value": "30"}}),
+    )];
+    let groups = readings(80)
+        .groups("readings", Some("device"), &warm)
+        .unwrap();
+    assert_eq!(
+        groups,
+        json!({"field": "device", "total": 2, "of": 5, "distinct": 2, "top": [
+            {"value": "a", "count": 1, "bad": 0, "of": 3},
+            {"value": "b", "count": 1, "bad": 0, "of": 1},
+        ]})
+    );
+}
+
+#[test]
+fn every_field_is_summed_up_in_one_answer() {
+    let all = readings(80).columns("readings", &[]).unwrap();
+    assert_eq!(all["total"], 5);
+    assert_eq!(
+        all["columns"][0],
+        json!({"field": "device", "distinct": 3, "empty": 0, "top": [
+            {"value": "a", "count": 3}, {"value": "b", "count": 1}, {"value": "c", "count": 1},
+        ]})
+    );
+    // Values that none of the chosen records has keep their place.
+    let first = [clause(json!({"stage": "readings", "record": 1}))];
+    let one = readings(80).columns("readings", &first).unwrap();
+    assert_eq!(one["total"], 1);
+    assert_eq!(
+        one["columns"][0],
+        json!({"field": "device", "distinct": 1, "empty": 0, "top": [
+            {"value": "a", "count": 0}, {"value": "b", "count": 1}, {"value": "c", "count": 0},
+        ]})
+    );
+    assert!(readings(80).columns("nowhere", &[]).is_none());
+}
+
+#[test]
+fn a_field_with_many_values_is_counted_but_not_listed() {
+    let text = pipeline(&format!(
+        "{}{}",
+        source("people", &[("id", "string"), ("nick", "string")]),
+        sink("out", "people"),
+    ));
+    let rows: String = (0..30)
+        .map(|i| format!("p{i},{}\n", if i < 4 { "" } else { "x" }))
+        .collect();
+    let capture = run(&text, &[("people", &format!("id,nick\n{rows}"))]);
+    let all = capture.columns("people", &[]).unwrap();
+    assert_eq!(
+        all["columns"][0],
+        json!({"field": "id", "distinct": 30, "empty": 0})
+    );
+    assert_eq!(all["columns"][1]["empty"], 4);
+    assert_eq!(
+        all["columns"][1]["top"][0],
+        json!({"value": "x", "count": 26})
+    );
 }
 
 #[test]

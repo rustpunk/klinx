@@ -8,6 +8,7 @@ This file is lightweight architecture/change memory for future agents. It should
 
 - **`web/src/Grid.tsx` draws the records of a step** and replaces the table that was in `Details.tsx`. It is one stop for Tab, and the arrow keys move inside it. The selection is a record and a field, not a position, so it stays with its record when the rows are sorted.
 - **A cell holds exactly the text the server sent.** The zeros that line up decimals and the dots that show spaces at either end are drawn by CSS, so copied text is never changed.
+- **`columns` in `trial/ask` describes every field of a step in one answer.** Questions take turns on two places that all visitors share, so the client must not ask one for each field. A breakdown is asked for only when someone opens it.
 - **Hidden fields and widths live in `Records`** and last until another step is opened.
 
 ## 2026-12-25: The Public Demo Runs the Browser Client
