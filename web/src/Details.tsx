@@ -282,12 +282,12 @@ function One({ host, opened, trial, stage, counted, gone, row, stale, channel, o
   // inputs, nothing says which one had no match.
   const sought = o?.kind === "unmatched" || o?.reason === "no_match" ? !stale && !channel && stage.inputs.length === 2 && lookedUp(stage) : undefined;
   const asked = sought && sought.map((k) => ({ ...k, value: before.get(k.field) }));
-  const word = unit(counted.kind, 1);
+  const word = unit(row.from.kind, 1);
   return (
     <>
       <div className="stack tight">
         <h2>
-          {word[0].toUpperCase() + word.slice(1)} {count(row.id + 1)} at {stage.name}
+          {word[0].toUpperCase() + word.slice(1)} {count(row.from.number)} {row.from.of === stage.name ? "" : `of ${row.from.of} `}at {stage.name}
         </h2>
         <p className={o && isProblem(o) ? "problem-text" : "hint"}>
           {o && o.kind !== "groups" && `${says(o, counted.kind).replace(/^./, (c) => c.toUpperCase())}${row.value ? `. The value was “${row.value}”` : ""}. `}

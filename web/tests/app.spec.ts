@@ -39,7 +39,7 @@ test("filters and a followed record narrow every stage", async ({ page, demo }) 
   await expect(row(page, "orders")).toContainText("1 read, 4 others");
   await expect(row(page, "product_lookup")).toContainText(/4 others matched.*1 no match found/);
   await expect(row(page, "fulfilled_orders")).toContainText("3 others would be written");
-  await expect(details(page).getByRole("heading")).toContainText("Record 3 at product_lookup");
+  await expect(details(page).getByRole("heading")).toContainText("Record 3 of orders at product_lookup");
   await expect(details(page).getByRole("row", { name: /product_name/ })).toContainText("empty");
   await button(page, "Show all").click();
   await expect(row(page, "orders")).toContainText(/^(?!.*other).*5 read/s);
@@ -146,7 +146,7 @@ test("fields without a column stay chosen while one record is looked at", async 
   await expect(button(page, /^\d of \d+ fields$/)).toBeFocused();
   await expect(table.getByRole("columnheader", { name: /^category/ })).toHaveCount(0);
   await button(page, "Follow record 1").click();
-  await expect(details(page).getByRole("heading")).toContainText("Record 1 at product_lookup");
+  await expect(details(page).getByRole("heading")).toContainText("Record 1 of orders at product_lookup");
   await expect(table).toHaveCount(0);
   await button(page, "Show all").click();
   await expect(table.getByRole("columnheader")).toHaveCount(7);
@@ -1531,7 +1531,7 @@ test("errors and records held back by rules are listed apart, with where they go
     await expect(view).toContainText("The check under validations in dated does not run yet.");
 
     // The record can be followed from here, with the message in full.
-    await button(page, "Follow row 2 of visits").click();
+    await button(page, "Follow record 2 of visits").click();
     await expect(view.getByRole("heading")).toContainText("Record 2 at visits");
     await expect(view).toContainText("Clinker says:");
     await expect(view).toContainText("A real run would list it in an errors file and carry on without it.");
@@ -1632,7 +1632,7 @@ test("records that all end at one step still show their values", async ({ page }
     await expect(table.getByRole("row")).toHaveCount(3);
     await expect(table).toContainText("ada");
     await table.getByRole("row").nth(1).getByRole("button").click();
-    await expect(view.getByRole("heading")).toContainText("Record 1 at grown");
+    await expect(view.getByRole("heading")).toContainText("Record 1 of people at grown");
     await expect(view.getByRole("table").getByRole("row").nth(1)).toHaveText("nameadaada");
   }, `pipeline: { name: t }
 nodes:
@@ -2191,4 +2191,86 @@ test("records left out before they are looked up can be chosen", async ({ page }
     text,
     `${text}# first\n`,
   );
+});
+
+const trips = `pipeline: { name: trips }
+error_handling: { strategy: continue }
+nodes:
+${[["trips", "id", "driver", "depot"], ["drivers", "driver", "name"], ["depots", "depot", "town"]]
+  .map(([name, ...fields]) => `  - type: source
+    name: ${name}
+    config: { name: ${name}, type: csv, path: ./${name}.csv, options: { has_header: true }, schema: [${fields.map((f) => `{ name: ${f}, type: string }`).join(", ")}] }
+`)
+  .join("")}  - type: combine
+    name: full
+    input: { t: trips, d: drivers, p: depots }
+    config:
+      where: 't.driver == d.driver and t.depot == p.depot'
+      match: first
+      on_miss: null_fields
+      cxl: |
+        emit id = t.id
+        emit name = d.name
+        emit town = p.town
+      propagate_ck: driver
+  - type: sink
+    name: report
+    input: full
+    config: { name: report, type: csv, path: ./report.csv }
+`;
+
+test("Rejected says where it is not known which records found no match", async ({ page }) => {
+  await workspace(async (at) => {
+    await signIn(page, at);
+    const data = { trips: "id,driver,depot\n1,a,x\n2,-,x\n3,a,-\n", drivers: "driver,name\na,Ann\n", depots: "depot,town\nx,Hull\n" };
+    for (const [name, text] of Object.entries(data)) {
+      await row(page, name).locator(".stage-name").click();
+      await button(page, "Form").click();
+      await page.locator("input[type=file]").first().setInputFiles({ name: `${name}.csv`, mimeType: "text/csv", buffer: Buffer.from(text) });
+    }
+    await expect(page.locator(".run")).toContainText("Nothing was written");
+    await button(page, "Rejected").click();
+    const note = details(page).getByRole("listitem").filter({ hasText: "does not say which" });
+    await expect(note).toContainText("full looks in drivers and depots. Clinker does not say which records found nothing in the last one it searched. Any of the 2 that went on can be one of them.");
+    await accessible(page, "a look-up that does not say what it found");
+    await note.getByRole("button", { name: "Show 2 records" }).click();
+    await expect(page.locator(".picked-out")).toContainText("went on from full");
+    // They keep the numbers of their rows behind a step that left one out.
+    await button(page, "Steps").click();
+    await row(page, "report").locator(".stage-name").click();
+    await button(page, "Records").click();
+    await expect(details(page).getByRole("button", { name: /^Follow record/ })).toHaveText(["1", "3"]);
+    await button(page, "Follow record 3").click();
+    await expect(details(page).getByRole("heading")).toContainText("Record 3 of trips at report");
+    await expect(page.locator(".picked-out")).toContainText("trips: record 3");
+  }, trips);
+});
+
+test("records of several sources say where they were read", async ({ page, demo }) => {
+  await page.goto(`${demo}/?pipeline=multi_source_session.yaml`);
+  await row(page, "all_logins").locator(".stage-name").click();
+  const table = details(page).getByRole("grid");
+  await expect(table.getByRole("columnheader", { name: "read from" })).toBeVisible();
+  await expect(table.getByRole("button", { name: "Follow record 1 of src_web", exact: true })).toBeVisible();
+  await expect(table.getByRole("button", { name: "Follow record 1 of src_mobile", exact: true })).toBeVisible();
+});
+
+test("compact rows stay chosen for other steps and visits", async ({ page, demo }) => {
+  await page.goto(`${demo}/?pipeline=order_fulfillment.yaml`);
+  const height = () => details(page).locator("tbody tr").first().evaluate((e) => e.getBoundingClientRect().height);
+  const compact = button(page, "Compact rows");
+  await expect(compact).toHaveAttribute("aria-pressed", "false");
+  const was = await height();
+  await compact.click();
+  await expect(compact).toHaveAttribute("aria-pressed", "true");
+  const now = await height();
+  expect(now).toBeLessThan(was - 5);
+  expect(now).toBeGreaterThanOrEqual(24);
+  await accessible(page, "compact rows");
+  await page.reload();
+  await expect(compact).toHaveAttribute("aria-pressed", "true");
+  expect(await height()).toBe(now);
+  await compact.click();
+  await page.reload();
+  await expect(compact).toHaveAttribute("aria-pressed", "false");
 });

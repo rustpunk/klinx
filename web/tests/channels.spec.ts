@@ -582,7 +582,7 @@ test("what a look-up went by is not told for a channel that can replace it", asy
       await first.click();
     };
     await unmatched(1);
-    await expect(details).toContainText("record 1 at look", { ignoreCase: true });
+    await expect(details).toContainText("record 1 of orders at look", { ignoreCase: true });
     await expect(details).toContainText("It looked in products for sku B and found nothing.");
     await press("Show all");
     await press("Choose a channel");
@@ -591,7 +591,7 @@ test("what a look-up went by is not told for a channel that can replace it", asy
     await dialog.getByRole("button", { name: name(4323) }).click();
     await expect(page.locator(".run")).toContainText(`The saved version for ${name(4323)}. Tested`);
     await unmatched(2);
-    await expect(details).toContainText("record 2 at look", { ignoreCase: true });
+    await expect(details).toContainText("record 2 of orders at look", { ignoreCase: true });
     await expect(details).not.toContainText("It looked in");
   });
 });

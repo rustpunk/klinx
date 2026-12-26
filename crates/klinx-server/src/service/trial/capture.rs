@@ -1644,7 +1644,10 @@ impl Capture {
                 None => Value::Null,
             })
             .collect();
-        let mut value = json!({"id": id, "outcome": level.outcomes[event.outcome as usize].key, "cells": cells});
+        let mut value = json!({
+            "id": id, "outcome": level.outcomes[event.outcome as usize].key, "cells": cells,
+            "from": self.from(level, id),
+        });
         if let Some(stop) = level.stops.get(&id) {
             let stop = &self.stops[*stop as usize];
             value["value"] = json!(stop.value);

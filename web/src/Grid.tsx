@@ -5,7 +5,7 @@ import type { CSSProperties, FocusEvent, KeyboardEvent, PointerEvent as Pressed 
 import type { Cell, Column as Held, Columns, Counted, Row, Rows } from "./api";
 import type { Filter } from "./Details";
 import { useGlide } from "./motion";
-import { count, isDigits, isProblem, isQuiet, outcome, share, show, unit } from "./words";
+import { called, count, isDigits, isProblem, isQuiet, outcome, share, show, unit } from "./words";
 
 const MOST_COLUMNS = 60;
 const NARROWEST = 72;
@@ -16,8 +16,8 @@ const STEP = 40;
 export type Shape = { hidden: string[]; widths: { [field: string]: number } };
 
 type Column = { name: string; at: number };
-/** A column that holds no field: the number of the record, and what became of it. */
-type Own = "number" | "end";
+/** A column that holds no field: the number of the record, what became of it, and where it was read. */
+type Own = "number" | "end" | "from";
 type Spot = Own | Column;
 /** The value or heading that the keyboard is on. It stays with its record when the rows move. */
 type At = { row: number | "head"; col: string };
@@ -25,6 +25,25 @@ type At = { row: number | "head"; col: string };
 /** No field can have this name, because a name has no control character. */
 const own = (o: Own) => `\0${o}`;
 const keyOf = (s: Spot) => (typeof s === "string" ? own(s) : s.name);
+
+const DENSE = "klinx-compact-rows";
+
+/** Kept in this browser, for every step and pipeline. Some browsers refuse. */
+function wasDense() {
+  try {
+    return localStorage.getItem(DENSE) === "yes";
+  } catch {
+    return false;
+  }
+}
+function keepDense(dense: boolean) {
+  try {
+    if (dense) localStorage.setItem(DENSE, "yes");
+    else localStorage.removeItem(DENSE);
+  } catch {
+    // It then lasts until the table is closed.
+  }
+}
 
 const decimals = (cell: Cell) => (isDigits(cell) ? (/^-?\d+\.(\d+)$/.exec(show(cell))?.[1].length ?? 0) : 0);
 
@@ -139,6 +158,7 @@ export function Grid({
   const [all, setAll] = useState(false);
   const [at, setAt] = useState<At>();
   const [told, setTold] = useState("");
+  const [dense, setDense] = useState(wasDense);
   const box = useRef<HTMLDivElement>(null);
   useGlide(box, data.rows.map((r) => r.id).join());
 
@@ -161,7 +181,10 @@ export function Grid({
   // When every record ended the same way, the heading already says so.
   const ends = counted.outcomes.filter((o) => o.shown).length > 1 && data.rows.some(end);
 
-  const spots: Spot[] = ["number", ...visible.slice(0, 1), ...(ends ? ["end" as const] : []), ...visible.slice(1)];
+  // Records of several sources can have the same number.
+  const mixed = new Set(data.rows.map((r) => r.from.of)).size > 1;
+
+  const spots: Spot[] = ["number", ...visible.slice(0, 1), ...(mixed ? ["from" as const] : []), ...(ends ? ["end" as const] : []), ...visible.slice(1)];
   const digits = new Set(visible.filter((c) => data.rows.some((r) => isDigits(r.cells[c.at]))));
   const longest = new Map(visible.map((c) => [c, Math.max(...data.rows.map((r) => decimals(r.cells[c.at])))]));
 
@@ -201,7 +224,7 @@ export function Grid({
     if (c >= stays.length && behind > 0) frame.scrollLeft -= behind;
   };
 
-  const follow = (r: Row) => onFilter({ id: `${stage} #${r.id}`, label: `${stage}: ${unit(counted.kind, 1)} ${count(r.id + 1)}`, clause: { stage, record: r.id } });
+  const follow = (r: Row) => onFilter({ id: `${stage} #${r.id}`, label: called(r.from), clause: { stage, record: r.id } });
   const same = (c: Column, value: Cell) => {
     const quiet = isQuiet(value);
     const text = show(value);
@@ -299,7 +322,7 @@ export function Grid({
     <>
       <div className="gridbox" role="region" aria-label={`Records at ${stage}`}>
         {busy && <span className="on-its-way" aria-hidden="true" />}
-        <div ref={box} className={`table grid ${busy ? "stale" : ""}`}>
+        <div ref={box} className={`table grid ${dense ? "dense" : ""} ${busy ? "stale" : ""}`}>
           <table role="grid" aria-label={`Records at ${stage}`} aria-busy={busy} onKeyDown={onKey}>
             <thead>
               <tr>
@@ -308,9 +331,9 @@ export function Grid({
                     <th key={keyOf(s)} scope="col" className="digits nr">
                       #
                     </th>
-                  ) : s === "end" ? (
+                  ) : s === "end" || s === "from" ? (
                     <th key={keyOf(s)} scope="col" {...place(-1, c)}>
-                      <span className="name">what happened</span>
+                      <span className="name">{s === "end" ? "what happened" : "read from"}</span>
                     </th>
                   ) : (
                     <th
@@ -349,9 +372,15 @@ export function Grid({
                       return (
                         <td key={keyOf(s)} {...place(n, c)} aria-selected={on} className="digits nr">
                           {failed(r) && <Cross says="Has a problem" />}
-                          <button className="link" tabIndex={-1} aria-label={`Follow ${unit(counted.kind, 1)} ${r.id + 1}`} onClick={() => follow(r)}>
-                            {r.id + 1}
+                          <button className="link" tabIndex={-1} aria-label={`Follow ${unit(r.from.kind, 1)} ${r.from.number}${mixed ? ` of ${r.from.of}` : ""}`} onClick={() => follow(r)}>
+                            {r.from.number}
                           </button>
+                        </td>
+                      );
+                    if (s === "from")
+                      return (
+                        <td key={keyOf(s)} {...place(n, c)} aria-selected={on} onClick={onCell(n, c)}>
+                          {r.from.of}
                         </td>
                       );
                     if (s === "end")
@@ -418,6 +447,16 @@ export function Grid({
               <span role="status">{told}</span>
             </span>
           )}
+          <button
+            className="rows-size"
+            aria-pressed={dense}
+            onClick={() => {
+              setDense(!dense);
+              keepDense(!dense);
+            }}
+          >
+            Compact rows
+          </button>
           <Choose columns={columns} shown={chosen.length} fresh={fresh} types={types} hidden={shape.hidden} onHide={(hidden) => onShape((was) => ({ ...was, hidden }))} />
         </div>
       </div>

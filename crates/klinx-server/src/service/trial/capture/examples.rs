@@ -90,6 +90,27 @@ impl Capture {
         Some((level, event))
     }
 
+    /// Where a record started, which gives it one number at every step it comes
+    /// to: its row at a source, as listed for one with an error, or its place
+    /// among the groups. A step whose records cannot be followed back counts its own.
+    pub(super) fn from(&self, level: &Level, id: u32) -> Option<Value> {
+        let (mut level, mut id) = (level, id);
+        loop {
+            let event = level.events.get(id as usize)?;
+            if event.parent != UNKNOWN {
+                level = &self.levels[event.parent.stage as usize];
+                id = event.parent.event;
+                continue;
+            }
+            let row = || self.number(self.tables[event.table as usize].row[event.row as usize]);
+            let number = (level.stage.kind == Kind::Source).then(row).flatten();
+            return Some(json!({
+                "of": level.stage.name, "kind": level.stage.kind,
+                "number": number.unwrap_or(u64::from(id) + 1),
+            }));
+        }
+    }
+
     /// What a record is called in every run over the same data: where it
     /// started, with its row there or the values of its group.
     fn name(&self, level: &Level, event: &Event) -> Option<Value> {
