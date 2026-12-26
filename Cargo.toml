@@ -48,14 +48,14 @@ petgraph = "0.8"
 # Upstream deleted the `clinker-core` umbrella crate and split it three ways:
 # config/plan/yaml/span moved to `clinker-plan`, partial/executor to
 # `clinker-exec`, and the leaf `span::FileId` vocabulary to `clinker-core-types`.
-cxl = { git = "https://github.com/rustpunk/clinker", rev = "cc691ea37c56692eb53073327a6812d4aa00a381" }
-clinker-plan = { git = "https://github.com/rustpunk/clinker", rev = "cc691ea37c56692eb53073327a6812d4aa00a381" }
-clinker-exec = { git = "https://github.com/rustpunk/clinker", rev = "cc691ea37c56692eb53073327a6812d4aa00a381" }
-clinker-core-types = { git = "https://github.com/rustpunk/clinker", rev = "cc691ea37c56692eb53073327a6812d4aa00a381" }
-clinker-record = { git = "https://github.com/rustpunk/clinker", rev = "cc691ea37c56692eb53073327a6812d4aa00a381" }
-clinker-schema = { git = "https://github.com/rustpunk/clinker", rev = "cc691ea37c56692eb53073327a6812d4aa00a381" }
-clinker-channel = { git = "https://github.com/rustpunk/clinker", rev = "cc691ea37c56692eb53073327a6812d4aa00a381" }
-clinker-lineage = { git = "https://github.com/rustpunk/clinker", rev = "cc691ea37c56692eb53073327a6812d4aa00a381" }
+cxl = { git = "https://github.com/rustpunk/clinker", rev = "da29b5ae481b44fe7860b1baf06e442b0741d7f0" }
+clinker-plan = { git = "https://github.com/rustpunk/clinker", rev = "da29b5ae481b44fe7860b1baf06e442b0741d7f0" }
+clinker-exec = { git = "https://github.com/rustpunk/clinker", rev = "da29b5ae481b44fe7860b1baf06e442b0741d7f0" }
+clinker-core-types = { git = "https://github.com/rustpunk/clinker", rev = "da29b5ae481b44fe7860b1baf06e442b0741d7f0" }
+clinker-record = { git = "https://github.com/rustpunk/clinker", rev = "da29b5ae481b44fe7860b1baf06e442b0741d7f0" }
+clinker-schema = { git = "https://github.com/rustpunk/clinker", rev = "da29b5ae481b44fe7860b1baf06e442b0741d7f0" }
+clinker-channel = { git = "https://github.com/rustpunk/clinker", rev = "da29b5ae481b44fe7860b1baf06e442b0741d7f0" }
+clinker-lineage = { git = "https://github.com/rustpunk/clinker", rev = "da29b5ae481b44fe7860b1baf06e442b0741d7f0" }
 
 # Local workspace libraries.
 klinx-core = { path = "crates/klinx-core" }

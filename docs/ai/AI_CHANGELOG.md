@@ -512,4 +512,4 @@ Klinx and Dioxus Desktop share rfd 0.17.2 with XDG portal support on Linux. This
 - The engine calls the added outputs of the counting run and those of the run without them differently often. A step finished in one and not in the other is not counted.
 - A composition opens as a view of its own with the way to it above, in Steps, Graph and 3D. Its steps can be read there and not edited, because the same file can be used by other pipelines.
 - Rejected rows name a step inside a composition with its calls, as `transform:clean.normalize_names`. The labels that Klinx reads are those of the engine from this pin on.
-- **All eight Clinker crates are pinned to `cc691ea37`** (was `1f8f14b99`). A group whose total cannot be worked out is now a rejected group under `strategy: continue`, and no longer ends the run.
+- **All eight Clinker crates are pinned to `da29b5ae4`** (was `1f8f14b99`). A group whose total cannot be worked out is now a rejected group under `strategy: continue`, and no longer ends the run.
