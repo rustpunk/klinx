@@ -2,9 +2,11 @@
 // applied, problems in plain words, and which records a change affects.
 import type { Page } from "@playwright/test";
 import { reads } from "../src/Formula";
-import { fault, meant, namedAt, stopped, untold, waits } from "../src/faults";
+import { failing, fault, meant, namedAt, stopped, untold, waits } from "../src/faults";
 import { fieldsSince } from "../src/fields";
 import { usedLater } from "../src/lineage";
+import { namesField } from "../src/renames";
+import { removed } from "../src/StageForm";
 import type { View } from "../src/lineage";
 import { read } from "../src/pipeline";
 import type { Counted } from "../src/api";
@@ -272,7 +274,7 @@ test("a formula that would fail the whole run says so", async ({ page, demo }) =
   await form(page, demo, "normalize_fields");
   const box = page.getByLabel("Value of line_total");
   await box.fill("quantity / 0");
-  await expect(page.locator(".formula", { has: box }).locator(".says")).toContainText("The run would fail. It divides by zero.");
+  await expect(page.locator(".formula", { has: box }).locator(".says")).toContainText("The run would fail. The value of line_total divides by zero, here or in another step.");
 });
 
 test("a formula can be changed where the data cannot be tested", async ({ page, demo }) => {
@@ -595,6 +597,74 @@ test("only the steps behind a branch count as later ones", () => {
   expect(usedLater(view, "split", "price")).toEqual(["dear", "sums"]);
   expect(usedLater(view, "split", "price", ["cheap"])).toEqual(["sums"]);
   expect(usedLater(view, "split", "price", ["dear"])).toEqual(["dear"]);
+  // A step that writes the field on by name stops working without it.
+  expect(usedLater(view, "split", "price", undefined, (step) => step === "cheap")).toEqual(["cheap", "dear", "sums"]);
+  expect(usedLater(view, "new", "price")).toBeUndefined();
+  expect(removed("price", usedLater(undefined, "split", "price"))).toBe("price removed. Which steps use it is not known yet.");
+});
+
+test("a step that only writes a field on names it", () => {
+  const text = `nodes:
+  - { type: source, name: a }
+  - { type: source, name: b }
+  - type: transform
+    name: same
+    input: a
+    config:
+      cxl: |
+        emit price = price
+        # total is told in a note
+        emit label = "total"
+        emit count = 1
+  - type: combine
+    name: find
+    input: { l: a, r: b }
+    config:
+      where: "l.id == r.id"
+      cxl: |
+        emit price = r.price
+  - type: sink
+    name: out
+    input: same
+    config:
+      sort_order: [day]
+      mapping:
+        - Cost: price
+`;
+  const pipeline = read(text)!;
+  const names = (step: string, from: string, field: string) => namesField(text, pipeline.stages.find((s) => s.name === step)!, from, field);
+  expect(names("same", "a", "price")).toBe(true);
+  for (const field of ["total", "label", "count"]) expect(names("same", "a", field), field).toBe(false);
+  expect(names("find", "b", "price")).toBe(true);
+  expect(names("find", "a", "price")).toBe(false);
+  expect(names("out", "same", "price")).toBe(true);
+  expect(names("out", "same", "day")).toBe(true);
+  expect(names("out", "same", "Cost")).toBe(false);
+});
+
+test("a step that only writes a removed field on is told too", async ({ page, demo }) => {
+  await form(page, demo, "products");
+  await expect(page.locator(".run")).toContainText("Nothing was written");
+  await button(page, "Remove product_name").click();
+  await expect(details(page)).toContainText("product_name removed. product_lookup uses it.");
+});
+
+test("a value that fails the run elsewhere is not put down to the formula", async ({ page, demo }) => {
+  await page.route("**/demo/examples", async (route) => {
+    const response = await route.fetch();
+    const all = await response.json();
+    const { document } = all.find((d: { document: { id: { path: string } } }) => d.document.id.path === "order_fulfillment.yaml");
+    document.text = document.text.replace("strategy: continue", "strategy: fail_fast").replace("emit quantity = orders.quantity", "emit quantity = orders.quantity / 0");
+    expect(document.text).toContain("orders.quantity / 0");
+    await route.fulfill({ response, json: all });
+  });
+  await page.goto(`${demo}/?pipeline=order_fulfillment.yaml`);
+  await row(page, "normalize_fields").locator(".stage-name").click();
+  await button(page, "Form").click();
+  await page.getByLabel("Value of line_total").fill("quantity * unit_price * 2");
+  await expect(page.locator(".formula .says", { hasText: "The run would fail." })).toContainText("The run would fail. The value of quantity divides by zero.");
+  // The engine does not always say which one it was.
+  expect(failing("evaluation error: division by zero")).toBe("A value divides by zero, here or in another step.");
 });
 
 test("a run that fails keeps the message of the engine", async ({ page, demo }) => {
@@ -660,6 +730,10 @@ test("a step after a wrong one is unchecked only where its fields are not known"
   // The other input is known, and so is the one that a merge takes its fields from.
   expect(waits(lacks("find", "r.x"), step("find"), wrong("clean"))).toBeUndefined();
   expect(waits(lacks("found", "l.x"), step("found"), wrong("clean"))).toBeUndefined();
+  // A look-up that is wrong itself, and a shared step with a fault in its file.
+  expect(waits(lacks("find", "l.x"), step("find"), untold(pipeline, [lacks("clean", "l.q")]))).toBe("clean");
+  expect(waits(lacks("find", "l.x"), step("find"), untold(pipeline, [], ["clean"]))).toBe("clean");
+  expect(waits(lacks("find", "l.x"), step("find"), wrong("a"))).toBeUndefined();
   // A wrong split still says which fields it has.
   expect(waits(lacks("find", "l.x"), step("find"), wrong("split (branch big)"))).toBeUndefined();
   expect(waits(fault(`E004 at line 9: combine "find" input 'l' references undeclared upstream "bth"`), step("find"), wrong("clean"))).toBeUndefined();

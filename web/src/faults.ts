@@ -43,7 +43,7 @@ export function kindOf(type?: string) {
 export type Fault = {
   step?: string;
   says: string;
-  /** A later step cannot be judged before this is put right. */
+  /** The engine reads no further in the step, and cannot tell its fields. */
   first?: boolean;
   /** Names that it is about, as they are written in the step. */
   names?: string[];
@@ -57,14 +57,15 @@ export type Fault = {
 
 /** The steps whose fields the engine cannot tell, each with the wrong step that
  * is the reason. A split and an envelope hand on what arrives even when they
- * are wrong, and a merge has the fields of its first input. */
-export function untold(pipeline: Pipeline, faults: Fault[]): Map<string, string> {
-  const wrong = new Set(faults.flatMap((f) => (f.first && f.step ? [f.step] : [])));
+ * are wrong, a source has the fields it lists, and a merge those of its first
+ * input. `inside` names the shared steps that have a fault in their own file. */
+export function untold(pipeline: Pipeline, faults: Fault[], inside: string[] = []): Map<string, string> {
+  const wrong = new Set([...inside, ...faults.flatMap((f) => (f.first && f.step ? [f.step] : []))]);
   const lost = new Map<string, string>();
   for (const s of pipeline.stages) {
     const read = s.kind === "merge" || s.kind === "envelope" ? s.inputs.slice(0, 1) : s.inputs;
     const above = read.map((i) => lost.get(i.stage)).find(Boolean);
-    const cause = above ?? (wrong.has(s.name) && s.kind !== "route" && s.kind !== "envelope" ? s.name : undefined);
+    const cause = above ?? (wrong.has(s.name) && !["source", "route", "envelope"].includes(s.kind) ? s.name : undefined);
     if (cause) lost.set(s.name, cause);
   }
   return lost;
@@ -122,7 +123,7 @@ export function fault(message: string, arriving: (step: string) => string[] = ()
   const line = message.split("\n")[0];
   const [, code, rest] = /^(?:\[?(E\d+)\]?:? )?(.*)$/.exec(line)!;
   const step = /"([^"\\]+)"/.exec(rest)?.[1].replace(/ \(branch .*\)$/, "").replace(/:[^:]+:(?:when|drop_group_when|(?:set|override)\..*)$|:(?:header|footer)\.[^:]*$/, "");
-  const first = code === "E200" || code === "E202" || code === "E203";
+  const first = /^E(156|169|20[023]|30[14]|311)$/.test(code ?? "");
   const raw = { step, first, says: reason(line) };
   if (code === "E203" && step) {
     const names = [...new Set([...rest.matchAll(/unresolved identifier '([^']+)'/g)].map((m) => m[1]))];
@@ -147,7 +148,7 @@ export function fault(message: string, arriving: (step: string) => string[] = ()
   if (code === "E202" && step) return { step, first, says: `An expression in ${step} cannot be read. ${/expected '\)', got (Newline|Eof|end)/i.test(rest) ? "A closing bracket is missing on the same line." : "Something is missing or in the wrong place."}` };
   if ((code === "E304" || code === "E308") && step) {
     const field = /unknown field `([^`]+)`/.exec(rest)?.[1];
-    return field ? { step, names: [field], missing: true, says: `${step} ${code === "E304" ? "matches records by" : "uses"} ${field}, which does not arrive there.` } : raw;
+    return field ? { step, first, names: [field], missing: true, says: `${step} ${code === "E304" ? "matches records by" : "uses"} ${field}, which does not arrive there.` } : raw;
   }
   if (code === "E319" && step) return { step, says: `A record found no match at ${step}, which is set to fail the whole run then.` };
   const twice = /^composition node .* duplicate node name: "([^"]+)"/.exec(rest)?.[1];
@@ -172,3 +173,15 @@ export function stopped({ outcomes, received }: Counted): string | undefined {
 /** What a fault in a value was, where the engine names it. */
 export const cause = (detail = "") =>
   /division by zero/.test(detail) ? "It divides by zero." : /expected known method/.test(detail) ? "It uses a function that Clinker does not have." : undefined;
+
+/** Why a whole run fails. The engine does not say at which step a value could
+ * not be worked out, and at most which field it was for. Several steps of the
+ * pipeline in `text` can set one of that name. */
+export function failing(failure: string, text = ""): string {
+  const why = cause(failure);
+  if (!why) return fault(failure).says;
+  const field = /field '([^']+)':/.exec(failure)?.[1];
+  const sets = [...text.matchAll(/\bemit\s+([\w$.]+)\s*=(?!=)/g)].filter((m) => m[1] === field);
+  const says = why.replace("It", field ? `The value of ${field}` : "A value");
+  return field && sets.length < 2 ? says : says.replace(/\.$/, ", here or in another step.");
+}

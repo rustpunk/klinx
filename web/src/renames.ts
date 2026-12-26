@@ -219,6 +219,14 @@ function places(text: string, { stage, roles, carries }: Reach, rename: Rename):
   return found;
 }
 
+/** Whether a step names a field that it reads from another, even if it only
+ * writes it on. */
+export function namesField(text: string, stage: Stage, source: string, field: string): boolean {
+  const role = (i: Stage["inputs"][number]) => i.role ?? i.stage;
+  const roles = { all: stage.inputs.map(role), same: stage.inputs.filter((i) => i.stage === source).map(role) };
+  return places(text, { stage, roles, carries: false }, { from: field, to: "" }).places.length > 0;
+}
+
 const from = (folder: string | undefined, path: string) => (stage: Stage) => {
   const file = stage.kind === "source" ? schemaFile(stage) : undefined;
   return !!file && located(folder, file) === path;

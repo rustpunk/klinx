@@ -36,8 +36,8 @@ export type FormProps = {
   run?: Try;
   /** The pipeline can be started as it is. */
   fine?: boolean;
-  /** Later steps that use a field of this step, or of another one. */
-  uses: (field: string, stage?: string, next?: string[]) => string[];
+  /** Later steps that use a field of this step, or of another one, once they are known. */
+  uses: (field: string, stage?: string, next?: string[]) => string[] | undefined;
   /** Apply a change, or say that it could not be made. `done` tells what went. */
   onEdit: (next: Edit, select?: string, done?: string) => void;
   onData: (stage: string, file?: { name: string; data: Data }) => void;
@@ -98,8 +98,9 @@ function Beyond({ what, onYaml }: { what: string; onYaml: () => void }) {
 }
 
 /** What removing a field means for the steps after it. */
-export function removed(field: string, users: string[], arrives = false) {
+export function removed(field: string, users: string[] | undefined, arrives = false) {
   if (arrives) return `${field} is no longer set here and goes on as it arrives.`;
+  if (!users) return `${field} removed. Which steps use it is not known yet.`;
   return `${field} removed.${users.length ? ` ${list(users)} ${users.length === 1 ? "uses" : "use"} it.` : ""}`;
 }
 

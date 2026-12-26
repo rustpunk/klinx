@@ -28,18 +28,21 @@ export type Path = {
 const DECIDES = new Set(["filter", "join_key", "conditional", "group_by", "time_window"]);
 
 /** The later steps that use a field of a stage for more than passing it on.
- * `next` leaves out the steps that read another branch of the stage. */
-export function usedLater(view: View | undefined, stage: string, field: string, next?: string[]): string[] {
+ * `next` leaves out the steps that read another branch of the stage. `named`
+ * says whether a step that passes a field on names it for that. None while the
+ * stage is not known. */
+export function usedLater(view: View | undefined, stage: string, field: string, next?: string[], named?: (step: string, from: string, field: string) => boolean): string[] | undefined {
   const start = view?.stages.findIndex((s) => s.id === stage) ?? -1;
-  if (!view || start < 0) return [];
+  if (!view || start < 0) return;
   const users = new Set<string>();
   const met = new Set([`${start} ${field}`]);
   for (const at of met)
     for (const e of view.field_edges) {
       if (`${e.from_node} ${e.from_field}` !== at) continue;
       if (next && e.from_node === start && !next.includes(view.stages[e.to_node].id)) continue;
-      if (e.kind !== "passthrough") users.add(view.stages[e.to_node].id);
-      else met.add(`${e.to_node} ${e.to_field}`);
+      const to = view.stages[e.to_node].id;
+      if (e.kind !== "passthrough" || named?.(to, view.stages[e.from_node].id, e.from_field)) users.add(to);
+      if (e.kind === "passthrough") met.add(`${e.to_node} ${e.to_field}`);
     }
   return view.stages.flatMap((s) => (users.has(s.id) ? [s.id] : []));
 }

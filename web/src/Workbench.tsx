@@ -19,6 +19,7 @@ import { Graph } from "./Graph";
 import { Choice } from "./Choice";
 import { JourneyBar } from "./Journeys";
 import { trace, usedLater } from "./lineage";
+import { namesField } from "./renames";
 import type { Pin } from "./lineage";
 import { explain } from "./host";
 import type { Data, Host, Opened } from "./host";
@@ -287,12 +288,21 @@ export function Workbench({
   const problems = useMemo((): (Problem & { stage?: Stage })[] => {
     if (compiled?.text !== text || compiled.channel !== channel.run.channel) return [];
     const errors = compiled.result.diagnostics.filter((d) => d.severity === "error").map((d) => ({ d, told: fault(d.message, arriving) }));
-    const lost = pipeline ? untold(pipeline, errors.map((e) => e.told)) : new Map<string, string>();
+    const placed = (d: (typeof errors)[number]["d"]) => {
+      if (!d.range) return;
+      const from = character(text, d.range.start);
+      return pipeline?.stages.find((s) => from >= s.from && from <= s.to);
+    };
+    const inside = errors.flatMap(({ d }) => {
+      const at = placed(d);
+      return at?.kind === "composition" ? [at.name] : [];
+    });
+    const lost = pipeline ? untold(pipeline, errors.map((e) => e.told), inside) : new Map<string, string>();
     return errors
       .map(({ d, told }) => {
         let from = d.range ? character(text, d.range.start) : 0;
         let to = d.range ? character(text, d.range.end) : 0;
-        const stage = d.range ? pipeline?.stages.find((s) => from >= s.from && from <= s.to) : undefined;
+        const stage = placed(d);
         const own = pipeline?.stages.find((s) => s.name === told.step);
         const cause = own && waits(told, own, lost);
         const says = cause ? `${told.step} cannot be checked until ${cause} is put right.` : told.says;
@@ -502,7 +512,10 @@ export function Workbench({
     const data = Object.fromEntries(Object.entries(mine).map(([k, v]) => [k, v.data]));
     return (text, step, signal) => host.sample(against, text, data, schemas, step, signal);
   }, [host, against, schemas, mine, runs.slow]);
-  const uses = (field: string, of?: string, next?: string[]) => usedLater(lines, of ?? stage?.name ?? "", field, next);
+  const uses = (field: string, of?: string, next?: string[]) => usedLater(lines, of ?? stage?.name ?? "", field, next, (step, from, name) => {
+      const to = pipeline?.stages.find((s) => s.name === step);
+      return !!to && namesField(good.current!.text, to, from, name);
+    });
   /** What a word of the YAML is, if it is a field there. */
   const about = async (name: string, word: string, of?: string) => {
     const inputs = pipeline?.stages.find((s) => s.name === name)?.inputs ?? [];

@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { Record_, Refused, Sample } from "./api";
 import type { Field } from "./Conditions";
-import { cause, fault, stopped } from "./faults";
+import { cause, failing, fault, stopped } from "./faults";
 import { TOTALS, isDate, isNumber, reserved } from "./pipeline";
 import { outcome, count, show } from "./words";
 
@@ -235,7 +235,7 @@ export function Formula({
   const offered = fields.slice(0, all ? undefined : FEW);
   const halt = tried?.sample && stopped(tried.sample.stage);
   const failure = tried?.sample?.failure;
-  const told = !bad && (wrong ? (here ? wrong.says : fine && `This would stop the pipeline from running. ${wrong.says}`) : halt ? `${halt} ${cause(tried!.sample!.records.find((r) => r.after.detail)?.after.detail) ?? ""}` : failure ? `The run would fail. ${cause(failure) ?? fault(failure).says}` : "");
+  const told = !bad && (wrong ? (here ? wrong.says : fine && `This would stop the pipeline from running. ${wrong.says}`) : halt ? `${halt} ${cause(tried!.sample!.records.find((r) => r.after.detail)?.after.detail) ?? ""}` : failure ? `The run would fail. ${failing(failure, draft)}` : "");
   return (
     <span
       className="entry formula"
