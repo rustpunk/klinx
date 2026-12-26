@@ -1,6 +1,8 @@
 // Finds out how the records of a file are laid out, so that a step can read it.
 import { FORMS, inVariable, readCsv, unlike } from "./start";
 import type { Column, Layout } from "./start";
+import { mixedLines, mixedRows } from "./mixed";
+import type { Mark, Rows } from "./mixed";
 import { count } from "./words";
 
 /** One way to read a file. A list inside a list can be read by its own entries. */
@@ -9,6 +11,10 @@ export type Found = {
   readings: Reading[];
   /** Lines without separators. Only a person knows where their columns start. */
   lines?: Lines;
+  /** Rows of different lengths, which seem to be of several kinds. */
+  rows?: Rows;
+  /** What seems to tell the kinds of its lines or rows apart. */
+  mark?: Mark;
 };
 
 /** `nested` holds what no field can hold by itself, such as a list of records.
@@ -372,7 +378,8 @@ function cut(text: string, by: string, release: string) {
   return parts;
 }
 
-export type Lines = { crlf: boolean; lines: string[] };
+/** `numbers` are those in the file, if these are only some of its lines. */
+export type Lines = { crlf: boolean; lines: string[]; numbers?: number[] };
 
 const bytes = new TextEncoder();
 const ASCII = /^[\0-\x7f]*$/;
@@ -408,9 +415,10 @@ export function suggestedStarts({ lines }: Lines) {
 }
 
 /** Fields between the places where columns start, or what is wrong with those. */
-export function fixedLayout({ crlf, lines }: Lines, starts: number[], names: string[]): Layout | string {
+export function fixedLayout({ crlf, lines, numbers }: Lines, starts: number[], names: string[]): Layout | string {
   const width = widest(lines);
   if (starts.some((s) => s >= width)) return `The longest line ends at ${count(width)}.`;
+  const numberOf = (l: number) => count(numbers?.[l] ?? l + 1);
   const columns: Column[] = [];
   for (const [i, start] of starts.entries()) {
     const end = starts[i + 1] ?? width;
@@ -421,8 +429,8 @@ export function fixedLayout({ crlf, lines }: Lines, starts: number[], names: str
       const wide = !ASCII.test(line) && cells(line);
       const length = wide ? size(line) : line.length;
       if (wide && wide.some((c) => (c.at < start && c.at + c.size > start) || (c.at < end && c.at + c.size > end)))
-        return `Column ${count(i + 1)} starts or ends in the middle of a letter in line ${count(l + 1)}. Letters such as é take up two places.`;
-      if (length > start && length < end) return `Line ${count(l + 1)} ends inside column ${count(i + 1)}. Clinker needs every line to fill a column or to stop before it.`;
+        return `Column ${count(i + 1)} starts or ends in the middle of a letter in line ${numberOf(l)}. Letters such as é take up two places.`;
+      if (length > start && length < end) return `Line ${numberOf(l)} ends inside column ${count(i + 1)}. Clinker needs every line to fill a column or to stop before it.`;
       const cell = (wide ? wide.filter((c) => c.at >= start && c.at < end).map((c) => c.c).join("") : line.slice(start, end)).trim();
       if (!cell) empty = true;
       else {
@@ -491,6 +499,17 @@ export function recognise(file: string, text: string, latin1 = false): Found {
     if (latin1) layout.options.push(["encoding", "iso-8859-1"]);
     return reading(layout, "row", 0);
   };
+  // Its first row may not name columns, and then it has one way to be read.
+  const mixed = mixedRows(text, latin1);
+  if (mixed) {
+    let readings: Reading[] = [];
+    try {
+      readings = csv().readings;
+    } catch {
+      // The rows are of several kinds.
+    }
+    return { readings, ...mixed };
+  }
   if (named) return csv();
   const lines = linesOf(file, text);
   // Separators cut every line into as many cells as the first.
@@ -507,5 +526,5 @@ export function recognise(file: string, text: string, latin1 = false): Found {
   } catch {
     // Its first row does not name columns.
   }
-  return utf8({ readings: single, lines }, "columns without separators");
+  return utf8({ readings: single, lines, mark: mixedLines(lines) }, "columns without separators");
 }

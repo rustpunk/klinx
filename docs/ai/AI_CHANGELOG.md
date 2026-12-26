@@ -522,3 +522,11 @@ Klinx and Dioxus Desktop share rfd 0.17.2 with XDG portal support on Linux. This
 - Places in a line count from 1 on the screen and from 0 in the YAML. `placesOf()` follows the engine: a field without `start` begins after the one before it.
 - A schema with `records` is shown as one list for each kind. A name that another setting of the file uses (`discriminator`, `structure`, `split_to_rows`) can only be changed in the YAML, because one edit would have to change both.
 - `typeOf()` in `web/src/words.ts` gives the type of a step in the word of the YAML. Steps, Graph and the form show it, and 3D for the selected step only. The graph leaves it out when the whole pipeline is shown.
+
+## 2026-12-26 — A new pipeline from a file with several kinds of record
+
+- `recognise()` suggests several kinds (`web/src/mixed.ts`) only where lines with one mark have one length and those with another mark differ. A CSV file whose rows all have one length is taken for one kind without a question. For lines without separators the person can always say that there are several.
+- `sort()` in `mixed.ts` is the only place that decides what each kind is for. A kind that is there once at the top is suggested as a header (`envelope.sections`), and one that is there once at the end as a trailer (`structure`), but only if a value in it is the number of records. Clinker refuses the whole file if that number is wrong.
+- An empty value makes any field of such a file `nullable`, texts too. The reader of several kinds refuses an empty text otherwise, unlike the one for a plain CSV file.
+- Fields of one name in several kinds are one field after the source, so they need one type. Suggested names begin with the name of their kind and never meet.
+- A shared list of fields is not made from such a file, because headers are read by the source and not by its schema.

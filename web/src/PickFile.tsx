@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { cells, fixedLayout, recognise, suggestedStarts } from "./formats";
+import { fixedLayout, recognise, suggestedStarts } from "./formats";
 import type { Found, Lines, Reading } from "./formats";
+import { Kinds } from "./Kinds";
+import { Marks } from "./Marks";
 import { Pick } from "./parts";
 import { MOST_BYTES, contentOf } from "./start";
 import type { Given, Layout } from "./start";
@@ -21,7 +23,7 @@ export function PickFile({ label, primary, onPick }: { label: string; primary?: 
       const found = recognise(file.name, sent.text, sent.latin1);
       const given = { name: file.name, data: { files: [sent] } };
       setProblem("");
-      if (found.lines || found.readings.length !== 1 || !found.readings[0].layout().columns.length) setAsked({ file: file.name, found, given });
+      if (found.lines || found.rows || found.readings.length !== 1 || !found.readings[0].layout().columns.length) setAsked({ file: file.name, found, given });
       else onPick(file.name, found.readings[0].layout(), given);
     } catch (e) {
       setProblem((e as Error).message);
@@ -63,14 +65,20 @@ export function PickFile({ label, primary, onPick }: { label: string; primary?: 
 function Ask({ file, found, onUse, onClose }: Asked & { onUse: (layout: Layout) => void; onClose: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => dialog.current?.showModal(), []);
-  const { lines, readings } = found;
-  const [columns, setColumns] = useState(!!lines);
+  const { lines, rows, mark, readings } = found;
+  type Way = "kinds" | "columns" | "single";
+  const [way, setWay] = useState<Way>(mark ? "kinds" : lines ? "columns" : "single");
+  const ways: [Way, string][] = [
+    ...(lines ? [["columns", "Each value starts at a fixed place in its line"] as [Way, string]] : []),
+    ...(lines || rows ? [["kinds", `It has several kinds of ${rows ? "row" : "line"}`] as [Way, string]] : []),
+    ...(readings.length ? [["single", rows ? "All rows are alike, and the first one names the columns" : "Each line is one value, and the first line names it"] as [Way, string]] : []),
+  ];
   return (
     // The dialog that this one opens from must not close with it.
     <dialog
       ref={dialog}
       aria-labelledby="file-records"
-      className={lines ? "wide" : undefined}
+      className={lines || rows ? "wide" : undefined}
       onClose={(e) => {
         e.stopPropagation();
         onClose();
@@ -82,18 +90,14 @@ function Ask({ file, found, onUse, onClose }: Asked & { onUse: (layout: Layout) 
         </h2>
         <button onClick={() => dialog.current?.close()}>Cancel</button>
       </div>
-      {lines && readings.length > 0 && (
-        <Pick
-          label="How the file is laid out"
-          value={columns ? "columns" : "single"}
-          options={[
-            ["columns", "Each value starts at a fixed place in its line"],
-            ["single", "Each line is one value, and the first line names it"],
-          ]}
-          onChange={(v) => setColumns(v === "columns")}
-        />
+      {(lines || rows) && ways.length > 1 && <Pick label="How the file is laid out" value={way} options={ways} onChange={(v) => setWay(v as Way)} />}
+      {way === "kinds" && (lines || rows) ? (
+        <Kinds file={rows ? { rows } : { lines: lines! }} suggested={mark} onUse={onUse} />
+      ) : lines && way === "columns" ? (
+        <Columns lines={lines} onUse={onUse} />
+      ) : (
+        <Choose readings={readings} onUse={onUse} />
       )}
-      {lines && columns ? <Columns lines={lines} onUse={onUse} /> : <Choose readings={readings} onUse={onUse} />}
     </dialog>
   );
 }
@@ -134,101 +138,29 @@ function Choose({ readings, onUse }: { readings: Reading[]; onUse: (layout: Layo
   );
 }
 
-const SHOWN = 6;
 const fits = /^[A-Za-z_]\w*$/;
 
 /** Mark where the values of each line start, and name them. */
 function Columns({ lines, onUse }: { lines: Lines; onUse: (layout: Layout) => void }) {
   const [starts, setStarts] = useState(() => suggestedStarts(lines));
-  const [typed, setTyped] = useState<string>();
+  const [unread, setUnread] = useState(false);
   // Names stay with the place where a column starts.
   const [names, setNames] = useState<{ [start: number]: string }>({});
   const shown = starts.map((s, i) => names[s] ?? `field_${i + 1}`);
   const layout = useMemo(() => fixedLayout(lines, starts, starts.map(String)), [lines, starts]);
-  const from = (text: string) => {
-    const all = text.split(/[\s,;]+/).filter(Boolean).map(Number);
-    return all.length && all.every((n, i) => Number.isSafeInteger(n) && n > (i ? all[i - 1] : 0)) ? all.map((n) => n - 1) : undefined;
-  };
-  const wrong = typed !== undefined && !from(typed) ? "Enter whole numbers from 1 up, each larger than the one before." : typeof layout === "string" ? layout : undefined;
   const unnamed = shown.find((n) => !fits.test(n));
   const twice = shown.find((n, i) => shown.indexOf(n) < i);
   const naming = unnamed !== undefined ? "Use letters, numbers and _ in the names of fields." : twice && `Two fields are called ${twice}.`;
-  const rows = useMemo(() => lines.lines.filter((l) => l.trim()).slice(0, SHOWN).map(cells), [lines]);
-  const toggle = (at: number) => {
-    setTyped(undefined);
-    setStarts((old) => (old.includes(at) ? (old.length > 1 ? old.filter((s) => s !== at) : old) : [...old, at].sort((a, b) => a - b)));
-  };
   return (
     <>
-      <p>Press the first letter of each value, in any line. Press it again to join the value with the one before.</p>
-      <div className="scroll" role="group" aria-label="First lines of the file" tabIndex={0}>
-        <div className="lines code">
-          {rows.map((row, r) => (
-            <div key={r}>
-              {row.map((c) => {
-                const column = starts.filter((s) => s <= c.at).length - 1;
-                return (
-                  // The box below does the same from the keyboard.
-                  <span key={c.at} style={{ width: `${c.size}ch` }} className={`${column < 0 ? "outside" : column % 2 ? "odd" : "even"}${starts.includes(c.at) ? " start" : ""}`} onClick={() => toggle(c.at)}>
-                    {c.c}
-                  </span>
-                );
-              })}
-            </div>
-          ))}
-        </div>
-      </div>
-      <label className="stack tight">
-        <span>Values start at these places in a line</span>
-        <input
-          className="code"
-          inputMode="numeric"
-          value={typed ?? starts.map((s) => s + 1).join(", ")}
-          aria-invalid={!!wrong || undefined}
-          onChange={(e) => {
-            setTyped(e.target.value);
-            const next = from(e.target.value);
-            if (next) setStarts(next);
-          }}
-          onBlur={() => from(typed ?? "") && setTyped(undefined)}
-        />
-      </label>
-      {wrong && (
-        <p role="alert" className="problem-text">
-          {wrong}
-        </p>
-      )}
-      <table className="named">
-        <thead>
-          <tr>
-            <th scope="col">Name</th>
-            <th scope="col">Places</th>
-            <th scope="col">First values</th>
-          </tr>
-        </thead>
-        <tbody>
-          {starts.map((start, i) => {
-            const end = starts[i + 1] ?? Infinity;
-            const value = (row: ReturnType<typeof cells>) => row.filter((c) => c.at >= start && c.at < end).map((c) => c.c).join("").trim();
-            return (
-              <tr key={start}>
-                <td>
-                  <input className="code" aria-label={`Name of the value at ${start + 1}`} value={shown[i]} onChange={(e) => setNames({ ...names, [start]: e.target.value })} />
-                </td>
-                <td>{end === Infinity ? `${count(start + 1)} on` : end === start + 1 ? count(end) : `${count(start + 1)} to ${count(end)}`}</td>
-                <td className="code">{rows.map(value).filter(Boolean).slice(0, 3).join(" · ")}</td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
+      <Marks lines={lines} starts={starts} names={shown} problem={typeof layout === "string" ? layout : undefined} onStarts={setStarts} onUnread={setUnread} onName={(start, name) => setNames({ ...names, [start]: name })} />
       {naming && (
         <p role="alert" className="problem-text">
           {naming}
         </p>
       )}
       <div className="row">
-        <button className="primary" disabled={!!wrong || !!naming} onClick={() => typeof layout !== "string" && onUse({ ...layout, columns: layout.columns.map((c, i) => ({ ...c, name: shown[i] })) })}>
+        <button className="primary" disabled={unread || typeof layout === "string" || !!naming} onClick={() => typeof layout !== "string" && onUse({ ...layout, columns: layout.columns.map((c, i) => ({ ...c, name: shown[i] })) })}>
           Use this file
         </button>
       </div>

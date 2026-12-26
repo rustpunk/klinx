@@ -47,6 +47,7 @@ npm test        # editing rules, then every screen against the real server
 | `faults.ts` | What a message of the engine means, in plain words |
 | `fields.ts` | The fields of each step while a draft has a problem, from the last version that compiled and what the text changed since |
 | `formats.ts`, `start.ts`, `PickFile.tsx`, `NewPipeline.tsx` | Which format a file has, and a pipeline or an input step from it |
+| `mixed.ts`, `Kinds.tsx`, `Marks.tsx` | A new file with several kinds of record: which lines belong together, what each kind is for, and where its values start |
 | `outputs.ts` | The formats an output can write, and the settings each one needs |
 | `ChannelCheck.tsx` | Checking a draft for many channels, a part at a time |
 | `Channels.tsx`, `overlay.ts` | Choosing, adding and changing a channel, and edits to the text of its file |
