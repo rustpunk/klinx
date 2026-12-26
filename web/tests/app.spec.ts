@@ -158,8 +158,7 @@ test("a form change is tested, compared and undone without touching other lines"
   await page.getByRole("radio", { name: /Leave the record out/ }).check();
   await expect(page.locator("header")).toContainText("Unsaved draft");
   await button(page, "Review 1 line and save").click();
-  const effect = details(page).getByRole("listitem");
-  await expect(effect.filter({ hasText: "product_lookup" })).toContainText("5 → 4 out");
+  await expect(details(page).locator(".compared > tbody > tr", { hasText: "product_lookup" }).first()).toHaveText(/product_lookup.*54−1/);
   await expect(details(page).getByRole("region", { name: "Changed lines" })).toContainText("on_miss: skip");
   const saved = page.waitForEvent("download");
   await button(page, "Download the changed file").click();
@@ -178,7 +177,9 @@ test("a shared setting names the stages it affects", async ({ page, demo }) => {
   await setting.getByRole("textbox").fill("40");
   await setting.getByRole("textbox").press("Enter");
   await button(page, /^Review/).click();
-  await expect(details(page)).toContainText("have different values");
+  const effect = details(page).locator(".compared > tbody", { has: page.getByRole("button", { name: "product_lookup", exact: true }) });
+  await expect(effect.locator("tr").first()).toHaveText(/product_lookup.*55same/);
+  await expect(effect.getByRole("button", { name: /^\d+, show some of the records that differ at product_lookup$/ })).toBeVisible();
 });
 
 const steps: [string, (page: Page) => Promise<void>, RegExp][] = [
@@ -436,7 +437,7 @@ for (const scheme of ["light", "dark"] as const)
       await button(page, "YAML").click();
       await check("yaml");
       await button(page, /^Review/).click();
-      await expect(details(page)).toContainText("5 → 4 out");
+      await expect(details(page).locator(".compared > tbody > tr", { hasText: "product_lookup" }).first()).toHaveText(/product_lookup.*54/);
       await check("changes");
       await button(page, "Steps").click();
       await check("steps of a draft");
@@ -710,7 +711,7 @@ nodes:
     await expect(row(page, "out")).toContainText("5 would be written");
     await button(page, "Changes").click();
     await expect(details(page)).toContainText("The effect on records is known once both versions can be tested on the files you chose.");
-    await expect(details(page).locator(".effects")).toHaveCount(0);
+    await expect(details(page).locator(".compared")).toHaveCount(0);
   }, saved, saved);
 });
 
@@ -1822,7 +1823,7 @@ nodes:
     await typeInYaml(page, "emit mean", " # the same");
     await expect(page.locator(".cm-counts", { hasText: doubt })).toHaveCount(2);
     await button(page, "Review 1 line and save").click();
-    const effect = details(page).getByRole("listitem");
+    const effect = details(page).locator(".compared > tbody");
     await expect(effect).toHaveCount(2);
     await expect(effect.filter({ hasText: "out" }).first()).toContainText("Cannot be compared, because it can differ between runs");
   }, text);

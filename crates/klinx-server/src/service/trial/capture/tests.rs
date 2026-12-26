@@ -392,10 +392,35 @@ fn a_changed_rule_names_some_of_the_records_it_affects() {
     );
     assert_eq!(taxed[1]["cells"], json!([["tax", {"n": "6"}, {"n": "9"}]]));
     assert_eq!(taxed[1]["more"], 0);
+    // The record as it is now, or as it was if it does not come any more.
+    assert_eq!(
+        taxed[1]["record"],
+        json!([["town", "Hull"], ["price", {"n": "3"}], ["tax", {"n": "9"}]])
+    );
+    // What became of the others is counted for all, not only for these.
+    let ways = effects.as_array().unwrap().iter();
+    let ways = ways.clone().find(|e| e["stage"] == "taxed").unwrap()["ways"].clone();
+    let ways: Vec<_> = (ways.as_array().unwrap().iter())
+        .map(|w| {
+            (
+                w["outcome"]["kind"].clone(),
+                w["before"].clone(),
+                w["after"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        ways,
+        [("passed", 6, 5), ("left_out", 1, 2)].map(|(k, b, a)| (json!(k), json!(b), json!(a)))
+    );
     let towns = at("by_town");
     let gone = towns.as_array().unwrap().last().unwrap();
     assert_eq!(gone["group"], json!([["town", "York"]]));
     assert!(gone["now"].is_null(), "{gone}");
+    assert_eq!(
+        gone["record"],
+        json!([["town", "York"], ["total", {"n": "4"}]])
+    );
     // Another name for the steps that records start at makes no new records.
     let renamed = text(3, 1)
         .replace("sales", "sold")

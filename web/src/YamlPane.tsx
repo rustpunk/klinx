@@ -5,10 +5,11 @@ import { yaml } from "@codemirror/lang-yaml";
 import { HighlightStyle, bracketMatching, indentOnInput, syntaxHighlighting } from "@codemirror/language";
 import { highlightSelectionMatches, search, searchKeymap } from "@codemirror/search";
 import { Compartment, EditorState, RangeSetBuilder, StateEffect, StateField, Text, Transaction } from "@codemirror/state";
-import { Decoration, EditorView, WidgetType, drawSelection, highlightActiveLine, hoverTooltip, keymap, lineNumbers } from "@codemirror/view";
-import type { DecorationSet } from "@codemirror/view";
+import { Decoration, EditorView, GutterMarker, MatchDecorator, ViewPlugin, WidgetType, drawSelection, gutter, highlightActiveLine, hoverTooltip, keymap, lineNumbers } from "@codemirror/view";
+import type { DecorationSet, ViewUpdate } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
 import type { Counted } from "./api";
+import { edits } from "./diff";
 import type { Pipeline } from "./pipeline";
 import { offers } from "./suggest";
 import type { Field } from "./suggest";
@@ -112,10 +113,80 @@ function decorate(state: EditorState, { selected, pipeline, counted, stale, fail
   return builder.finish();
 }
 
+/** Beside a line that differs from the saved file, or before which one is gone. */
+class EditMarker extends GutterMarker {
+  constructor(private kind: "came" | "gone", private says: string) {
+    super();
+  }
+  eq(other: EditMarker) {
+    return other.kind === this.kind && other.says === this.says;
+  }
+  toDOM() {
+    const mark = document.createElement("div");
+    mark.className = this.kind;
+    mark.title = this.says;
+    return mark;
+  }
+}
+type Edits = ReturnType<typeof edits>;
+const NONE: Edits = { came: new Map(), gone: new Map() };
+const setEdits = StateEffect.define<Edits>();
+const editsField = StateField.define<Edits>({
+  create: () => NONE,
+  update: (value, tr) => tr.effects.reduce((v, e) => (e.is(setEdits) ? e.value : v), value),
+});
+const markEdits = [
+  editsField,
+  gutter({
+    class: "cm-edits",
+    lineMarker: (view, block) => {
+      const { came, gone } = view.state.field(editsField);
+      const { number, to } = view.state.doc.lineAt(block.from);
+      if (came.has(number)) {
+        const was = came.get(number);
+        return new EditMarker("came", was === undefined ? "New line" : `Before: ${was.trim()}`);
+      }
+      // What went from the end has no line after it.
+      const lines = gone.get(number) ?? (to === view.state.doc.length ? gone.get(number + 1) : undefined);
+      return lines ? new EditMarker("gone", `Removed: ${lines.map((l) => l.trim()).join("\n")}`) : null;
+    },
+    lineMarkerChange: (update) => update.startState.field(editsField) !== update.state.field(editsField),
+  }),
+  EditorView.decorations.compute([editsField, "doc"], (state) => {
+    const builder = new RangeSetBuilder<Decoration>();
+    for (const n of [...state.field(editsField).came.keys()].sort((a, b) => a - b))
+      if (n <= state.doc.lines) builder.add(state.doc.line(n).from, state.doc.line(n).from, Decoration.line({ class: "cm-came" }));
+    return builder.finish();
+  }),
+];
+
+/** The words of the expression language, which YAML takes for plain text. */
+const WORD = Decoration.mark({ class: "cm-word" });
+const PROSE = /^\s*(?:-\s+)?(?:#|description:|name:|path:)/;
+const words = new MatchDecorator({
+  regexp: /(?<=^|[|\s'"(])(?:emit|filter|distinct|let|and|or|not|if|then|else|match|trace)(?=\s)(?!\s*:)/g,
+  decorate: (add, from, to, _, view) => {
+    // In a note or a name they are words like any other.
+    if (!PROSE.test(view.state.doc.lineAt(from).text)) add(from, to, WORD);
+  },
+});
+const markWords = ViewPlugin.fromClass(
+  class {
+    decorations: DecorationSet;
+    constructor(view: EditorView) {
+      this.decorations = words.createDeco(view);
+    }
+    update(update: ViewUpdate) {
+      this.decorations = words.updateDeco(update, this.decorations);
+    }
+  },
+  { decorations: (plugin) => plugin.decorations },
+);
+
 const colours = HighlightStyle.define([
-  { tag: [tags.propertyName, tags.definition(tags.propertyName)], color: "var(--text)", fontWeight: "600" },
+  { tag: [tags.propertyName, tags.definition(tags.propertyName)], color: "var(--yaml-key)", fontWeight: "500" },
   { tag: tags.comment, color: "var(--text-3)", fontStyle: "italic" },
-  { tag: [tags.string, tags.special(tags.string), tags.content], color: "var(--text-2)" },
+  { tag: [tags.string, tags.special(tags.string), tags.content], color: "var(--text)" },
   { tag: [tags.number, tags.bool, tags.null], color: "var(--draft-text)" },
   { tag: [tags.separator, tags.punctuation, tags.brace, tags.squareBracket], color: "var(--text-3)" },
 ]);
@@ -131,6 +202,7 @@ export function YamlPane({
   about,
   fieldsOf,
   label = "Pipeline YAML",
+  before,
   ...notes
 }: Notes & {
   text: string;
@@ -147,6 +219,8 @@ export function YamlPane({
   /** The fields that a step hands on, to offer while someone types. */
   fieldsOf?: (stage: string) => Field[];
   label?: string;
+  /** The saved text, to mark the lines that differ from it. */
+  before?: string;
 }) {
   const place = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView>(undefined);
@@ -168,6 +242,8 @@ export function YamlPane({
           EditorState.readOnly.of(readOnly),
           EditorView.contentAttributes.of({ tabindex: "0", "aria-label": label, "aria-describedby": "yaml-keys" }),
           lineNumbers(),
+          markEdits,
+          markWords,
           drawSelection(),
           highlightActiveLine(),
           // The bar with the chosen records can lie over the editor.
@@ -277,6 +353,10 @@ export function YamlPane({
       annotations: outside,
     });
   }, [text]);
+
+  useEffect(() => {
+    view.current!.dispatch({ effects: setEdits.of(before === undefined || before === text ? NONE : edits(before, text)) });
+  }, [before, text]);
 
   const { selected, pipeline, counted, stale, failed, problems } = notes;
   useEffect(() => {

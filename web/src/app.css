@@ -290,6 +290,36 @@ table.fields :is(th, td, button) { overflow-wrap: break-word; }
 table.record tbody th, table.fields tbody th { font-weight: 400; }
 table.record tr.changed :is(th, td:last-child) { font-weight: 600; }
 .link.block { display: block; }
+/* What a change does at each step. */
+.compared { font: inherit; border-collapse: separate; border-spacing: 0; border-bottom: 1px solid var(--line-1); }
+.compared > thead th { font-weight: 400; color: var(--text-2); }
+.compared > :is(thead, tbody) > tr > :is(th, td) { max-width: none; padding-left: 0; padding-right: 20px; border-bottom: 0; }
+.compared > tbody > tr:first-child > :is(th, td) { border-top: 1px solid var(--line-1); }
+.compared > :is(thead, tbody) > tr > :last-child { padding-right: 0; }
+.compared > tbody > tr > th { white-space: normal; overflow-wrap: anywhere; min-width: 130px; font-weight: 600; font-family: var(--mono); }
+.compared em { display: inline-block; margin-left: 10px; padding: 1px 7px; border-radius: 3px; background: var(--draft-tint); color: var(--on-draft-tint); font: 13px/18px var(--sans); white-space: nowrap; }
+.compared > tbody > .way > :is(th, td) { padding-top: 0; }
+.compared > tbody > .way > th { padding-left: 16px; font: inherit; color: var(--text-2); }
+.compared td:is(.now, .by) { font-weight: 600; }
+.compared .by.quiet { font-weight: 400; font-style: normal; color: var(--text-3); }
+.compared > :is(thead, tbody) > tr > .says { white-space: normal; color: var(--text-2); }
+.compared .link:has(svg) { display: inline-flex; gap: 6px; align-items: center; justify-content: flex-end; }
+.compared svg { fill: currentColor; }
+.compared [aria-expanded="true"] svg { transform: rotate(90deg); }
+.compared .wide { width: 34%; min-width: 120px; }
+.pair { display: flex; height: 10px; }
+.pair i { background: color-mix(in oklab, var(--strand) 45%, var(--surface)); }
+.pair .came { background: var(--strand); }
+.pair .went { background: repeating-linear-gradient(135deg, var(--control-line) 0 1.5px, var(--surface) 1.5px 5px); box-shadow: inset 0 0 0 1px var(--control-line); }
+/* Its table scrolls by itself, and does not make the other one wider. */
+.compared > tbody > tr > .shown { max-width: 0; padding: 4px 0 14px 16px; }
+.examples { border: 1px solid var(--line-1); border-radius: 6px; }
+.examples tbody th { font-weight: 400; }
+.examples tr:last-child > * { border-bottom: 0; }
+.examples tbody tr > * { max-width: 380px; }
+.examples .goes { font-family: var(--sans); }
+del { color: var(--text-2); text-decoration-color: var(--control-line); }
+ins { font-weight: 600; text-decoration: none; }
 .effects { list-style: none; }
 .effects > li { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; padding: 10px 0; border-top: 1px solid var(--line-1); }
 .effects > li:first-child, .entries > :first-child { border-top: 3px solid var(--text); }
@@ -300,7 +330,6 @@ table.record tr.changed :is(th, td:last-child) { font-weight: 600; }
 .entries > * > .row { gap: 4px 18px; }
 .amount { min-width: 60px; font: 600 20px/26px var(--sans); font-variant-numeric: tabular-nums; }
 .entries .amount { flex: none; }
-.effects .amount { min-width: 0; }
 .kinds > button { min-height: 44px; padding-left: 10px; }
 .kinds > button .amount { color: var(--problem-text); }
 .kinds > button:hover { background: var(--fill-1); }
@@ -313,16 +342,9 @@ table.record tr.changed :is(th, td:last-child) { font-weight: 600; }
 .as-is small { color: var(--text-3); }
 .as-is [aria-pressed="true"] { font-weight: 600; }
 .effects > li > :is(details, .row) { flex-basis: 100%; }
-.effects > li > details:has(.examples) { padding-left: 212px; }
 .effects > li > :nth-child(2) { flex: 1 1 220px; }
 .renamed h2 .code { font-size: inherit; }
 .renamed { padding: 12px; border-radius: 4px; background: var(--fill-1); }
-.effects .examples { flex-basis: 100%; list-style: none; padding-left: 212px; }
-.effects details .examples { padding-left: 0; }
-.effects .examples li { padding: 6px 0; color: var(--text-2); overflow-wrap: anywhere; }
-.examples dl { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 6px 18px; margin: 4px 0; font: 13px/19px var(--mono); }
-.examples dd { margin: 0; font-weight: 600; color: var(--text); }
-.effects .examples strong { font-weight: 600; color: var(--text); }
 .effects > li > :first-child { flex: 0 0 200px; font: 600 13px/20px var(--mono); overflow-wrap: anywhere; }
 .diff { overflow-x: auto; font: 12.5px/19px var(--mono); border: 1px solid var(--line-2); border-radius: 4px; }
 .diff > div { display: flex; gap: 8px; min-width: max-content; padding: 0 10px; white-space: pre; }
@@ -352,6 +374,12 @@ dialog::backdrop { background: oklch(0 0 0 / 0.45); }
 .yaml .cm-scroller { font: 13px/20px var(--mono); }
 .yaml .cm-gutters { background: var(--surface); color: var(--text-3); border: 0; }
 .yaml .cm-activeLine, .yaml .cm-activeLineGutter { background: color-mix(in oklch, var(--fill-2) 60%, transparent); }
+.yaml .cm-edits { width: 10px; }
+.yaml .cm-edits .cm-gutterElement { padding: 0 0 0 2px; }
+.yaml .cm-edits .came { width: 4px; height: 100%; background: var(--draft-text); }
+.yaml .cm-edits .gone { width: 0; margin-top: -4px; border: 4px solid transparent; border-left: 7px solid var(--problem); }
+.yaml .cm-line.cm-came { background: var(--draft-tint); }
+.yaml .cm-word { color: var(--yaml-word); font-weight: 600; }
 .yaml .cm-cursor { border-left-color: var(--text); }
 .yaml .cm-editor .cm-selectionBackground, .yaml .cm-editor.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground { background: var(--draft-tint); }
 .yaml .cm-selected-stage { box-shadow: inset 3px 0 0 var(--text); background: var(--ground); }
@@ -410,8 +438,13 @@ dialog::backdrop { background: oklch(0 0 0 / 0.45); }
   .channels > li > * { grid-column: 1; }
   .channels > li > button { grid-row: auto; }
   .amount { min-width: 44px; }
-  .effects .examples, .effects > li > details:has(.examples) { padding-left: 0; }
-  /* Beside the words, bars of different counts would all have the least width. */
+  .compared :is(.wide, .by) { display: none; }
+  .compared > :is(thead, tbody) > tr > :is(th, td) { padding-right: 12px; }
+  .compared > :is(thead, tbody) > tr > th { min-width: 0; white-space: normal; }
+  .compared > tbody > tr > th { min-width: 124px; }
+  .compared em { margin-left: 0; }
+  .compared > tbody > tr > .shown { padding-left: 0; }
+  .effects .examples,   /* Beside the words, bars of different counts would all have the least width. */
   .breakdown > button { flex-wrap: wrap; gap: 2px 12px; padding-block: 5px; }
   .breakdown .value { flex-grow: 1; }
   .breakdown .grow { order: 1; flex: 1 0 100%; }
@@ -441,7 +474,7 @@ dialog::backdrop { background: oklch(0 0 0 / 0.45); }
   .narrow { position: sticky; top: 0; z-index: 2; }
 }
 @media (forced-colors: active) {
-  :is(.group-bar, .parts i, .takes i, .strip i, .part i + i) { background: CanvasText; }
+  :is(.group-bar, .parts i, .takes i, .strip i, .part i + i, .pair i, .cm-edits .came) { background: CanvasText; }
   .carried { stroke: CanvasText; }
   .group-bar span { background: Highlight; }
   :is(.journeys li, .counts) button[aria-pressed="true"] { outline: 3px solid Highlight; outline-offset: -4px; }
@@ -686,7 +719,7 @@ input.places { width: 90px; }
   :is(.journeys li, .counts) button { transition: background-color .2s ease, color .2s ease; }
   .journeys .part { transition: opacity .2s ease; }
   .parts i { transition: flex-grow .28s cubic-bezier(.23, 1, .32, 1); }
-  :is(.group-all, .group-bar, .takes i, .strip, .strip i, .part i) { transition: width .28s cubic-bezier(.23, 1, .32, 1); }
+  :is(.group-all, .group-bar, .takes i, .strip, .strip i, .part i, .pair i) { transition: width .28s cubic-bezier(.23, 1, .32, 1); }
 }
 @keyframes arrive { from { opacity: 0; transform: translateY(-6px); } }
 @media (prefers-reduced-motion: reduce) {

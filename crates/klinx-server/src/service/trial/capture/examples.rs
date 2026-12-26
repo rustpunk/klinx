@@ -7,6 +7,8 @@ use std::collections::{HashMap, HashSet};
 const EXAMPLES: usize = 5;
 /// The most fields told of one of them.
 const FIELDS: usize = 4;
+/// The most fields sent to tell which record it is.
+const RECORD: usize = 40;
 
 /// What the steps that make records are called in the version before a draft.
 #[derive(Default)]
@@ -200,9 +202,34 @@ impl Capture {
                 value["more"] = json!(cells.len().saturating_sub(FIELDS));
                 value["cells"] = json!(cells[..cells.len().min(FIELDS)]);
             }
+            let (run, event) = match (was, now) {
+                (_, Some(now)) => (draft, now),
+                (Some(was), None) => (self, was),
+                (None, None) => return None,
+            };
+            let record: Vec<_> = (fields.iter())
+                .filter_map(|f| Some((f, run.cell(event, f)?.wire())))
+                .take(RECORD)
+                .collect();
+            value["record"] = json!(record);
             Some(value)
         };
         pairs.into_iter().filter_map(told).collect()
+    }
+
+    /// How many records went each way at a stage in both runs, where that differs.
+    pub(super) fn moved(old: &Level, new: &Level) -> Vec<Value> {
+        let count = |level: &Level, key: &str| {
+            (level.events.iter())
+                .filter(|e| level.outcomes[e.outcome as usize].key == key)
+                .count()
+        };
+        let gone = (old.outcomes.iter()).filter(|o| !new.outcomes.iter().any(|n| n.key == o.key));
+        (new.outcomes.iter().chain(gone))
+            .map(|o| (o, count(old, &o.key), count(new, &o.key)))
+            .filter(|(_, before, after)| before != after)
+            .map(|(o, before, after)| json!({"outcome": o, "before": before, "after": after}))
+            .collect()
     }
 
     /// The first records of one stage and what came of all of them there, for

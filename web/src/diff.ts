@@ -1,5 +1,35 @@
 export type DiffLine = { sign?: "+" | "-"; line?: number; text?: string; gap?: boolean };
 
+/** The lines of a text that differ from an earlier one, each with what stood
+ *  there, and what is gone before other lines. Lines are numbered from 1. */
+export function edits(before: string, after: string) {
+  const came = new Map<number, string | undefined>();
+  const gone = new Map<number, string[]>();
+  let left: string[] = [];
+  // The line that follows what is gone. Lines before it are the same or came.
+  let next = 1;
+  let shift = 0;
+  const flush = () => {
+    if (left.length) gone.set(next, left);
+    left = [];
+  };
+  for (const l of diff(before, after)) {
+    if (l.gap) flush();
+    else if (l.sign === "-") {
+      if (!left.length) next = l.line! + shift;
+      left.push(l.text!);
+      shift--;
+    } else {
+      // The first that came take the place of the first that went.
+      came.set(l.line!, left.shift());
+      next = l.line! + 1;
+      shift++;
+    }
+  }
+  flush();
+  return { came, gone };
+}
+
 /** Lines removed and added, with a gap where unchanged lines are skipped. */
 export function diff(before: string, after: string): DiffLine[] {
   const a = before.split("\n");

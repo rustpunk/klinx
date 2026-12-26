@@ -18,7 +18,7 @@ import { StageForm } from "./StageForm";
 import { Graph } from "./Graph";
 import { Choice } from "./Choice";
 import { JourneyBar } from "./Journeys";
-import { trace, usedLater } from "./lineage";
+import { readAt, trace, usedLater } from "./lineage";
 import type { Named } from "./lineage";
 import { namesField } from "./renames";
 import type { Pin } from "./lineage";
@@ -344,6 +344,15 @@ export function Workbench({
     }
     return all;
   }, [pipeline, base, saved, problems, fresh, left]);
+
+  const edited = useMemo(() => {
+    const from = earlier ? read(earlier.text)?.stages : base?.stages;
+    const [then, now] = [earlier?.text ?? saved, good.current?.text ?? ""];
+    return new Set(pipeline?.stages.filter((s) => {
+      const old = from?.find((o) => o.name === s.name);
+      return old && then.slice(old.from, old.to) !== now.slice(s.from, s.to);
+    }).map((s) => s.name));
+  }, [pipeline, base, saved, earlier]);
 
   const journeys = result?.journeys ?? undefined;
   const copies = useMemo(() => repeated(stages ?? [], !!failure), [stages, failure]);
@@ -905,6 +914,8 @@ export function Workbench({
               pick={opened.history && <Versions host={host} opened={opened} value={earlier} onChange={setEarlier} />}
               git={git?.(dirty)}
               fresh={fresh}
+              edited={edited}
+              readAt={(stage) => readAt(lines, stage)}
             >
               <div className="stack tight">
                 <div className="row">
@@ -992,6 +1003,7 @@ export function Workbench({
                 problems={problems}
                 about={about}
                 fieldsOf={fieldsOf}
+                before={fresh ? undefined : saved}
               />
             </main>
             {details}

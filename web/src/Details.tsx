@@ -3,6 +3,7 @@ import type { Clause, Columns, Counted, Effect, Groups, Outcome, Record_, Row, R
 import { diff } from "./diff";
 import { Grid, Waiting } from "./Grid";
 import type { Shape } from "./Grid";
+import { Effects } from "./Effects";
 import type { Host, Opened } from "./host";
 import { useGlide } from "./motion";
 import { Pager, Pick } from "./parts";
@@ -13,7 +14,7 @@ import { driver, lookedUp, rewritten, unread } from "./pipeline";
 import type { Pipeline, Stage } from "./pipeline";
 import { Passing, passes } from "./Steps";
 import { useAnswer } from "./useRuns";
-import { count, doubt, fails, isProblem, isQuiet, list, outcome, share, kindOfCell, show, unit } from "./words";
+import { count, doubt, fails, isProblem, isQuiet, list, outcome, share, show, unit } from "./words";
 
 export type Filter = { id: string; label: string; clause: Clause };
 
@@ -562,16 +563,6 @@ export function DiffLines({ before, after }: { before: string; after: string }) 
   );
 }
 
-function Told({ open, children }: { open: boolean; children: React.ReactNode }) {
-  if (open) return children;
-  return (
-    <details>
-      <summary>Show some of these records</summary>
-      {children}
-    </details>
-  );
-}
-
 export function Changes({
   before,
   after,
@@ -581,6 +572,8 @@ export function Changes({
   pick,
   git,
   fresh,
+  edited,
+  readAt,
   onSelect,
   children,
 }: {
@@ -594,6 +587,10 @@ export function Changes({
   git?: React.ReactNode;
   /** There is no saved version to compare with. */
   fresh?: boolean;
+  /** The steps whose own text differs. */
+  edited: Set<string>;
+  /** The fields that a step goes by. */
+  readAt: (stage: string) => string[];
   onSelect: (stage: string) => void;
   children?: React.ReactNode;
 }) {
@@ -628,64 +625,7 @@ export function Changes({
       {pick}
       {effects && !effects.length && <p>Every step passes on the same records with this test data.</p>}
       {outputs.length > 0 && <p>What a real run writes can differ, because other fields or settings now apply to {list(outputs)}.</p>}
-      {!!effects?.length && (
-        <ul className="effects">
-          {effects.map((e, n) => (
-            <li key={e.stage}>
-              {e.change === "removed" ? <strong>{e.stage}</strong> : (
-                <button className="link" onClick={() => onSelect(e.stage)}>
-                  {e.stage}
-                </button>
-              )}
-              <span>
-                {e.change === "added"
-                  ? "New step"
-                  : e.change === "removed"
-                    ? "Removed"
-                    : e.change === "unknown"
-                      ? "Cannot be compared, because it can differ between runs of the same draft"
-                      : e.change === "failed"
-                      ? "Cannot be compared, because a version that fails does not finish its steps"
-                      : e.change === "uncounted"
-                      ? "Cannot be compared, because some of its records could not be counted"
-                      : e.change === "count"
-                        ? <><strong className="amount">{count(e.before!)} → {count(e.after!)}</strong> out</>
-                        : e.change === "values"
-                          ? `${count(e.differ!)} of ${count(e.after!)} have different values`
-                          : "No other difference"}
-                {e.timed && `. Not compared, because it is new in every run, such as the time: ${list(e.timed)}`}
-              </span>
-              {!!e.examples?.length && (
-                // The same change goes on through later steps, so those only tell when asked.
-                <Told open={n === effects.findIndex((x) => x.examples?.length)}>
-                <ul className="examples">
-                  {e.examples.map((x, i) => (
-                    <li key={i}>
-                      <strong>{x.group ? (x.group.length ? `Group ${x.group.map(([field, v]) => `${field} ${show(v)}`).join(", ")}` : "The group") : `Record ${count(x.row!)} of ${x.of}`}:</strong>{" "}
-                      {!x.was ? x.group ? "comes here now" : `comes here now, ${outcome(x.now!, "")}` : !x.now ? "no longer comes here" : null}
-                      {x.was && x.now && x.was.key !== x.now.key && `${outcome(x.was, "")} → ${outcome(x.now, "")}`}
-                      {!!x.cells?.length && (
-                        <dl>
-                          {x.cells.map(([field, was, now]) => (
-                            <div key={field}>
-                              <dt>{field}</dt>
-                              <dd>
-                                {show(was)}{show(was) === show(now) && ` (${kindOfCell(was)})`} → {show(now)}{show(was) === show(now) && ` (${kindOfCell(now)})`}
-                              </dd>
-                            </div>
-                          ))}
-                        </dl>
-                      )}
-                      {!!x.more && <span className="hint">and {count(x.more)} more {x.more === 1 ? "field" : "fields"}</span>}
-                    </li>
-                  ))}
-                </ul>
-                </Told>
-              )}
-            </li>
-          ))}
-        </ul>
-      )}
+      {!!effects?.length && <Effects effects={effects} edited={edited} readAt={readAt} onSelect={onSelect} />}
       <DiffLines before={before} after={after} />
       {children}
       {git}

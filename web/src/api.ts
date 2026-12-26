@@ -239,6 +239,8 @@ export type Effect = {
   before?: number;
   after?: number;
   differ?: number;
+  /** Where another number of records went a way, all of them counted. */
+  ways?: { outcome: Outcome; before: number; after: number }[];
   examples?: Example[];
 };
 /** A record that a change affects, by its row at a source or the values of its
@@ -252,6 +254,8 @@ export type Example = {
   cells?: [string, Cell, Cell][];
   /** Other fields that differ. */
   more?: number;
+  /** Its first fields, as it is now or as it was if it does not come any more. */
+  record: [string, Cell][];
 };
 
 /** What a draft of a shared list of fields does to a pipeline that uses it. */

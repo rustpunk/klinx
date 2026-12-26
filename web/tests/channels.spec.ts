@@ -129,7 +129,7 @@ test("one of thousands of channels is found, and the pipeline tested for it", as
     await page.keyboard.type("0");
     await expect(run).toContainText(`Your unsaved draft for ${name(4335)}.`);
     await press("Changes");
-    await expect(page.locator(".effects")).toContainText("high");
+    await expect(page.locator(".compared")).toContainText("high");
     await press("Undo last change");
     await press("Steps");
 
