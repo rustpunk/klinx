@@ -1,5 +1,7 @@
 import { useState } from "react";
 import type { Journeys } from "./api";
+import { Counting } from "./motion";
+import { fits, pointing, usePointed } from "./pointed";
 import { count } from "./words";
 import type { Told } from "./words";
 
@@ -37,12 +39,16 @@ export function JourneyBar({
   const visible = [...good, ...bad].filter((i) => all || first.includes(i) || journeys.list[i].key === picked);
   const hidden = journeys.list.length - visible.length;
   const rest = journeys.all - visible.length;
+  const pointed = usePointed();
+  const near = pointed && journeys.list.some((j) => fits(pointed, j));
   return (
     <section aria-label="Journeys" className="journeys">
       <ul>
         <li>
           <button aria-pressed={!filtered && !picked} onClick={() => onPick()}>
-            <strong>{count(records)}</strong>
+            <strong>
+              <Counting>{count(records)}</Counting>
+            </strong>
             <span>all records</span>
             <span>
               in {count(journeys.read)} {journeys.read === 1 ? "journey" : "journeys"}
@@ -50,14 +56,20 @@ export function JourneyBar({
           </button>
         </li>
         {visible.map((i) => {
-          const { key, start, count: n, shown } = journeys.list[i];
+          const { key, start, count: n, shown, way } = journeys.list[i];
           const { what, where, bad } = told[i];
           const others = filtered && shown !== null ? n - shown : 0;
+          // Only those that a source read are a part of all records. Rows of
+          // groups are others, and copies are in several journeys.
+          const read = !copies.has(start) && way.some(([s, o]) => s === start && (o === "read" || !!o?.startsWith("stopped:")));
+          const width = (part: number) => (part ? `max(2px, ${(part / Math.max(records, 1)) * 100}%)` : 0);
           return (
-            <li key={key}>
+            <li key={key} className={near && !fits(pointed, journeys.list[i]) ? "aside" : ""} {...pointing({ journey: key })}>
               <button aria-pressed={key === picked} className={`${bad ? "bad" : ""} ${filtered && shown === 0 ? "none" : ""}`} onClick={() => onPick(key === picked ? undefined : i)}>
                 <span className="many">
-                  <strong>{count(filtered && shown ? shown : n)}</strong>
+                  <strong>
+                    <Counting>{count(filtered && shown ? shown : n)}</Counting>
+                  </strong>
                   {others > 0 && ` ${shown ? `and ${count(others)} ` : ""}${copies.has(start) ? "not chosen" : others === 1 ? "other" : "others"}`}
                 </span>
                 <span className="what">
@@ -70,6 +82,12 @@ export function JourneyBar({
                 </span>
                 <span>{where}</span>
                 {filtered && shown === null && <span>It is not known which of these fit</span>}
+                {read && (
+                  <span className="part" aria-hidden="true">
+                    <i style={{ width: width(n) }} />
+                    <i style={{ width: width(filtered ? (shown ?? 0) : n) }} />
+                  </span>
+                )}
               </button>
             </li>
           );

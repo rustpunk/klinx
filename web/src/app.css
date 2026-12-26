@@ -192,7 +192,8 @@ header select { max-width: min(340px, 100%); font-weight: 600; }
 .strand.picked { stroke-width: calc(var(--thin) * 1.3); }
 .strand.hot { stroke: var(--problem); stroke-width: var(--thick); }
 .strand.left { stroke: var(--text); stroke-width: calc(var(--thick) * 0.7); }
-.strand.faint { stroke: var(--strand-faint); stroke-width: var(--thin); }
+.strand.faint { opacity: 0; }
+.strands .under { stroke: var(--strand-faint); stroke-width: var(--thin); }
 .supply { stroke: var(--control-line); stroke-width: var(--thin); }
 .supply-dot { fill: var(--control-line); }
 .station { fill: var(--surface); stroke: var(--text); stroke-width: var(--thin); }
@@ -200,7 +201,7 @@ header select { max-width: min(340px, 100%); font-weight: 600; }
 .station.empty { fill: var(--ground); stroke: var(--control-line); stroke-dasharray: 3 2; }
 .station.faint { stroke: var(--strand-faint); }
 .station.ends.faint { fill: var(--strand-faint); }
-.strands.old .strand { stroke-dasharray: 4 3; stroke-width: 1.25; }
+.strands.old :is(.strand, .under) { stroke-dasharray: 4 3; stroke-width: 1.25; }
 .strands.old .strand:not(.hot, .faint) { stroke: var(--control-line); }
 .strands.old .station { stroke: var(--control-line); }
 .strands.old .station.ends { fill: var(--control-line); }
@@ -437,7 +438,7 @@ dialog::backdrop { background: oklch(0 0 0 / 0.45); }
   .narrow { position: sticky; top: 0; z-index: 2; }
 }
 @media (forced-colors: active) {
-  :is(.group-bar, .parts i, .takes i) { background: CanvasText; }
+  :is(.group-bar, .parts i, .takes i, .strip i, .part i + i) { background: CanvasText; }
   .group-bar span { background: Highlight; }
   :is(.journeys li, .counts) button[aria-pressed="true"] { outline: 3px solid Highlight; outline-offset: -4px; }
 }
@@ -548,6 +549,24 @@ input.places { width: 90px; }
 .channel-settings { padding: 8px 0; max-height: 45vh; overflow: auto; }
 .channel-settings textarea { width: 100%; resize: vertical; }
 
+/* How many records came to a step, on one scale for all steps. */
+.strip-track { max-width: 560px; background: linear-gradient(var(--line-1), var(--line-1)) 0 5px / 100% 1px no-repeat; }
+.strip { display: flex; gap: 2px; height: 10px; margin-bottom: 2px; }
+.strip > span { flex: 1 1 0; min-width: 4px; background: var(--fill-2); box-shadow: 0 0 0 1px var(--ground); }
+.steps > li[data-on] .strip > span { box-shadow: 0 0 0 1px var(--surface); }
+.strip i { display: block; height: 100%; background: var(--strand); }
+.strip .bad i { background: var(--problem); }
+.strip .ended i { background: var(--control-line); }
+.ledger.stale .strip { opacity: .45; }
+.journeys .part { position: relative; width: 100%; height: 4px; margin-top: auto; background: var(--fill-2); overflow: hidden; }
+.journeys li button:has(.part) { padding-bottom: 12px; }
+.journeys li button:has(.part) > span:nth-last-child(2) { margin-bottom: 9px; }
+.part i { position: absolute; inset: 0 auto 0 0; background: var(--line-1); }
+.part i + i { background: var(--strand); }
+.journeys .bad .part i + i { background: var(--problem); }
+.journeys [aria-pressed="true"] .part { background: color-mix(in oklch, var(--on-text) 25%, transparent); }
+.journeys li.aside :is(strong, span) { color: var(--text-3); }
+.journeys li.aside .part { opacity: .3; }
 /* The records as a table to work in. The head and the first field stay in view. */
 .gridbox { position: relative; display: flex; flex-direction: column; min-width: 0; border: 1px solid var(--line-1); border-radius: 6px; background: var(--surface); }
 .grid { max-height: min(620px, 70dvh); border-radius: 6px 6px 0 0; }
@@ -643,8 +662,12 @@ input.places { width: 90px; }
 .bones > div + div { border-top: 1px solid var(--line-2); }
 .bones i { flex: none; height: 9px; border-radius: 2px; background: var(--fill-2); }
 @media (prefers-reduced-motion: no-preference) {
+  .strand { transition: opacity .25s ease, stroke-width .25s cubic-bezier(.23, 1, .32, 1); }
+  .station { transition: stroke .25s ease, fill .25s ease; }
+  :is(.journeys li, .counts) button { transition: background-color .2s ease, color .2s ease; }
+  .journeys .part { transition: opacity .2s ease; }
   .parts i { transition: flex-grow .28s cubic-bezier(.23, 1, .32, 1); }
-  :is(.group-all, .group-bar, .takes i) { transition: width .28s cubic-bezier(.23, 1, .32, 1); }
+  :is(.group-all, .group-bar, .takes i, .strip, .strip i, .part i) { transition: width .28s cubic-bezier(.23, 1, .32, 1); }
 }
 @media (prefers-reduced-motion: reduce) {
   .on-its-way { background-position: 0 0; background-size: 100% 100%; animation: appear .1s .15s backwards; }

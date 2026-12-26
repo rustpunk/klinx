@@ -5,7 +5,9 @@ import { lanes } from "./lanes";
 import type { Rail } from "./lanes";
 import { decided, how } from "./lineage";
 import type { Path } from "./lineage";
+import { Counting, light } from "./motion";
 import type { Pipeline, Stage } from "./pipeline";
+import { pointing } from "./pointed";
 import { Original } from "./parts";
 import { Strands } from "./Strands";
 import { draw } from "./strands";
@@ -42,16 +44,47 @@ function Outcomes({ stage, filtered, copies, picked, onPick }: { stage: Counted;
         return (
           <button
             key={o.key}
+            {...pointing({ stage: stage.name, outcome: o.key })}
             onClick={() => onPick(o.key)}
             aria-pressed={o.key === picked}
             aria-label={`${stage.name}: show ${n} ${says}${rest && `, ${rest}`}`}
             className={`${bad ? "bad" : ""} ${alone && !filtered ? "" : "linked"} ${filtered && !o.shown ? "none" : ""}`}
           >
-            <strong>{n}</strong> {says}
-            {rest && <span className="rest">, {rest}</span>}
+            <strong>
+              <Counting>{n}</Counting>
+            </strong>{" "}
+            {says}
+            {rest && (
+              <span className="rest">
+                , <Counting>{rest}</Counting>
+              </span>
+            )}
           </button>
         );
       })}
+    </div>
+  );
+}
+
+const volume = (stage: Counted) => stage.outcomes.reduce((n, o) => n + o.total, 0);
+/** Groups are not records, and what is only looked up does not go through the steps. */
+const measured = (stage: Counted) => stage.kind !== "aggregate" && !stage.supply;
+
+/** How many records came to a step, how it split them, and what part of each is chosen. */
+function Strip({ stage, most }: { stage: Counted; /** The records of the largest step, so that equal lengths are equal numbers. */ most: number }) {
+  const all = volume(stage);
+  if (!all || !measured(stage)) return null;
+  return (
+    <div className="strip-track" aria-hidden="true">
+      <div className="strip" style={{ width: `max(6px, ${(all / most) * 100}%)` }}>
+        {stage.outcomes
+          .filter((o) => o.total)
+          .map((o) => (
+            <span key={o.key} className={isProblem(o) ? "bad" : o.ends ? "ended" : ""} style={{ flexGrow: o.total }} {...pointing({ stage: stage.name, outcome: o.key })}>
+              <i style={{ width: o.shown ? `max(3px, ${(o.shown / o.total) * 100}%)` : 0 }} />
+            </span>
+          ))}
+      </div>
     </div>
   );
 }
@@ -180,6 +213,18 @@ export function Steps({
     onSelect(next);
     list.current?.querySelectorAll<HTMLElement>(".stage-name")[index + step]?.focus();
   };
+  const most = Math.max(1, ...[...counted.values()].filter(measured).map(volume));
+  // Another choice of records changes no totals. A test of an edit can.
+  const totals = useRef<Map<string, string>>(undefined);
+  useEffect(() => {
+    const was = totals.current;
+    totals.current = new Map([...counted].map(([name, c]) => [name, JSON.stringify(c.outcomes.map((o) => [o.key, o.total]))]));
+    pipeline.stages.forEach((s, i) => {
+      const [then, now] = [was?.get(s.name), totals.current!.get(s.name)];
+      const head = list.current?.children[i]?.querySelector(".stage-head");
+      if (then && now && then !== now && head) light(head);
+    });
+  }, [counted]);
   const unit = drawing && (drawing.unit === 1 ? "Each line is one record" : `Each line is up to ${count(drawing.unit)} records`);
   const rail = drawing ? Math.max(drawing.width, narrow ? 0 : 196) : x(width - 1) + 17;
   return (
@@ -221,6 +266,7 @@ export function Steps({
                       ) : (
                         <div className="outcomes quiet">{mark?.idle ?? (empty ? "The run failed before this was finished." : "")}</div>
                       )}
+                      {c && !lost && !empty && <Strip stage={c} most={most} />}
                       {c && record && !on && <Made stage={c} record={record} />}
                       {c && s.kind === "aggregate" && c.kind === "aggregate" && !!c.out && !filtered && !failed && <p className="hint">{became(c)}</p>}
                       {c && doubt(c) && !empty && <p className="hint">{doubt(c)}</p>}
@@ -234,7 +280,7 @@ export function Steps({
                       {path && passes(path, s) && <Passing path={path} stage={s} />}
                     </div>
                     <span className="out">
-                      {!c || empty || lost ? "" : none ? <span><span aria-hidden="true">–</span><span className="visually-hidden">{absent(certain)}</span></span> : <span>{count(c.out)}<span className="visually-hidden"> went on</span></span>}
+                      {!c || empty || lost ? "" : none ? <span><span aria-hidden="true">–</span><span className="visually-hidden">{absent(certain)}</span></span> : <span><Counting>{count(c.out)}</Counting><span className="visually-hidden"> went on</span></span>}
                       {c && was !== undefined && was !== c.out && <small>was {count(was)}</small>}
                     </span>
                   </div>
