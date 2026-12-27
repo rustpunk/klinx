@@ -14,13 +14,15 @@ use std::pin::Pin;
 use tokio::sync::OwnedSemaphorePermit;
 
 mod capture;
-use capture::{Capture, Clause, Name, Problem, Sort};
+use capture::{Capture, Clause, Name, Problem, Sort, Wanted};
 
 /// Long enough for the largest files over a slow connection.
 const UPLOAD: Duration = Duration::from_secs(120);
 /// The most files one test can have, over all sources.
 const MAX_FILES: usize = 500;
 const MAX_SOURCES: usize = 64;
+/// The most correlation keys to try in one question.
+const MAX_KEYS: usize = 100;
 pub(super) const LIFETIME: Duration = Duration::from_secs(30 * 60);
 pub(super) const SWEEP: Duration = Duration::from_secs(60);
 /// Drafts are tested often. Keep a few so a client can compare two of them.
@@ -285,6 +287,13 @@ enum Question {
         #[serde(default)]
         offset: usize,
         limit: usize,
+    },
+    /// Correlation groups, a page at a time.
+    Correlation(Wanted),
+    /// How many records each of these correlation keys would hold back.
+    Keyed {
+        stage: String,
+        by: Vec<Vec<String>>,
     },
     /// Effects of this run relative to an earlier one.
     Since(String),
@@ -613,6 +622,9 @@ async fn answer(host: App, owner: Owner, input: Ask) -> Result<Json<serde_json::
     if matches!(&input.ask, Question::Named { records, .. } if records.len() > 16) {
         return Err(Error::InvalidRequest.into());
     }
+    if matches!(&input.ask, Question::Keyed { by, .. } if by.len() > MAX_KEYS) {
+        return Err(Error::InvalidRequest.into());
+    }
     let capture = host.trials.get(&owner, &input.trial)?;
     let earlier = match &input.ask {
         Question::Since(id) => Some(host.trials.get(&owner, id)?),
@@ -646,6 +658,8 @@ async fn answer(host: App, owner: Owner, input: Ask) -> Result<Json<serde_json::
                 offset,
                 limit,
             } => capture.errors(kind, offset, limit),
+            Question::Correlation(wanted) => capture.correlated(&wanted),
+            Question::Keyed { stage, by } => capture.keyed(&stage, &by),
             Question::Since(_) => earlier.map(|e| match e.inside(&input.within) {
                 Some(e) => e.compare(capture),
                 // The call is new, so there is nothing to compare.

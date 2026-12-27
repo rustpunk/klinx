@@ -13,7 +13,8 @@
 //! or errors, and the engine takes other paths through a stage that has several
 //! readers, on which other faults end a run. A second run of the draft as
 //! written decides it. A third run lists every rejected record where the others
-//! cannot. The engine measures the memory of its whole process, so each run has
+//! cannot. A fourth finds how far records came that were held back because
+//! another record of their correlation group failed. The engine measures the memory of its whole process, so each run has
 //! a worker of its own and starts from the same place.
 use super::channels::Unread;
 use super::elsewhere::{at_top, for_rules, inside, names_folder, outside, outside_json, shown};
@@ -60,8 +61,10 @@ use std::{
 };
 
 mod files;
+mod held;
 mod inside;
 pub(crate) use files::{Read, Unfit};
+pub(crate) use held::Key;
 pub(crate) use inside::State;
 
 /// Names no authored pipeline is expected to use. A draft that does is refused.
@@ -147,6 +150,9 @@ pub(crate) enum Pass {
     Written,
     /// List every record rejected along with others of its group or file.
     Rejected,
+    /// Keep the records leaving every stage as if no source had a correlation
+    /// key, so those that are held back for one can be seen as well.
+    Reached,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -354,9 +360,10 @@ pub(crate) struct Report {
     /// what the stages add up to.
     pub written: Option<u64>,
     /// A record failed in a pipeline that then rejects every record of its
-    /// group or file. The engine withholds them from all outputs, including
-    /// the attached ones, so nothing true can be said about single stages.
-    /// Only the rejected records are reported.
+    /// group or file, and how far those came could not be found out. The engine
+    /// withholds them from all outputs, including the attached ones, so nothing
+    /// true can be said about single stages. Only the rejected records are
+    /// reported.
     pub together: bool,
     /// Another run of the draft can reject other records or end differently,
     /// because something goes by an order that is not fixed.
@@ -369,6 +376,13 @@ pub(crate) struct Report {
     /// The calls of shared steps. Their tables follow those of the pipeline.
     #[serde(default)]
     pub within: Vec<Within>,
+    /// The sources with a correlation key.
+    #[serde(default)]
+    pub keys: Vec<Key>,
+    /// The rows of each table that a run withholds because another record of
+    /// their correlation group failed. Empty if there are none in any table.
+    #[serde(default)]
+    pub held: Vec<Vec<u32>>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -418,6 +432,8 @@ struct Answer {
     report: Report,
     /// One failed record can reject others of its group or file.
     grouped: bool,
+    /// Of its file, also where no source has a correlation key.
+    by_file: bool,
 }
 
 /// Run a draft as often as it takes to describe it. `launch` runs `evaluate`
@@ -479,11 +495,28 @@ pub(crate) fn conduct(
         report.columns = listed.columns;
         report.files = listed.files;
         if !report.stops.is_empty() {
-            report.together = true;
-            report.stages.clear();
-            report.tables.clear();
-            report.within.clear();
-            records.clear();
+            let reached = match (&report.failure, &failed, first.by_file) {
+                (None, None, false) => ask(Pass::Reached)?.ok(),
+                _ => None,
+            };
+            let found = reached.and_then(|(reached, found)| {
+                let calls = (written.stages.as_slice(), written.within.as_slice());
+                follow(&report, &records, calls, reached.report, &found)
+            });
+            if let Some((reached, found)) = found {
+                report.stages = reached.stages;
+                report.tables = reached.tables;
+                report.known = reached.known;
+                report.within = reached.within;
+                report.held = reached.held;
+                records = found;
+            } else {
+                report.together = true;
+                report.stages.clear();
+                report.tables.clear();
+                report.within.clear();
+                records.clear();
+            }
         }
     }
     // Only the run with attached outputs failed. What they hold is incomplete
@@ -501,6 +534,54 @@ pub(crate) fn conduct(
         }));
     }
     Ok(Ok((report, records)))
+}
+
+/// The records of a run without the correlation keys, with those marked that the
+/// draft holds back. Nothing if the two runs differ in any other way.
+fn follow(
+    report: &Report,
+    records: &[u8],
+    (written, within): (&[Stage], &[Within]),
+    mut reached: Report,
+    found: &[u8],
+) -> Option<(Report, Vec<u8>)> {
+    // Being too large is a reason of the whole group, which no single record of
+    // it has.
+    let crowded = |stop: &Stop| stop.reason == "group_size_exceeded";
+    let outputs = |stages: &[Stage]| -> Vec<Vec<Option<usize>>> {
+        let tables = |s: &Stage| s.outputs.iter().map(|o| o.table).collect();
+        stages.iter().map(tables).collect()
+    };
+    if reached.failure.is_some()
+        || report.stops.iter().any(crowded)
+        || !held::alike(&report.stops, &reached.stops)
+        || report.known != reached.known
+        || outputs(&report.stages) != outputs(&reached.stages)
+    {
+        return None;
+    }
+    // The tables of the calls follow those of the pipeline.
+    fn cut<'a>(lengths: &[u64], mut bytes: &'a [u8]) -> Option<(Vec<&'a [u8]>, &'a [u8])> {
+        let mut tables = vec![];
+        for length in lengths {
+            let (table, rest) = bytes.split_at_checked(*length as usize)?;
+            tables.push(table);
+            bytes = rest;
+        }
+        Some((tables, bytes))
+    }
+    let (kept, _) = cut(&report.tables, records)?;
+    let (all, calls) = cut(&reached.tables, found)?;
+    let compared = held::compare(&reached.stages, &all, &kept)?;
+    reached.tables = compared.tables.iter().map(|t| t.len() as u64).collect();
+    reached.held = compared.held;
+    settle(&mut reached.stages, written);
+    for (within, found) in reached.within.iter_mut().zip(within) {
+        settle(&mut within.report.stages, &found.report.stages);
+    }
+    let mut records = compared.tables.concat();
+    records.extend_from_slice(calls);
+    Some((reached, records))
 }
 
 /// Take the states of the draft as written. A step that was done there and not
@@ -693,7 +774,11 @@ fn run(most: u64, pass: Pass, request: &Request, root: &Path) -> Outcome {
             lift_limits(&mut listed);
             data.run(&compile(&listed)?, &listed, &[], &[])?
         }
-        Pass::Stages => {
+        Pass::Stages | Pass::Reached => {
+            let config = match pass {
+                Pass::Reached => held::without_keys(&config),
+                _ => config.clone(),
+            };
             // Try every attachment together. One the planner rejects must not
             // cost the others, so only then is each checked on its own.
             let mut taps = attachments(&stages);
@@ -736,13 +821,14 @@ fn run(most: u64, pass: Pass, request: &Request, root: &Path) -> Outcome {
     if wrote.is_err() {
         heard.doubt(&mut stages);
     }
-    let grouped = config.nodes.iter().any(|n| match &n.value {
+    let by_file = config.nodes.iter().any(|n| match &n.value {
         PipelineNode::Source { config, .. } => {
-            config.correlation_key.is_some()
-                || config.source.dlq_granularity == DlqGranularity::Document
+            config.source.dlq_granularity == DlqGranularity::Document
         }
         _ => false,
     });
+    let keys = held::keys(&config);
+    let grouped = by_file || !keys.is_empty();
     let places: Vec<_> = inputs.iter().flat_map(|i| i.files.clone()).collect();
     let tables = tables.iter().map(|t| shown(take(t), &places));
     let mut tables: Vec<Vec<u8>> = tables.collect();
@@ -764,6 +850,8 @@ fn run(most: u64, pass: Pass, request: &Request, root: &Path) -> Outcome {
         by_time,
         failure,
         within: vec![],
+        keys,
+        held: vec![],
     };
     for body in bodies {
         let (mut within, given) = heard.report(body, &report);
@@ -774,7 +862,12 @@ fn run(most: u64, pass: Pass, request: &Request, root: &Path) -> Outcome {
         }
         report.within.push(within);
     }
-    Ok((Answer { grouped, report }, tables))
+    let answer = Answer {
+        report,
+        grouped,
+        by_file,
+    };
+    Ok((answer, tables))
 }
 
 /// The run ended for want of memory or disk space. That says more about the

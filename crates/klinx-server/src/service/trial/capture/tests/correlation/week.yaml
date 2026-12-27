@@ -1,0 +1,72 @@
+pipeline: { name: week }
+error_handling:
+  strategy: continue
+  dlq: { path: ./errors.csv }
+nodes:
+  - type: source
+    name: time
+    config:
+      name: time
+      type: csv
+      path: ./time.csv
+      correlation_key: employee_id
+      schema:
+        - { name: employee_id, type: string }
+        - { name: site, type: string }
+        - { name: code, type: string }
+        - { name: hours, type: string }
+  - type: transform
+    name: paid
+    input: time
+    config:
+      cxl: |
+        emit paid = hours.to_float()
+  - type: route
+    name: kinds
+    input: paid
+    config:
+      mode: exclusive
+      conditions:
+        overtime: code == "OT"
+      default: regular
+  - type: sink
+    name: overtime
+    input: kinds.overtime
+    config: { name: overtime, type: csv, path: ./overtime.csv }
+  - type: sink
+    name: regular
+    input: kinds.regular
+    config: { name: regular, type: csv, path: ./regular.csv }
+  - type: aggregate
+    name: sites
+    input: paid
+    config:
+      group_by: [site]
+      cxl: |
+        emit site = site
+        emit entries = count(*)
+  - type: sink
+    name: totals
+    input: sites
+    config: { name: totals, type: csv, path: ./totals.csv }
+  - type: source
+    name: claims
+    config:
+      name: claims
+      type: csv
+      path: ./claims.csv
+      correlation_key: payroll_id
+      schema:
+        - { name: employee_id, type: string }
+        - { name: payroll_id, type: string }
+        - { name: cost, type: string }
+  - type: transform
+    name: checked
+    input: claims
+    config:
+      cxl: |
+        emit cost = cost.to_float()
+  - type: sink
+    name: refunds
+    input: checked
+    config: { name: refunds, type: csv, path: ./refunds.csv }
