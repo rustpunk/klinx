@@ -20,6 +20,14 @@ async function open(page: Page, demo: string, pipeline = "consignments.yaml") {
   return problems;
 }
 
+/** Values of a row that do not start and end where their headings do. */
+const astray = (page: Page) =>
+  table(page).evaluate((t: HTMLTableElement) => {
+    const edges = (r: Element) => [...r.children].map((c) => [c.getBoundingClientRect().left, c.getBoundingClientRect().right].map(Math.round).join());
+    const heads = edges(t.tHead!.rows[0]);
+    return [...t.querySelectorAll("tr[data-leaf]")].slice(0, 20).filter((r) => edges(r).join(" ") !== heads.join(" ")).length;
+  });
+
 const record = (json: string): Row => ({ id: 1, from: { of: "a", kind: "source", number: 1 }, outcome: "read", cells: ["x", { j: json }] });
 
 test("values inside a list keep all their digits, and what looks like a number in a text stays text", () => {
@@ -56,6 +64,7 @@ test("each list inside the records can have the rows, at any depth", async ({ pa
   await expect(page.getByRole("region", { name: "Details" })).toContainText("81 rows from the 10 records on this page. 12 of them are kept although nothing is in customs.duties.");
   await expect(table(page).locator("thead th")).toHaveText(["#", "id", "legsmode", "stopsport", "containersseal", "itemssku", "customs.duties", "kind", "rate", "paid_by.party", "paid_by.ref"]);
   await expect(leaves(page).first()).toHaveText(/1C-10411 sea1 Hamburg1 NX3534591 PMP-2201 of 1import0.021receiverD-63311/);
+  expect(await astray(page)).toBe(0);
   await accessible(page, "duties");
 
   await level(page, /^papers/).click();
@@ -119,6 +128,7 @@ for (const colorScheme of ["light", "dark"] as const)
     await level(page, /customs.duties/).click();
     await expect(table(page).locator("thead th").first()).toHaveText("customs.duties");
     await expect(table(page).locator("tr.around").first()).toHaveText("1 C-1041 › legs 1 sea › stops 1 Hamburg › containers 1 NX353459 › items 1 PMP-220");
+    expect(await astray(page)).toBe(0);
     await leaves(page).nth(5).click();
     await expect(table(page).locator("tr.kin")).toHaveCount(3);
     // Larger letters need more lines, and all of them are shown.

@@ -146,7 +146,7 @@ const Line = memo(function Line({ shape, leaf, record, n, starts, ends, shared, 
         {fields.map((f, i) => {
           const cell = opened?.fields.get(f);
           return (
-            <td key={f} className={`own ${cell !== undefined && isDigits(cell) ? "digits" : ""}`}>
+            <td key={f} className={`inner-value ${cell !== undefined && isDigits(cell) ? "digits" : ""}`}>
               {cell !== undefined && <Value cell={cell} places={places[i]} />}
             </td>
           );
@@ -154,7 +154,7 @@ const Line = memo(function Line({ shape, leaf, record, n, starts, ends, shared, 
         {lists.map((name) => {
           const list = opened?.lists.get(name);
           return (
-            <td key={name} className="own">
+            <td key={name} className="inner-value">
               {opened && (list ? <small>{count(list.length)} inside</small> : none)}
             </td>
           );
