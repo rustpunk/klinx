@@ -5,6 +5,7 @@ import type { From } from "./api";
 import type { Filter } from "./Details";
 import { explain } from "./host";
 import type { Opened } from "./host";
+import type { Way } from "./nested";
 
 /** What someone did to the table. It goes by the names of fields, so it holds at every step. */
 export type Layout = {
@@ -156,8 +157,12 @@ export function useTable(opened: Opened, fresh = false) {
   const view = fresh ? undefined : saved.views.find((v) => v.name === saved.open);
   const [layout, setLayout] = useState<Layout>(() => (view ? layoutOf(view) : USUAL));
   const [usual, setUsual] = useState(() => kept(DENSE) === "yes");
+  const [each, setEach] = useState<Way>();
   const dense = layout.dense ?? usual;
   return {
+    /** The list whose things have a row each, instead of the records. It is not part of a view. */
+    each,
+    setEach,
     layout,
     change: setLayout,
     dense,

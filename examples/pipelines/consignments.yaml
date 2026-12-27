@@ -1,0 +1,44 @@
+pipeline:
+  name: consignments
+
+# Consignments with lists inside lists: legs, their stops, the containers there,
+# the items in them, and the duties on those. A list declared as `any` with
+# `multiple` is kept whole, however deep it goes.
+
+nodes:
+  - type: source
+    name: consignments
+    config:
+      name: consignments
+      type: json
+      path: ./data/consignments.json
+      options:
+        format: object
+        record_path: consignments
+      schema:
+        - { name: id, type: string }
+        - { name: sender, source_name: "sender.name", type: string }
+        - { name: city, source_name: "sender.city", type: string }
+        - { name: booking, type: int }
+        - { name: legs, type: any, multiple: true }
+        - { name: papers, type: any, multiple: true }
+        - { name: tags, type: string, multiple: true }
+
+  - type: transform
+    name: checked
+    input: consignments
+    config:
+      cxl: |
+        filter city != "Oslo"
+        emit first_port = legs[0]["stops"][0]["port"]
+
+  - type: sink
+    name: accepted
+    input: checked
+    config:
+      name: accepted
+      type: json
+      path: ./output/accepted.jsonl
+      options:
+        format: ndjson
+        pretty: false

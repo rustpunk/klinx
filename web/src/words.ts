@@ -390,6 +390,16 @@ export const unit = (kind: string, n: number) =>
 /** What a record is called at every step, in each view. */
 export const called = ({ of, kind, number }: From) => `${of}: ${unit(kind, 1)} ${count(number)}`;
 
+/** What one row stands for when each thing in a list has one. */
+export function sayUnfolded(rows: number, kept: number, name: string, { shown, total, kind }: { shown: number; total: number; kind: string }) {
+  const from = `${count(rows)} ${rows === 1 ? "row" : "rows"} from the ${count(shown)} ${unit(kind, shown)}${shown < total ? " on this page" : ""}.`;
+  return kept ? `${from} ${count(kept)} of them ${kept === 1 ? "is" : "are"} kept although nothing is in ${name}.` : from;
+}
+
+/** Where a row belongs, from the inside out. `own` is absent for one that has nothing at its level. */
+export const belongs = (name: string, own: { at: number; of: number } | undefined, around: { name: string; at: number; label: string }[]) =>
+  [own ? `${name} ${count(own.at)} of ${count(own.of)}` : `Nothing in ${name}`, ...around.map((a) => `in ${a.name} ${count(a.at)}${a.label && ` (${a.label})`}`)].join(", ");
+
 export function share(n: number, of: number) {
   const p = (n / of) * 100;
   if (n && p < 0.1) return "less than 0.1%";

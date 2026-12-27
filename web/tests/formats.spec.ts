@@ -270,16 +270,15 @@ test("an output is written in any format", async ({ page, demo }) => {
   for (const line of ["path: ./output/a_line.jsonl", "record_element: Sale", "- { name: city, type: string, width: 30 }", "- { name: amount, type: float, width: 12 }", "exclude: [day]", "path: ./result.json"]) expect(text).toContain(line);
 });
 
-test("a file of segments is written with the settings it needs", async ({ page, demo }) => {
-  const content = (name: string) => direct.find(([n]) => n === name)![1];
-  const cases: [from: string, label: string, name: string, asks: [string, string, string][], lines: string[]][] = [
-    ["order.x12", "X12", "x", [["Sender", "ACME", "Enter the receiver."], ["Receiver", "SHOP", "Enter the number of the transaction set"], ["Transaction set", "850", "With the test data: 3 would be written."]], ['set_type: "850"', '["PO", "ACME", "SHOP"', "exclude: [extra]"]],
-    ["order.edi", "EDIFACT", "e", [["Sender", "ACME", "Enter the receiver."], ["Receiver", "SHOP", "Enter the message type"], ["Message type", "ORDERS:D:96A:UN", "With the test data: 3 would be written."]], ['message_type: "ORDERS:D:96A:UN"']],
-    ["admit.hl7", "HL7", "h", [], ["type: hl7"]],
-    ["pay.fin", "SWIFT", "s", [["Basic header", "F01BANKBEBBAXXX0000000000", "With the test data: 3 would be written."]], ['basic_header: "F01BANKBEBBAXXX0000000000"']],
-  ];
-  for (const [from, label, name, asks, lines] of cases) {
-    await begin(page, demo, from, content(from));
+const segments: [from: string, label: string, name: string, asks: [string, string, string][], lines: string[]][] = [
+  ["order.x12", "X12", "x", [["Sender", "ACME", "Enter the receiver."], ["Receiver", "SHOP", "Enter the number of the transaction set"], ["Transaction set", "850", "With the test data: 3 would be written."]], ['set_type: "850"', '["PO", "ACME", "SHOP"', "exclude: [extra]"]],
+  ["order.edi", "EDIFACT", "e", [["Sender", "ACME", "Enter the receiver."], ["Receiver", "SHOP", "Enter the message type"], ["Message type", "ORDERS:D:96A:UN", "With the test data: 3 would be written."]], ['message_type: "ORDERS:D:96A:UN"']],
+  ["admit.hl7", "HL7", "h", [], ["type: hl7"]],
+  ["pay.fin", "SWIFT", "s", [["Basic header", "F01BANKBEBBAXXX0000000000", "With the test data: 3 would be written."]], ['basic_header: "F01BANKBEBBAXXX0000000000"']],
+];
+for (const [from, label, name, asks, lines] of segments)
+  test(`a file of ${label} segments is written with the settings it needs`, async ({ page, demo }) => {
+    await begin(page, demo, from, direct.find(([n]) => n === from)![1]);
     const stage = from.split(".")[0];
     let at = stage;
     await expect(row(page, "result")).toContainText("3 would be written");
@@ -308,8 +307,9 @@ test("a file of segments is written with the settings it needs", async ({ page, 
     await expect(row(page, name)).toContainText("3 would be written");
     const text = await written(page);
     for (const line of lines) expect(text).toContain(line);
-  }
-  // Other records have nowhere to go in such a file.
+  });
+
+test("records without tags have nowhere to go in a file of segments", async ({ page, demo }) => {
   await begin(page, demo, "sales.csv", "id\n1\n");
   await expect(row(page, "result")).toContainText("1 would be written");
   await button(page, "Form").click();

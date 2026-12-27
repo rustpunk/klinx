@@ -58,6 +58,7 @@ npm test        # editing rules, then every screen against the real server
 | `Details.tsx` | Records, one record, fields and the effect of a change |
 | `Effects.tsx` | What a change does at each step: how many records before and after, which way they go now, and some of them |
 | `Grid.tsx` | The table of records: its columns, the height of its rows, one selected value, and the keyboard |
+| `nested.ts`, `Unfolded.tsx` | One row for each thing in a list inside the records: what is in a nested value, its levels, and the table that marks what a row takes from the things around it |
 | `views.ts`, `Views.tsx` | How the table is set up (pinned, hidden and widened fields), the views that someone saved of it (on the server or in the browser), and which records stay on top |
 | `motion.ts` | Rows and steps that slide to their new place, numbers that run to their new value, and steps that light up after an edit, unless the system asks for less motion |
 | `pointed.ts` | The number or journey under the pointer or the focus, whose lines stand out while it is there |

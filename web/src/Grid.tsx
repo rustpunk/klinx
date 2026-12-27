@@ -28,7 +28,8 @@ type At = { row: number | "head"; col: string };
 const own = (o: Own) => `\0${o}`;
 const keyOf = (s: Spot) => (typeof s === "string" ? own(s) : s.name);
 
-const decimals = (cell: Cell) => (isDigits(cell) ? (/^-?\d+\.(\d+)$/.exec(show(cell))?.[1].length ?? 0) : 0);
+/** How many digits a number has after its point. */
+export const decimals = (cell: Cell) => (isDigits(cell) ? (/^-?\d+\.(\d+)$/.exec(show(cell))?.[1].length ?? 0) : 0);
 
 /** The spaces at both ends, which change what a value matches. */
 function around(cell: Cell) {
@@ -110,6 +111,22 @@ function Holds({ name, held, total, open, onOpen }: { name: string; held?: Held;
   );
 }
 
+/** What became of the records here, where the heading does not say it for all of them. */
+export function fates(counted: Counted, rows: Row[]) {
+  const outcomes = new Map(counted.outcomes.map((o) => [o.key, o]));
+  const failed = (r: Row) => !!outcomes.get(r.outcome) && isProblem(outcomes.get(r.outcome)!);
+  const ended = (r: Row) => !!outcomes.get(r.outcome)?.ends;
+  const end = (r: Row) => {
+    const o = outcomes.get(r.outcome);
+    return !o ? "" : o.kind === "unmatched" ? "no match found" : o.ends ? outcome(o, counted.kind) : "";
+  };
+  // When every record ended the same way, the heading already says so.
+  const ends = counted.outcomes.filter((o) => o.shown).length > 1 && rows.some(end);
+  // Records of several sources can have the same number.
+  const mixed = new Set(rows.map((r) => r.from.of)).size > 1;
+  return { outcomes, failed, ended, end, ends, mixed };
+}
+
 export function Grid({
   keys,
   data,
@@ -185,19 +202,7 @@ export function Grid({
   // What tells the records apart comes before what became of them.
   const lead = Math.max(1, pinned.length);
 
-  const outcomes = new Map(counted.outcomes.map((o) => [o.key, o]));
-  const failed = (r: Row) => !!outcomes.get(r.outcome) && isProblem(outcomes.get(r.outcome)!);
-  const ended = (r: Row) => !!outcomes.get(r.outcome)?.ends;
-  const end = (r: Row) => {
-    const o = outcomes.get(r.outcome);
-    return !o ? "" : o.kind === "unmatched" ? "no match found" : o.ends ? outcome(o, counted.kind) : "";
-  };
-  // When every record ended the same way, the heading already says so.
-  const ends = counted.outcomes.filter((o) => o.shown).length > 1 && rows.some(end);
-
-  // Records of several sources can have the same number.
-  const mixed = new Set(rows.map((r) => r.from.of)).size > 1;
-
+  const { outcomes, failed, ended, end, ends, mixed } = fates(counted, rows);
   const spots: Spot[] = ["number", ...visible.slice(0, lead), ...(mixed ? ["from" as const] : []), ...(ends ? ["end" as const] : []), ...visible.slice(lead)];
   const digits = new Set(visible.filter((c) => rows.some((r) => isDigits(r.cells[c.at]))));
   const longest = new Map(visible.map((c) => [c, Math.max(...rows.map((r) => decimals(r.cells[c.at])))]));
