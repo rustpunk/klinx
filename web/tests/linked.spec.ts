@@ -10,6 +10,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Page } from "@playwright/test";
 import { accessible, expect, serve, test } from "./server";
 
 const repository = "team/pipelines";
@@ -55,6 +56,7 @@ async function provider(root: string) {
   const token = `gho_${randomUUID().replaceAll("-", "")}`;
   let origin = "";
   let granted = true;
+  let who = "someone";
 
   const approve = (query: URLSearchParams, response: ServerResponse) => {
     const code = randomUUID();
@@ -129,7 +131,7 @@ async function provider(root: string) {
       case "/token": {
         const nonce = (await redeem(request)).get("nonce");
         const now = Math.floor(Date.now() / 1000);
-        const claims = `${encode({ alg: "RS256", kid: "one", typ: "JWT" })}.${encode({ iss: origin, sub: "someone", aud: "klinx", iat: now, exp: now + 300, nonce })}`;
+        const claims = `${encode({ alg: "RS256", kid: "one", typ: "JWT" })}.${encode({ iss: origin, sub: who, aud: "klinx", iat: now, exp: now + 300, nonce })}`;
         const id_token = `${claims}.${sign("RSA-SHA256", Buffer.from(claims), privateKey).toString("base64url")}`;
         return json({ token_type: "Bearer", access_token: randomUUID(), expires_in: 300, id_token });
       }
@@ -156,7 +158,7 @@ async function provider(root: string) {
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  return { origin, failures, revoke: () => void (granted = false), stop: () => server.close() };
+  return { origin, failures, revoke: () => void (granted = false), signInAs: (name: string) => void (who = name), stop: () => server.close() };
 }
 
 test("a pipeline in a linked repository is tested, committed and pushed", async ({ page }) => {
@@ -554,6 +556,92 @@ test("pipelines share a list of fields, and a change to it is checked on each of
     await expect(run).toContainText("No pipeline uses this list yet.");
     expect(host.failures).toEqual([]);
   } finally {
+    server.stop();
+    host.stop();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("saved views follow a person to another browser, and nobody else has them", async ({ browser }) => {
+  test.setTimeout(30_000);
+  const root = mkdtempSync(join(tmpdir(), "klinx-views-"));
+  mkdirSync(join(root, "views"), { mode: 0o700 });
+  mkdirSync(join(root, "remote"));
+  const host = await provider(join(root, "remote"));
+  const accounts = ["ada", "ben"].map((subject) => {
+    for (const at of ["", "-data"]) mkdirSync(join(root, subject + at));
+    writeFileSync(join(root, subject, "daily.yaml"), pipeline);
+    writeFileSync(join(root, `${subject}-data`, "own.csv"), "sensor,level\na,20\nb,30\n");
+    return {
+      subject,
+      root: join(root, subject),
+      data_locations: [{ id: "assigned", root: join(root, `${subject}-data`), roles: ["editor"], paths: ["own.csv"], debug_input: { node: "readings", path: "own.csv", fields: ["sensor", "level"] } }],
+    };
+  });
+  writeFileSync(join(root, "config.json"), JSON.stringify({ issuer: host.origin, client_id: "klinx", port: 0, path: "daily.yaml", accounts, views_folder: join(root, "views") }), { mode: 0o600 });
+  const server = await serve(["--oidc", "dist", join(root, "config.json")]);
+  /** Someone at a browser of their own. */
+  const enter = async (name: string, viewport = { width: 1280, height: 900 }) => {
+    const page = await (await browser.newContext({ viewport })).newPage();
+    page.setDefaultTimeout(5_000);
+    host.signInAs(name);
+    await page.goto(server.url);
+    await page.getByRole("button", { name: "Continue with your account" }).click();
+    await expect(page.getByRole("grid")).toBeVisible();
+    return page;
+  };
+  const views = (page: Page) => page.getByRole("button", { name: /^View(s$|: )/ }).click();
+  const save = async (page: Page, name: string) => {
+    await views(page);
+    await page.getByLabel("Save the table as it is now").fill(name);
+    await page.getByRole("button", { name: "Save view", exact: true }).click();
+  };
+  const listed = (page: Page, name: string) => page.locator(".views-pop li", { hasText: name });
+  try {
+    const computer = await enter("ada");
+    const phone = await enter("ada", { width: 390, height: 844 });
+    await computer.getByRole("button", { name: "Compact rows" }).click();
+    await save(computer, "Tight");
+    await expect(computer.getByRole("button", { name: "View: Tight" })).toBeFocused();
+
+    // The page was already open there.
+    await views(phone);
+    await expect(phone.locator(".views-pop")).toContainText("Kept with your account");
+    await accessible(phone, "views of an account");
+    await listed(phone, "Tight").getByRole("button").first().click();
+    await expect(phone.getByRole("button", { name: "Compact rows" })).toHaveAttribute("aria-pressed", "true");
+    await phone.reload();
+    await expect(phone.getByRole("button", { name: "View: Tight" })).toBeVisible();
+    await expect(phone.getByRole("button", { name: "Compact rows" })).toHaveAttribute("aria-pressed", "true");
+
+    const other = await enter("ben");
+    await views(other);
+    await expect(other.locator(".views-pop li")).toHaveCount(1);
+    await other.keyboard.press("Escape");
+    await save(other, "Mine");
+    await views(computer);
+    await expect(listed(computer, "Tight")).toBeVisible();
+    await expect(listed(computer, "Mine")).toHaveCount(0);
+
+    // What the server does not keep is said, and what was typed stays.
+    await computer.route("**/api/v1/views/save", (route) => route.fulfill({ status: 503, json: {} }));
+    await computer.getByLabel("Save the table as it is now").fill("Another");
+    await computer.getByRole("button", { name: "Save view", exact: true }).click();
+    await expect(computer.locator(".views-pop").getByRole("alert")).toContainText("could not reach your saved views");
+    await expect(computer.getByLabel("Save the table as it is now")).toHaveValue("Another");
+    await expect(listed(computer, "Another")).toHaveCount(0);
+    await computer.unroute("**/api/v1/views/save");
+
+    await computer.getByRole("button", { name: "Remove Tight" }).click();
+    await computer.getByRole("button", { name: "Undo" }).click();
+    await expect(listed(computer, "Tight")).toBeVisible();
+    await computer.getByRole("button", { name: "Remove Tight" }).click();
+    await expect(listed(computer, "Tight")).toHaveCount(0);
+    await phone.reload();
+    await expect(phone.getByRole("button", { name: "Views", exact: true })).toBeVisible();
+    expect(host.failures).toEqual([]);
+  } finally {
+    for (const context of browser.contexts()) await context.close();
     server.stop();
     host.stop();
     rmSync(root, { recursive: true, force: true });

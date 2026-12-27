@@ -12,6 +12,7 @@ mod starters;
 pub(crate) mod tangled;
 #[cfg(feature = "debugger")]
 mod trial;
+pub(crate) mod views;
 #[cfg(feature = "debugger")]
 mod visitor;
 #[cfg(feature = "debugger")]
@@ -78,6 +79,8 @@ pub(crate) struct Host {
     cookie: String,
     accounts: HashMap<blake3::Hash, Arc<Checkout>>,
     locations: data::Locations,
+    /// None where each browser keeps the views that are saved in it.
+    pub(crate) views: Option<views::Store>,
     sessions: Mutex<HashMap<blake3::Hash, Session>>,
     searches: Arc<Semaphore>,
     compilers: Arc<Semaphore>,
@@ -125,6 +128,7 @@ impl Host {
             cookie: format!("klinx_{}", Uuid::new_v4().simple()),
             accounts: HashMap::new(),
             locations: data::Locations::default(),
+            views: None,
             sessions: Mutex::default(),
             searches: Arc::new(Semaphore::new(2)),
             compilers: Arc::new(Semaphore::new(2)),
@@ -296,7 +300,8 @@ impl Host {
             .route("/git/compare", post(history::compare))
             .route("/git/version", post(history::version))
             .route("/compile", post(build))
-            .route("/channel-check", post(check_channels))
+            .route("/channel-check", post(check_channels));
+        let guarded = views::routes(guarded)
             .layer(DefaultBodyLimit::max(7 * 1024 * 1024))
             .layer(middleware::from_fn_with_state(app.clone(), guard));
         let guarded = Router::new().nest(klinx_api::v1::PREFIX, guarded);
@@ -526,7 +531,11 @@ fn opened_locked(
         "github": role == Role::Editor && host.github.is_some(),
         "clone":role == Role::Editor && github::enabled(host),
         "repository":checkout.remote.as_ref().map(|r|&r.repository.name),
+        "place": views::mark(checkout),
     });
+    if let Some(views) = views::opened(host, checkout) {
+        data["views"] = views;
+    }
     if role == Role::Editor && checkout.remote.is_none() {
         let editable = checkout.channels.as_ref().is_some_and(|all| all.editable);
         data["edit_channels"] = json!(editable);

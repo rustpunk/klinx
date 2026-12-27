@@ -222,6 +222,18 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         }
         let github = config.github.take();
         let tangled = config.tangled.take();
+        let views_folder = config.views_folder.take();
+        let mut shown = protected.clone();
+        shown.push(assets.clone());
+        for pool in [
+            github.as_ref().and_then(|c| c.checkout_root.as_ref()),
+            tangled.as_ref().and_then(|c| c.checkout_root.as_ref()),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            shown.push(pool.canonicalize()?);
+        }
         let local_issuer = config.issuer.starts_with("http://127.0.0.1:");
         let provider = service::oidc::Provider::discover(config, &origin)
             .await
@@ -264,6 +276,9 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
                 .ok_or("invalid Tangled provider configuration")?,
             );
         }
+        host.views = views_folder
+            .map(|path| service::views::Store::open(&path, &shown))
+            .transpose()?;
         host = host.with_provider(provider);
     }
     let stopped = stopped()?;

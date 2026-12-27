@@ -27,7 +27,7 @@ pub(crate) struct Config {
     pds_origin: String,
     issuer_origin: String,
     test_origin: Option<String>,
-    checkout_root: Option<PathBuf>,
+    pub(crate) checkout_root: Option<PathBuf>,
 }
 
 pub(crate) struct Provider {

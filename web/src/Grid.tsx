@@ -1,19 +1,21 @@
-// The records of a step as a table to work in: types, aligned decimals, a head
-// and a first field that stay in view, fields to hide and widen, and the keyboard.
-import { useEffect, useRef, useState } from "react";
-import type { CSSProperties, FocusEvent, KeyboardEvent, PointerEvent as Pressed } from "react";
-import type { Cell, Column as Held, Columns, Counted, Row, Rows } from "./api";
+// The records of a step as a table to work in: types, aligned decimals, a head,
+// fields and records that stay in view, fields to hide and widen, and the keyboard.
+import { useLayoutEffect, useRef, useState } from "react";
+import type { CSSProperties, FocusEvent, KeyboardEvent, ReactNode, PointerEvent as Pressed } from "react";
+import type { Cell, Column as Held, Columns, Counted, From, Named, Row, Rows } from "./api";
 import type { Filter } from "./Details";
 import { useGlide } from "./motion";
-import { called, count, isDigits, isProblem, isQuiet, outcome, share, show, unit } from "./words";
+import { Pop } from "./parts";
+import { MOST_HELD, sameRecord, useSmall } from "./views";
+import type { Layout, Table } from "./views";
+import { called, count, isDigits, isProblem, isQuiet, list, outcome, share, show, unit } from "./words";
 
 const MOST_COLUMNS = 60;
 const NARROWEST = 72;
 const WIDEST = 900;
 const STEP = 40;
-
-/** What someone did to the columns, kept while they look at one record and come back. */
-export type Shape = { hidden: string[]; widths: { [field: string]: number } };
+/** The least that is left beside what stays at the left. */
+const ROOM = 110;
 
 type Column = { name: string; at: number };
 /** A column that holds no field: the number of the record, what became of it, and where it was read. */
@@ -25,25 +27,6 @@ type At = { row: number | "head"; col: string };
 /** No field can have this name, because a name has no control character. */
 const own = (o: Own) => `\0${o}`;
 const keyOf = (s: Spot) => (typeof s === "string" ? own(s) : s.name);
-
-const DENSE = "klinx-compact-rows";
-
-/** Kept in this browser, for every step and pipeline. Some browsers refuse. */
-function wasDense() {
-  try {
-    return localStorage.getItem(DENSE) === "yes";
-  } catch {
-    return false;
-  }
-}
-function keepDense(dense: boolean) {
-  try {
-    if (dense) localStorage.setItem(DENSE, "yes");
-    else localStorage.removeItem(DENSE);
-  } catch {
-    // It then lasts until the table is closed.
-  }
-}
 
 const decimals = (cell: Cell) => (isDigits(cell) ? (/^-?\d+\.(\d+)$/.exec(show(cell))?.[1].length ?? 0) : 0);
 
@@ -80,6 +63,13 @@ export function Cross({ says }: { says: string }) {
     </svg>
   );
 }
+
+/** Something that stays in view. */
+const Pinned = ({ says }: { says?: string }) => (
+  <svg className="pinned-mark" width="10" height="10" viewBox="0 0 12 12" {...(says ? { role: "img", "aria-label": says } : { "aria-hidden": true })}>
+    <path d="M3.5 1h5M4.5 1v4L2.5 7.5h7L7.5 5V1M6 7.5V11.5" />
+  </svg>
+);
 
 const TYPES: { [type: string]: string } = { string: "text", int: "whole number", float: "decimal number", bool: "true or false", date: "date" };
 const sayType = (type?: string) => type && `${TYPES[type.replace("?", "")] ?? type.replace("?", "")}${type.endsWith("?") ? ", can be empty" : ""}`;
@@ -133,8 +123,11 @@ export function Grid({
   onSort,
   onFilter,
   busy,
-  shape,
-  onShape,
+  table,
+  held: records,
+  onHold,
+  named,
+  views,
 }: {
   /** What a lookup goes by, which tells why a record found no match. */
   keys: string[];
@@ -152,15 +145,27 @@ export function Grid({
   onFilter: (f: Filter) => void;
   /** Other records are on their way. */
   busy: boolean;
-  shape: Shape;
-  onShape: (change: (was: Shape) => Shape) => void;
+  table: Table;
+  /** The records that stay at the top. */
+  held: From[];
+  onHold: (held: From[]) => void;
+  /** Those records as they are at this step, in the same order, once they are known. */
+  named?: (Named["records"][number] | undefined)[];
+  /** The way to the saved views. */
+  views: ReactNode;
 }) {
   const [all, setAll] = useState(false);
   const [at, setAt] = useState<At>();
   const [told, setTold] = useState("");
-  const [dense, setDense] = useState(wasDense);
   const box = useRef<HTMLDivElement>(null);
-  useGlide(box, data.rows.map((r) => r.id).join());
+  const small = useSmall();
+  const { layout, dense } = table;
+  const shape = (change: (was: Layout) => Layout) => table.change(change);
+
+  // A record that was just pinned is known before the server says where it is.
+  const tops = records.flatMap((from, i) => named?.[i]?.rows ?? data.rows.filter((r) => sameRecord(r.from, from)));
+  const rows = [...tops, ...data.rows.filter((r) => !tops.some((t) => t.id === r.id))];
+  useGlide(box, rows.map((r) => r.id).join());
 
   const fresh = new Set(counted.fields.filter((f) => f.new).map((f) => f.name));
   // The first field, then what a lookup goes by and what this stage made, then the rest.
@@ -168,8 +173,17 @@ export function Grid({
   const kept = places.filter((p) => !fresh.has(p.name));
   const early = (p: Column) => keys.includes(p.name);
   const columns = [...kept.slice(0, 1), ...kept.slice(1).filter(early), ...places.filter((p) => fresh.has(p.name)), ...kept.slice(1).filter((p) => !early(p))];
-  const chosen = columns.filter((c, i) => !i || !shape.hidden.includes(c.name));
-  const visible = all ? chosen : chosen.slice(0, MOST_COLUMNS);
+  // A step that sets nothing would have an empty table.
+  const onlyFresh = layout.fresh && columns.slice(1).some((c) => fresh.has(c.name));
+  const usual = small ? [] : columns.slice(0, 1).map((c) => c.name);
+  const wanted = layout.pinned?.length && !layout.pinned.some((n) => columns.some((c) => c.name === n)) ? usual : (layout.pinned ?? usual);
+  const chosen = columns.filter((c, i) => !i || (onlyFresh ? fresh.has(c.name) || wanted.includes(c.name) : !layout.hidden.includes(c.name)));
+  const pinned = wanted.flatMap((n) => chosen.find((c) => c.name === n) ?? []);
+  const pins = pinned.map((c) => c.name);
+  const ordered = [...pinned, ...chosen.filter((c) => !pins.includes(c.name))];
+  const visible = all ? ordered : ordered.slice(0, MOST_COLUMNS);
+  // What tells the records apart comes before what became of them.
+  const lead = Math.max(1, pinned.length);
 
   const outcomes = new Map(counted.outcomes.map((o) => [o.key, o]));
   const failed = (r: Row) => !!outcomes.get(r.outcome) && isProblem(outcomes.get(r.outcome)!);
@@ -179,33 +193,76 @@ export function Grid({
     return !o ? "" : o.kind === "unmatched" ? "no match found" : o.ends ? outcome(o, counted.kind) : "";
   };
   // When every record ended the same way, the heading already says so.
-  const ends = counted.outcomes.filter((o) => o.shown).length > 1 && data.rows.some(end);
+  const ends = counted.outcomes.filter((o) => o.shown).length > 1 && rows.some(end);
 
   // Records of several sources can have the same number.
-  const mixed = new Set(data.rows.map((r) => r.from.of)).size > 1;
+  const mixed = new Set(rows.map((r) => r.from.of)).size > 1;
 
-  const spots: Spot[] = ["number", ...visible.slice(0, 1), ...(mixed ? ["from" as const] : []), ...(ends ? ["end" as const] : []), ...visible.slice(1)];
-  const digits = new Set(visible.filter((c) => data.rows.some((r) => isDigits(r.cells[c.at]))));
-  const longest = new Map(visible.map((c) => [c, Math.max(...data.rows.map((r) => decimals(r.cells[c.at])))]));
+  const spots: Spot[] = ["number", ...visible.slice(0, lead), ...(mixed ? ["from" as const] : []), ...(ends ? ["end" as const] : []), ...visible.slice(lead)];
+  const digits = new Set(visible.filter((c) => rows.some((r) => isDigits(r.cells[c.at]))));
+  const longest = new Map(visible.map((c) => [c, Math.max(...rows.map((r) => decimals(r.cells[c.at])))]));
 
   // What was selected can be on another page now, or hidden.
-  const row = data.rows.findIndex((r) => r.id === at?.row);
+  const row = rows.findIndex((r) => r.id === at?.row);
   const col = spots.findIndex((s) => keyOf(s) === at?.col);
   const here = at && col >= 0 && (at.row === "head" || row >= 0) ? { row, col } : undefined;
   const spot = here && spots[here.col];
-  const record = here && data.rows[here.row];
+  const record = here && rows[here.row];
   const cell = record && typeof spot === "object" ? record.cells[spot.at] : undefined;
 
   const held = new Map(summary?.columns.map((c) => [c.field, c]));
   const selected = typeof spot === "object" ? held.get(spot.name) : undefined;
   const known = cell !== undefined && summary ? selected?.top?.find((t) => show(t.value) === show(cell))?.count : undefined;
 
+  // How far from the left each pinned field stays, for as many as leave room for
+  // the others, and how far from the top the pinned records do.
+  const [stays, setStays] = useState<{ lefts: number[]; top?: number }>({ lefts: [] });
+  const topIds = tops.map((r) => r.id).join();
+  useLayoutEffect(() => {
+    const frame = box.current!;
+    const head = frame.querySelector("thead")!;
+    const over = frame.querySelector(".pinned-rows");
+    const heads = [...head.querySelectorAll("[data-pin]")];
+    const measure = () => {
+      const lefts: number[] = [];
+      let left = head.querySelector(".nr")!.getBoundingClientRect().width;
+      for (const h of heads) {
+        const { width } = h.getBoundingClientRect();
+        if (left + width > frame.clientWidth - ROOM) break;
+        lefts.push(left);
+        left += width;
+      }
+      const top = over && head.clientHeight + over.clientHeight <= frame.clientHeight * 0.6 ? head.getBoundingClientRect().height : undefined;
+      setStays((was) => (was.top === top && was.lefts.join() === lefts.join() ? was : { lefts, top }));
+    };
+    measure();
+    const watch = new ResizeObserver(measure);
+    for (const e of [frame, head, ...(over ? [over] : []), ...heads]) watch.observe(e);
+    return () => watch.disconnect();
+  }, [pins.join("\0"), topIds, stage]);
+  const pinOf = (s: Column) => {
+    const i = pinned.indexOf(s);
+    const left = stays.lefts[i];
+    return { pin: i >= 0 || undefined, left, stay: left === undefined ? "" : `stays ${i === stays.lefts.length - 1 ? "edge" : ""}` };
+  };
+  const pin = (name: string) =>
+    shape((was) => {
+      const all = [...(was.pinned ?? []), ...pins.filter((n) => !was.pinned?.includes(n))];
+      return { ...was, pinned: pins.includes(name) ? all.filter((n) => n !== name) : [...all.filter((n) => n !== name), name] };
+    });
+  const isHeld = (r: Row) => records.some((f) => sameRecord(f, r.from));
+  const hold = (r: Row) => {
+    if (isHeld(r)) return onHold(records.filter((f) => !sameRecord(f, r.from)));
+    if (records.length >= MOST_HELD) return setTold(`Unpin a record first. Up to ${MOST_HELD} stay in view.`);
+    onHold([...records, r.from]);
+  };
+
   const select = (r: number, c: number) => {
     setTold("");
-    setAt({ row: r < 0 ? "head" : data.rows[r].id, col: keyOf(spots[c]) });
+    setAt({ row: r < 0 ? "head" : rows[r].id, col: keyOf(spots[c]) });
   };
   const go = (r: number, c: number) => {
-    r = Math.max(-1, Math.min(data.rows.length - 1, r));
+    r = Math.max(-1, Math.min(rows.length - 1, r));
     // The number of a record has a heading that does nothing.
     c = Math.max(r < 0 ? 1 : 0, Math.min(spots.length - 1, c));
     if (!spots[c]) return;
@@ -216,12 +273,13 @@ export function Grid({
     to.scrollIntoView({ block: "nearest", inline: "nearest" });
     // The head and the first columns lie over the rest.
     const lies = to.getBoundingClientRect();
-    const under = frame.querySelector("thead")!.getBoundingClientRect().bottom - lies.top;
+    // The headings stay in view, and the box around them does not.
+    const over = r >= tops.length && stays.top !== undefined ? frame.querySelector(".pinned-rows")! : frame.querySelector("thead th")!;
+    const under = over.getBoundingClientRect().bottom - lies.top;
     if (r >= 0 && under > 0) frame.scrollTop -= under;
-    // On a narrow screen only the numbers stay in view.
-    const stays = [...frame.querySelectorAll<HTMLElement>("thead :is(.nr, [data-first])")].filter((h) => getComputedStyle(h).left !== "auto");
-    const behind = Math.max(...stays.map((h) => h.getBoundingClientRect().right)) - lies.left;
-    if (c >= stays.length && behind > 0) frame.scrollLeft -= behind;
+    const first = [...frame.querySelectorAll("thead :is(.nr, .stays)")];
+    const behind = Math.max(...first.map((h) => h.getBoundingClientRect().right)) - lies.left;
+    if (c >= first.length && behind > 0) frame.scrollLeft -= behind;
   };
 
   const follow = (r: Row) => onFilter({ id: `${stage} #${r.id}`, label: called(r.from), clause: { stage, record: r.id } });
@@ -242,7 +300,7 @@ export function Grid({
 
   const widthOf = (name: string) => [...box.current!.querySelectorAll<HTMLElement>("thead [data-field]")].find((h) => h.dataset.field === name)!.getBoundingClientRect().width;
   const resize = (name: string, width?: number) =>
-    onShape((was) => {
+    shape((was) => {
       const { [name]: _, ...others } = was.widths;
       return { ...was, widths: width ? { ...others, [name]: Math.max(NARROWEST, Math.min(WIDEST, Math.round(width))) } : others };
     });
@@ -259,19 +317,19 @@ export function Grid({
   };
   /** As wide as its longest value, or as it was without a chosen width. */
   const fit = (c: Column) => {
-    if (shape.widths[c.name]) return resize(c.name);
+    if (layout.widths[c.name]) return resize(c.name);
     const cells = box.current!.querySelectorAll<HTMLElement>(`[data-at$=" ${spots.indexOf(c)}"]`);
     resize(c.name, Math.max(...[...cells].map((el) => el.scrollWidth)) + 2);
   };
-  const sized = (name: string): CSSProperties | undefined => {
-    const width = shape.widths[name];
-    return width ? { width, minWidth: width, maxWidth: width } : undefined;
+  const sized = (s: Column): CSSProperties => {
+    const width = layout.widths[s.name];
+    return { left: pinOf(s).left, ...(width && { width, minWidth: width, maxWidth: width }) };
   };
 
   const onKey = (e: KeyboardEvent) => {
     if (!here || !(e.target instanceof HTMLElement) || !e.target.dataset.at || e.altKey) return;
     const { row: r, col: c } = here;
-    const last = data.rows.length - 1;
+    const last = rows.length - 1;
     const far = e.ctrlKey || e.metaKey;
     if (e.shiftKey && r < 0 && typeof spot === "object" && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
       e.preventDefault();
@@ -318,6 +376,51 @@ export function Grid({
     if (!String(getSelection())) go(r, c);
   };
 
+  const line = (r: Row, n: number) => (
+    <tr key={r.id} data-row={r.id} className={`${failed(r) ? "bad" : ended(r) ? "ended" : ""} ${here?.row === n ? "at" : ""}`}>
+      {spots.map((s, c) => {
+        const on = here?.row === n && here.col === c;
+        if (s === "number")
+          return (
+            <td key={keyOf(s)} {...place(n, c)} aria-selected={on} className="digits nr">
+              {n < tops.length && <Pinned says="Pinned" />}
+              {failed(r) && <Cross says="Has a problem" />}
+              <button className="link" tabIndex={-1} aria-label={`Follow ${unit(r.from.kind, 1)} ${r.from.number}${mixed ? ` of ${r.from.of}` : ""}`} onClick={() => follow(r)}>
+                {r.from.number}
+              </button>
+            </td>
+          );
+        if (s === "from")
+          return (
+            <td key={keyOf(s)} {...place(n, c)} aria-selected={on} onClick={onCell(n, c)}>
+              {r.from.of}
+            </td>
+          );
+        if (s === "end")
+          return (
+            <td key={keyOf(s)} {...place(n, c)} aria-selected={on} className="why" onClick={onCell(n, c)}>
+              {end(r)}
+            </td>
+          );
+        const value = r.cells[s.at];
+        const culprit = !!r.value && s.name === outcomes.get(r.outcome)?.field && show(value) === r.value;
+        return (
+          <td
+            key={s.name}
+            data-pin={pinOf(s).pin}
+            {...place(n, c)}
+            style={sized(s)}
+            aria-selected={on}
+            className={`${isDigits(value) ? "digits" : ""} ${pinOf(s).stay} ${culprit || (keys.includes(s.name) && failed(r)) ? "cause" : ""}`}
+            onClick={onCell(n, c)}
+          >
+            <Value cell={value} places={longest.get(s)} />
+          </td>
+        );
+      })}
+    </tr>
+  );
+
   return (
     <>
       <div className="gridbox" role="region" aria-label={`Records at ${stage}`}>
@@ -339,11 +442,11 @@ export function Grid({
                     <th
                       key={s.name}
                       scope="col"
-                      data-first={c === 1 || undefined}
+                      data-pin={pinOf(s).pin}
                       data-field={s.name}
                       {...place(-1, c)}
-                      style={sized(s.name)}
-                      className={digits.has(s) ? "digits" : ""}
+                      style={sized(s)}
+                      className={`${digits.has(s) ? "digits" : ""} ${pinOf(s).stay}`}
                       aria-sort={order?.field === s.name ? (order.descending ? "descending" : "ascending") : undefined}
                     >
                       <button className="name" tabIndex={-1} onClick={() => (go(-1, c), onSort(s.name))} title={`Sort by ${s.name}`}>
@@ -353,6 +456,7 @@ export function Grid({
                         </span>
                       </button>
                       <small className="type">
+                        {pinOf(s).pin && <Pinned says="Pinned" />}
                         {fresh.has(s.name) && <em>new </em>}
                         {types.get(s.name)}
                       </small>
@@ -363,53 +467,35 @@ export function Grid({
                 )}
               </tr>
             </thead>
-            <tbody>
-              {data.rows.map((r, n) => (
-                <tr key={r.id} data-row={r.id} className={`${failed(r) ? "bad" : ended(r) ? "ended" : ""} ${here?.row === n ? "at" : ""}`}>
-                  {spots.map((s, c) => {
-                    const on = here?.row === n && here.col === c;
-                    if (s === "number")
-                      return (
-                        <td key={keyOf(s)} {...place(n, c)} aria-selected={on} className="digits nr">
-                          {failed(r) && <Cross says="Has a problem" />}
-                          <button className="link" tabIndex={-1} aria-label={`Follow ${unit(r.from.kind, 1)} ${r.from.number}${mixed ? ` of ${r.from.of}` : ""}`} onClick={() => follow(r)}>
-                            {r.from.number}
-                          </button>
-                        </td>
-                      );
-                    if (s === "from")
-                      return (
-                        <td key={keyOf(s)} {...place(n, c)} aria-selected={on} onClick={onCell(n, c)}>
-                          {r.from.of}
-                        </td>
-                      );
-                    if (s === "end")
-                      return (
-                        <td key={keyOf(s)} {...place(n, c)} aria-selected={on} className="why" onClick={onCell(n, c)}>
-                          {end(r)}
-                        </td>
-                      );
-                    const value = r.cells[s.at];
-                    const culprit = !!r.value && s.name === outcomes.get(r.outcome)?.field && show(value) === r.value;
-                    return (
-                      <td
-                        key={s.name}
-                        data-first={c === 1 || undefined}
-                        {...place(n, c)}
-                        style={sized(s.name)}
-                        aria-selected={on}
-                        className={`${isDigits(value) ? "digits" : ""} ${culprit || (keys.includes(s.name) && failed(r)) ? "cause" : ""}`}
-                        onClick={onCell(n, c)}
-                      >
-                        <Value cell={value} places={longest.get(s)} />
-                      </td>
-                    );
-                  })}
-                </tr>
-              ))}
-            </tbody>
+            {tops.length > 0 && (
+              <tbody className={`pinned-rows ${stays.top === undefined ? "" : "stay"}`} style={{ top: stays.top }}>
+                {rows.slice(0, tops.length).map((r, n) => line(r, n))}
+              </tbody>
+            )}
+            <tbody>{rows.slice(tops.length).map((r, n) => line(r, n + tops.length))}</tbody>
           </table>
         </div>
+        {records.length > 0 && (
+          <div role="group" aria-label="Pinned records" className="pinned-list">
+            <span>Pinned</span>
+            {records.map((from, i) => {
+              const at = named?.[i];
+              const listed = at?.rows.length ?? 0;
+              return (
+                <button key={`${from.of} ${from.number}`} className="chip" aria-label={`Unpin ${called(from)}`} onClick={() => onHold(records.filter((f) => f !== from))}>
+                  {called(from)}
+                  {at && <small>{!at.found ? "not at this step" : at.found > listed ? `${count(listed)} of ${count(at.found)} times here` : !at.chosen ? "not among the chosen" : ""}</small>}
+                  <span aria-hidden="true">×</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+        {pinned.length > stays.lefts.length && layout.pinned && (
+          <p className="pinned-list">
+            {stays.lefts.length ? `Only ${list(pins.slice(0, stays.lefts.length))} ${stays.lefts.length === 1 ? "stays" : "stay"} in view, because this table is narrow.` : "This table is too narrow for the pinned columns to stay in view."}
+          </p>
+        )}
         <div className="under">
           <p className="cell-says" aria-live="polite">
             {cell !== undefined && typeof spot === "object" ? (
@@ -436,28 +522,51 @@ export function Grid({
               {by === selected.field ? "Close the breakdown" : `Break down by ${selected.field}`}
             </button>
           )}
-          {cell !== undefined && typeof spot === "object" && (
-            <span className="row">
-              <button className="link" onClick={() => same(spot, cell)}>
-                Show only records with this value
+          <span className="row acts">
+            {cell !== undefined && typeof spot === "object" && (
+              <>
+                <button className="link" onClick={() => same(spot, cell)}>
+                  Show only records with this value
+                </button>
+                <button className="link" onClick={() => copy(cell)}>
+                  Copy
+                </button>
+              </>
+            )}
+            {typeof spot === "object" && (
+              <button className="link" onClick={() => pin(spot.name)}>
+                {pins.includes(spot.name) ? "Unpin column" : "Pin column"}
               </button>
-              <button className="link" onClick={() => copy(cell)}>
-                Copy
+            )}
+            {record && (
+              <button className="link" onClick={() => hold(record)}>
+                {isHeld(record) ? "Unpin record" : "Pin record"}
               </button>
-              <span role="status">{told}</span>
-            </span>
-          )}
-          <button
-            className="rows-size"
-            aria-pressed={dense}
-            onClick={() => {
-              setDense(!dense);
-              keepDense(!dense);
-            }}
-          >
-            Compact rows
-          </button>
-          <Choose columns={columns} shown={chosen.length} fresh={fresh} types={types} hidden={shape.hidden} onHide={(hidden) => onShape((was) => ({ ...was, hidden }))} />
+            )}
+            <span role="status">{told}</span>
+          </span>
+          <div className="setup">
+            <button className="rows-size" aria-pressed={dense} onClick={() => table.setDense(!dense)}>
+              Compact rows
+            </button>
+            <Choose
+              columns={columns}
+              chosen={chosen}
+              fresh={fresh}
+              types={types}
+              pins={pins}
+              onPin={pin}
+              onFresh={() => shape((was) => ({ ...was, hidden: [], fresh: true }))}
+              onShow={(shown) =>
+                shape((was) => {
+                  // Fields that only other steps have stay as they were.
+                  const elsewhere = was.hidden.filter((n) => !columns.some((c) => c.name === n));
+                  return { ...was, fresh: undefined, hidden: [...elsewhere, ...columns.map((c) => c.name).filter((n) => !shown.includes(n))] };
+                })
+              }
+            />
+            {views}
+          </div>
         </div>
       </div>
       {chosen.length > visible.length && (
@@ -469,60 +578,41 @@ export function Grid({
   );
 }
 
-/** Which fields have a column. The first one always has, since it tells the records apart. */
-function Choose({ columns, shown, fresh, types, hidden, onHide }: { columns: Column[]; shown: number; fresh: Set<string>; types: Map<string, string | undefined>; hidden: string[]; onHide: (names: string[]) => void }) {
-  const [open, setOpen] = useState(false);
-  const menu = useRef<HTMLDivElement>(null);
-  const button = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const away = (e: Event) => {
-      if (!menu.current?.contains(e.target as Node)) setOpen(false);
-    };
-    addEventListener("pointerdown", away);
-    addEventListener("focusin", away);
-    return () => {
-      removeEventListener("pointerdown", away);
-      removeEventListener("focusin", away);
-    };
-  }, [open]);
-  const others = columns.slice(1);
+/** Which fields have a column, and which of those stay at the left. The first
+ * one always has a column, since it tells the records apart. */
+function Choose({ columns, chosen, fresh, types, pins, onShow, onFresh, onPin }: { columns: Column[]; chosen: Column[]; fresh: Set<string>; types: Map<string, string | undefined>; pins: string[]; onShow: (shown: string[]) => void; onFresh: () => void; onPin: (name: string) => void }) {
+  const shown = chosen.map((c) => c.name);
   return (
-    <div
-      ref={menu}
-      className="choose"
-      onKeyDown={(e) => {
-        if (e.key !== "Escape" || !open) return;
-        // Escape would also close what this table is in.
-        e.stopPropagation();
-        setOpen(false);
-        button.current?.focus();
-      }}
-    >
-      <button ref={button} aria-expanded={open} onClick={() => setOpen(!open)}>
-        {shown < columns.length ? `${count(shown)} of ${count(columns.length)} fields` : "Choose fields"}
-      </button>
-      {open && (
-        <div className="pop" role="group" aria-label="Fields to show">
+    <Pop label="Fields to show" button={shown.length < columns.length ? `${count(shown.length)} of ${count(columns.length)} fields` : "Choose fields"}>
+      {() => (
+        <>
           <div className="row">
-            <button className="link" disabled={shown === columns.length} onClick={() => onHide([])}>
+            <button className="link" disabled={shown.length === columns.length} onClick={() => onShow(columns.map((c) => c.name))}>
               Show all
             </button>
-            {others.some((c) => fresh.has(c.name)) && (
-              <button className="link" onClick={() => onHide(others.filter((c) => !fresh.has(c.name)).map((c) => c.name))}>
+            {columns.slice(1).some((c) => fresh.has(c.name)) && (
+              <button className="link" onClick={onFresh}>
                 Only what this step sets
               </button>
             )}
           </div>
-          {columns.map((c, i) => (
-            <label key={c.name}>
-              <input type="checkbox" checked={!i || !hidden.includes(c.name)} disabled={!i} onChange={(e) => onHide(e.target.checked ? hidden.filter((n) => n !== c.name) : [...hidden, c.name])} />
-              <span className="code">{c.name}</span> <small>{types.get(c.name)}</small>
-            </label>
-          ))}
-        </div>
+          {columns.map((c, i) => {
+            const on = shown.includes(c.name);
+            return (
+              <div key={c.name} className="field-choice">
+                <label>
+                  <input type="checkbox" checked={on} disabled={!i} onChange={() => onShow(on ? shown.filter((n) => n !== c.name) : [...shown, c.name])} />
+                  <span className="code">{c.name}</span> <small>{types.get(c.name)}</small>
+                </label>
+                <button className="pinner" aria-label={`Pin ${c.name}`} title={`Pin ${c.name}`} aria-pressed={pins.includes(c.name)} disabled={!on} onClick={() => onPin(c.name)}>
+                  <Pinned />
+                </button>
+              </div>
+            );
+          })}
+        </>
       )}
-    </div>
+    </Pop>
   );
 }
 

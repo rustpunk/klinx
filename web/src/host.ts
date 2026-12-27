@@ -2,6 +2,7 @@
 import { Failed, again, full, patient, post } from "./api";
 import type { Channel, ChannelPage, ChannelTurn, Clause, Compiled, Document, Id, Ref, Refused, Sample, SchemaCheck, Trial } from "./api";
 import type { Schemas } from "./schemas";
+import type { View } from "./views";
 
 export type Opened = {
   document: Document;
@@ -27,6 +28,11 @@ export type Opened = {
   provider?: string;
   browse?: boolean;
   repository?: string | null;
+  /** Stays the same for the same person and files, unlike the workspace. */
+  place?: string;
+  /** What this person saved for the table. Null if the server could not read
+   * it, and absent where the browser keeps it. */
+  views?: View[] | null;
   /** Where the files that a pipeline names are, in a linked repository. */
   workspace_folder?: string;
   /** Assigned test data: its id, file name and source stage. */

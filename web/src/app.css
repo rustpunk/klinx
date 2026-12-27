@@ -655,7 +655,7 @@ input.places { width: 90px; }
 .journeys .bad .part i + i { background: var(--problem); }
 .journeys li.aside :is(strong, span) { color: var(--text-3); }
 .journeys li.aside .part { opacity: .3; }
-/* The records as a table to work in. The head and the first field stay in view. */
+/* The records as a table to work in. The head stays in view, and so does what is pinned. */
 .gridbox { position: relative; display: flex; flex-direction: column; min-width: 0; border: 1px solid var(--line-1); border-radius: 6px; background: var(--surface); }
 .grid { max-height: min(620px, 70dvh); border-radius: 6px 6px 0 0; }
 .grid table { border-collapse: separate; border-spacing: 0; font-size: 13px; line-height: 20px; }
@@ -664,8 +664,13 @@ input.places { width: 90px; }
 .grid thead th { position: sticky; top: 0; z-index: 2; padding: 6px 12px; vertical-align: top; border-bottom: 1px solid var(--control-line); }
 .grid td { position: relative; cursor: default; }
 .grid .nr { position: sticky; left: 0; z-index: 1; width: 68px; min-width: 68px; max-width: 68px; color: var(--text-2); }
-.grid [data-first] { position: sticky; left: 68px; z-index: 1; box-shadow: 1px 0 0 var(--line-1); }
-.grid thead :is(.nr, [data-first]) { z-index: 3; }
+.grid .stays { position: sticky; z-index: 1; }
+.grid .edge { box-shadow: 1px 0 0 var(--control-line); }
+.grid thead :is(.nr, .stays) { z-index: 3; }
+.grid .pinned-rows.stay { position: sticky; z-index: 2; }
+.grid tbody.pinned-rows tr:last-child td { border-bottom: 1px solid var(--control-line); }
+.pinned-mark { flex: none; margin-right: 5px; fill: none; stroke: currentColor; stroke-width: 1.3; }
+.grid td.nr .pinned-mark { position: absolute; left: 7px; top: 50%; margin: -6px 0 0; }
 .grid .name { display: flex; gap: 6px; align-items: center; min-height: 24px; font-weight: 600; }
 .grid .digits .name { flex-direction: row-reverse; margin-left: auto; }
 .grid .sorted { width: 1ch; }
@@ -710,7 +715,13 @@ input.places { width: 90px; }
 .cell-says .code { margin-right: 6px; color: var(--text-2); }
 .cell-says .is { font: 600 13px/20px var(--mono); white-space: pre-wrap; }
 .cell-says small { margin-left: 6px; font-size: 13px; color: var(--text-2); }
-.rows-size { margin-left: auto; min-height: 30px; padding-block: 3px; }
+.pinned-list { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 6px 12px; border-top: 1px solid var(--line-1); font-size: 13px; color: var(--text-2); }
+.pinned-list .chip { display: flex; gap: 6px; align-items: center; min-height: 26px; padding: 2px 8px; border-color: var(--control-line); font-size: 13px; overflow-wrap: anywhere; text-align: left; }
+.pinned-list small { font-size: 13px; font-weight: 400; color: var(--text-2); }
+.acts { gap: 4px 16px; }
+.acts:has(> :only-child:empty) { display: none; }
+.setup { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
+.rows-size { min-height: 30px; padding-block: 3px; }
 .rows-size[aria-pressed="true"]:is(*, :hover) { background: var(--text); color: var(--on-text); }
 .choose { position: relative; }
 .choose > button { min-height: 30px; padding-block: 3px; }
@@ -718,6 +729,29 @@ input.places { width: 90px; }
 .pop .row { gap: 4px 16px; padding-bottom: 6px; }
 .pop label { display: flex; gap: 8px; align-items: center; min-height: 28px; }
 .pop input { width: 16px; height: 16px; min-height: 0; margin: 0; }
+.pop .field-choice { display: flex; gap: 10px; align-items: center; }
+.field-choice label { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.pinner { display: grid; place-items: center; flex: none; width: 28px; min-height: 26px; padding: 0; border-color: transparent; background: none; color: var(--text-3); }
+.pinner .pinned-mark { width: 14px; height: 14px; margin: 0; }
+.pinner[aria-pressed="true"]:is(*, :hover) { background: var(--text); color: var(--on-text); }
+.pinner:disabled { opacity: .4; }
+.choose .name { display: inline-block; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+.views-pop { width: 340px; max-height: min(460px, 60dvh); }
+.views-pop ul { list-style: none; margin: 0; padding: 0; }
+.views-pop li { display: flex; gap: 12px; align-items: center; border-bottom: 1px solid var(--line-2); }
+.views-pop .open { flex: 1; min-width: 0; padding: 7px 8px; border: 0; background: none; text-align: left; overflow-wrap: anywhere; }
+.views-pop .open:hover { background: var(--fill-1); }
+.views-pop .open[aria-pressed="true"]:is(*, :hover) { background: var(--text); color: var(--on-text); }
+.views-pop .open > * { display: block; }
+.views-pop :is(.open, form) small { margin: 0; padding: 0; font-weight: 400; line-height: 18px; color: var(--text-2); }
+.views-pop .open[aria-pressed="true"] small { color: inherit; }
+.views-pop .gone { padding: 0; font-size: 13px; }
+.views-pop .gone:not(:empty) { padding-top: 8px; }
+.views-pop form { display: flex; flex-direction: column; gap: 8px; padding-top: 10px; }
+.views-pop form > label:not(.check) { flex-direction: column; gap: 4px; align-items: stretch; }
+.views-pop form input:not([type="checkbox"]) { width: 100%; height: auto; min-height: 32px; }
+.views-pop .check { align-items: flex-start; overflow-wrap: anywhere; }
+.views-pop .check input { flex: none; margin-top: 3px; }
 .pop small { margin-left: auto; padding-left: 16px; font-size: 13px; color: var(--text-3); }
 .pop .link:disabled { color: var(--text-3); text-decoration: none; background: none; }
 /* Errors: only the value that went wrong has the colour of a problem. */
@@ -783,10 +817,15 @@ table.fields tbody th small { margin-left: 8px; font: 13px/20px var(--sans); }
 @media (max-width: 620px) {
   .grid .nr { width: 52px; min-width: 52px; max-width: 52px; padding-inline: 8px; }
   .grid .cross { margin-right: 3px; }
-  .grid [data-first] { position: relative; left: auto; box-shadow: none; }
-  .grid thead [data-first] { position: sticky; }
-  .rows-size { margin-left: 0; }
-  .pop { right: auto; left: 0; }
+  /* What stays at the left leaves room for the rest. The value is told in full below. */
+  .grid [data-pin] { max-width: 40vw; }
+  .grid [data-pin] .name span:first-child { overflow: hidden; text-overflow: ellipsis; }
+  .grid td.nr .pinned-mark { left: 2px; top: 2px; width: 9px; height: 9px; margin: 0; }
+  .setup { margin-left: 0; }
+  .setup button:not(.pop *) { padding-inline: 8px; }
+  .choose { position: static; }
+  .under { position: relative; }
+  .pop { right: auto; left: 6px; bottom: calc(100% + 4px); max-width: calc(100% - 12px); }
 }
 
 /* The 3D view. The stage is dark in both themes. */
