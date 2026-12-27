@@ -76,7 +76,9 @@ export type Outcome = {
     | "left_out"
     | "stopped"
     | "groups"
-    | "written";
+    | "written"
+    /** Nothing is wrong with it, but another record of its correlation group failed. */
+    | "held";
   port?: string;
   reason?: "filter" | "repeat" | "no_match" | "unsorted" | "unstated";
   category?: string;
@@ -86,6 +88,8 @@ export type Outcome = {
   listed?: number;
   total: number;
   shown: number;
+  /** Of those shown, how many are held back here or later. Absent for none. */
+  held?: number;
 };
 
 export type Counted = {
@@ -117,6 +121,8 @@ export type Counted = {
   state: "never" | "finished" | "failed" | "stopped";
   /** Shared steps whose outputs all get the records of the first one. */
   mixed: boolean;
+  /** Records in totals that go on although the records themselves are held back. */
+  counts_held?: number;
 };
 
 /** Records that went the same way. */
@@ -150,6 +156,8 @@ export type Ends = {
   unmatched: number;
   /** Not known to have reached one, because they cannot be followed that far. */
   lost: number;
+  /** Held back with a record that failed. Absent for none. */
+  held?: number;
   /** Some record or group was rejected at some step. */
   stopped: boolean;
   /** Nothing went wrong with any record at any step, and that is certain. */
@@ -168,7 +176,47 @@ export type Totals = {
   /** Why another run can reject other records, or fail where this one did not. */
   varies: Varies;
   errors: number;
+  /** Null when no source has a correlation key, or the run does not tell. */
+  correlation?: Correlation | null;
 };
+
+/** The correlation groups of one source: records that are written together or not at all. */
+export type Keyed = {
+  source: string;
+  fields: string[];
+  records: number;
+  groups: number;
+  /** Records without any value for the key. Each is a group of its own. */
+  alone: number;
+  lost: number;
+  failed: number;
+  held: number;
+  /** The records of the largest group. */
+  largest: number;
+  /** How many groups have so many records. The last can stand for all larger ones too. */
+  sizes: { size: number; groups: number; lost: number; more?: boolean }[];
+};
+/** Why groups of one source are lost, and what that costs. */
+export type Loss = Omit<Errors["kinds"][number], "count"> & {
+  source: string;
+  groups: number;
+  failed: number;
+  held: number;
+  /** How many different values it was reported for, of which the most costly are listed. */
+  distinct: number;
+  values: { value: string; groups: number; held: number }[];
+};
+export type Correlation = { sources: Keyed[]; causes: Loss[] };
+/** A correlation group, as the engine tells it: by its source and the values of its key there. */
+export type Group = { source: string; values: Cell[]; size: number; failed: number; held: number; alone: boolean; /** What it was lost for first. */ cause: Fault | null };
+/** The failure of a record, at this stage or another. */
+export type Fault = Pick<Stop, "stage" | "inside" | "reason" | "field" | "value" | "row" | "origin"> & { kind: number };
+/** `first` is the place of its first record at the source, `here` the number of its records
+ * at the stage asked about, and `also_in` the other sources that have a group with equal values. */
+export type Listed = Group & { also_in: string[]; first: number; here?: number };
+export type Listing = { total: number; failed: number; held: number; rows: Listed[] };
+/** What a source would lose with other fields as its key. Null where that is not known. */
+export type Cost = { groups: number; alone: number; failed: number; lost: number; held: number } | null;
 export type Stop = {
   /** Absent when the engine does not say which of several splits failed. */
   stage: string | null;
@@ -215,6 +263,10 @@ export type Test =
   | { outcome: string }
   | { record: number }
   | { journey: string }
+  /** The values of the correlation key at this source. */
+  | { group: string[] }
+  /** Those of this source that failed for one kind of failure, and those held back with them. */
+  | { lost: number }
   | { field: { name: string; op: "is" | "same" | "contains" | "above" | "below" | "empty"; value: string } };
 export type Clause = { stage: string } & Test;
 
@@ -222,7 +274,7 @@ export type Clause = { stage: string } & Test;
  * same number at every step. For a source that is its row, as in the errors. */
 export type From = { of: string; kind: string; number: number };
 /** `id` is its place at the stage, for requests and never to be shown. */
-export type Row = { id: number; from: From; outcome: string; cells: Cell[]; value?: string; detail?: string; listed?: boolean };
+export type Row = { id: number; from: From; outcome: string; cells: Cell[]; value?: string; detail?: string; listed?: boolean; group?: Group; /** Held back here or later. */ held?: boolean; /** It failed, here or elsewhere. */ failed?: Fault };
 export type Rows = { total: number; of: number; fields: string[]; rows: Row[] };
 /** Records asked for by where they started. `found` is how often one is at the
  * stage, of which the first few are listed, and `chosen` if it fits the conditions. */

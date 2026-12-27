@@ -108,11 +108,11 @@ export function Strands({
   };
   // Every line has a grey one below all the others. Fading a line out leaves
   // that, so what stands out is always over the rest.
-  const lines = [...drawing.segments].sort((a, b) => Number(a.hot) - Number(b.hot)).map((s) => ({ s, d: bend(s.from, s.to, s.x, s.end) }));
+  const lines = [...drawing.segments].sort((a, b) => Number(a.hot) - Number(b.hot) || Number(!!a.held) - Number(!!b.held)).map((s) => ({ s, d: bend(s.from, s.to, s.x, s.end) }));
   const visited = (row: number) => !some || drawing.segments.some((s) => (s.to === row || s.from === row) && !faint(s)) || drawing.stubs.some((s) => s.row === row && !faint(s));
   return (
     <>
-      <svg aria-hidden="true" className={`strands ${old ? "old" : ""}`} style={{ "--thin": narrow ? 1 : 1.75, "--thick": narrow ? 2.5 : 3.5 } as CSSProperties} width={drawing.width} height={y.at(-1)! + NAME}>
+      <svg aria-hidden="true" className={`strands ${old ? "old" : ""}`} style={{ "--thin": narrow ? 1 : 1.75, "--thick": narrow ? 2.5 : 3.5 } as CSSProperties} width={drawing.width} height={y.at(-1)! + NAME + 9}>
         {drawing.supplies.map((s, i) => (
           <path key={`p${i}`} className="supply" d={across(s.from, s.to, s.x, s.end)} />
         ))}
@@ -120,15 +120,16 @@ export function Strands({
           <path key={`u${i}`} className="under" d={d} />
         ))}
         {lines.map(({ s, d }, i) => (
-          <path key={i} className={`strand ${s.hot ? "hot" : ""} ${faint(s) ? "faint" : some ? "picked" : ""}`} d={d} />
+          <path key={i} className={`strand ${s.held ? "held" : s.hot ? "hot" : ""} ${faint(s) ? "faint" : some ? "picked" : ""}`} d={d} />
         ))}
         {drawing.stubs.map((s, i) => {
           const end = y[s.row] + 24;
-          const d = `M${s.x} ${y[s.row]}V${end}${s.stopped ? `M${s.x - 4} ${end}l8 8m0 -8l-8 8` : `M${s.x - 4} ${end}h8`}`;
+          const d = `M${s.x} ${y[s.row]}V${end}${s.held ? "" : s.stopped ? `M${s.x - 4} ${end}l8 8m0 -8l-8 8` : `M${s.x - 4} ${end}h8`}`;
           return (
             <g key={`s${i}`}>
               <path className="under" d={d} />
-              <path className={`strand ${s.stopped ? "hot" : "left"} ${faint(s) ? "faint" : ""}`} d={d} />
+              <path className={`strand ${s.held ? "held" : s.stopped ? "hot" : "left"} ${faint(s) ? "faint" : ""}`} d={d} />
+              {s.held && <rect className={`held-end ${faint(s) ? "faint" : ""}`} x={s.x - 3.5} y={end} width="7" height="7" rx="1.5" />}
             </g>
           );
         })}

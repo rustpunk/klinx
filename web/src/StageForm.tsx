@@ -9,6 +9,8 @@ import { note, option, removable, remove, setting } from "./edits";
 import type { Edit } from "./edits";
 import { FileSettings, Format, covered } from "./FileSettings";
 import { PLACES, SchemaFields, SourceFields } from "./SchemaFields";
+import { KeyForm } from "./KeyForm";
+import type { Asked } from "./Correlation";
 import type { Schemas, Shared } from "./schemas";
 import { KINDS } from "./outputs";
 import { MOST_BYTES, contentOf } from "./start";
@@ -47,6 +49,8 @@ export type FormProps = {
   schemas?: Schemas;
   folder?: string;
   shared?: Shared;
+  /** The run that tells what a correlation key would cost. */
+  groups?: Asked;
 };
 
 const TOTALS: [string, string][] = [
@@ -443,6 +447,7 @@ function Source(props: FormProps) {
         </Line>
       )}
       <Format config={stage.config} />
+      <KeyForm {...props} />
       <FileSettings {...props} />
       {rows?.kind === "seq" &&
         rows.items.map(({ value }) => {
@@ -721,7 +726,7 @@ function Shared({ props, setting: s }: { props: FormProps; setting: Setting }) {
 }
 
 const OWN = {
-  source: ["name", "type", "path", "glob", "schema"],
+  source: ["name", "type", "path", "glob", "schema", "correlation_key"],
   transform: ["cxl"],
   aggregate: ["cxl", "group_by"],
   route: ["conditions", "default", "mode"],

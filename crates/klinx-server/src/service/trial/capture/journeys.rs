@@ -231,7 +231,11 @@ impl Journeys {
         let has = |journey: &Journey, kind| {
             (journey.way.iter()).any(|step| outcome(step).is_some_and(|o| o.kind == kind))
         };
-        let troubled = |journey: &Journey| has(journey, "stopped") || has(journey, "unmatched");
+        let troubled = |journey: &Journey| {
+            ["stopped", "unmatched", "held"]
+                .into_iter()
+                .any(|kind| has(journey, kind))
+        };
         let unsure = capture.unsure();
         // Whether nothing can have gone wrong that the way does not tell.
         let sure = |journey: &Journey| {
@@ -279,10 +283,18 @@ pub(super) struct Ends {
     unmatched: u64,
     /// Did not, as far as is known, but they cannot be followed to the end.
     lost: u64,
-    /// Some record or group anywhere was rejected.
+    /// Held back with nothing wrong with them, because another record of their
+    /// correlation group failed.
+    #[serde(skip_serializing_if = "is_none")]
+    held: u64,
+    /// Some record or group anywhere failed.
     stopped: bool,
     /// No record anywhere was rejected or found no match, and that is certain.
     clean: bool,
+}
+
+fn is_none(count: &u64) -> bool {
+    *count == 0
 }
 
 const WRITTEN: u8 = 1;
@@ -334,7 +346,7 @@ impl Ends {
             }
         }
         let mut ends = Self {
-            stopped: !capture.stops.is_empty(),
+            stopped: capture.stops.iter().any(|s| s.reason != CORRELATED),
             clean: capture.stops.is_empty()
                 && levels.iter().all(|l| l.seen && !l.unsaid())
                 && (levels.iter()).all(|l| {
@@ -346,8 +358,18 @@ impl Ends {
             if level.stage.kind != Kind::Source || supply[at] {
                 continue;
             }
-            for ahead in &ahead[at] {
+            for (index, ahead) in ahead[at].iter().enumerate() {
                 ends.records += 1;
+                // Totals can still count one that is held back. One that failed
+                // is taken out of them again.
+                match capture.correlation.as_ref().map(|c| c.fate(at, index)) {
+                    Some((true, _)) => {
+                        ends.held += 1;
+                        continue;
+                    }
+                    Some((_, true)) => continue,
+                    _ => {}
+                }
                 if ahead & WRITTEN != 0 {
                     ends.through += 1;
                     ends.unmatched += u64::from(ahead & UNMATCHED != 0);
@@ -384,7 +406,8 @@ impl Capture {
     fn unsure(&self) -> Vec<bool> {
         let unplaced = |name: &str| {
             (self.stops.iter().enumerate()).any(|(i, stop)| {
-                let here = stop.stage.as_deref().is_none_or(|s| s == name);
+                let here =
+                    stop.reason != CORRELATED && stop.stage.as_deref().is_none_or(|s| s == name);
                 here && !self.spots.contains_key(&(i as u32))
             })
         };

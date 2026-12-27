@@ -1,8 +1,10 @@
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { Failed } from "./api";
-import type { Along, Clause, Counted, Followed, Record_, Refused, Trial, Unfit } from "./api";
+import type { Along, Clause, Correlation, Counted, Followed, Record_, Refused, Trial, Unfit } from "./api";
 import { ChannelCheck, useChannelCheck } from "./ChannelCheck";
+import { FEW, alone, groupOf, keyOf, meeting, origins } from "./correlation";
+import { GroupsAt, Overview } from "./Correlation";
 import { ChooseChannel, ForChannel, useChannel } from "./Channels";
 import { Changes, FieldsLens, Records } from "./Details";
 import { Versions } from "./Versions";
@@ -45,7 +47,7 @@ import { at } from "./yaml";
 
 type View = "steps" | "graph" | "holo" | "yaml" | "rejected" | "changes";
 /** What the open step shows. */
-type Part = "records" | "fields" | "form";
+type Part = "records" | "groups" | "fields" | "form";
 
 const FIND = [
   ["is", "is"],
@@ -133,7 +135,8 @@ function whyRefused(why: Refused["refused"]): [string, string?] {
 }
 
 /** Whether a stage still has what a condition asks about. */
-const fits = (clause: Clause, stage: Counted) => ("outcome" in clause ? stage.outcomes.some((o) => o.key === clause.outcome) : "field" in clause && stage.fields.some((f) => f.name === clause.field.name));
+const fits = (clause: Clause, stage: Counted, groups?: Correlation | null) =>
+  "outcome" in clause ? stage.outcomes.some((o) => o.key === clause.outcome) : "group" in clause ? keyOf(groups, clause.stage)?.fields.length === clause.group.length : "field" in clause && stage.fields.some((f) => f.name === clause.field.name);
 
 export type SaveState = { label: string; busy?: boolean; act: (text: string, inputs: Inputs, along?: Along[]) => void; note?: ReactNode };
 
@@ -221,16 +224,22 @@ export function Workbench({
   // Row numbers can change with an edit. Conditions on values still apply.
   const trial = shown?.result.trial;
   const seenTrial = useRef(trial);
+  const correlation = shown?.result.correlation;
+  const seenKeys = useRef(correlation);
   let active = filters;
   if (seenTrial.current !== trial) {
     seenTrial.current = trial;
     active = filters.filter((f) => {
       const stage = shown?.result.stages.find((s) => s.name === f.clause.stage);
-      if (!stage || "record" in f.clause) return false;
+      // Its reasons are numbered anew in every run.
+      if (!stage || "record" in f.clause || "lost" in f.clause) return false;
       const { clause } = f;
+      // The same value of another field is another group.
+      if ("group" in clause && keyOf(seenKeys.current, clause.stage)?.fields.join("\0") !== keyOf(correlation, clause.stage)?.fields.join("\0")) return false;
       if ("journey" in clause) return !!shown?.result.journeys?.list.some((j) => j.key === clause.journey);
-      return fits(clause, stage);
+      return fits(clause, stage, correlation);
     });
+    seenKeys.current = correlation;
   }
   useEffect(() => {
     if (active !== filters) setFilters(active);
@@ -383,6 +392,18 @@ export function Workbench({
   const follows = active.some((f) => "record" in f.clause);
   const followed = useAnswer<Followed[]>(host, opened, follows ? trial : undefined, "follow", only, start);
   const trail = useMemo(() => (follows && followed.current && followed.value ? new Map(followed.value.map((f) => [f.stage, f])) : undefined), [follows, followed.current, followed.value]);
+  const groups = trial && correlation && !failure ? { host, opened, trial, all: correlation, gone: start } : undefined;
+  const theGroup = groupOf(correlation, active);
+  /** One group among thousands is shown as if there were no other records, which would hide it. */
+  const lone = !!theGroup && filtered && correlation!.sources.reduce((n, s) => n + s.records, 0) > FEW;
+  const drawn = useMemo(() => {
+    if (!lone || !stages) return { counted, journeys };
+    const own = alone(stages, journeys);
+    return { counted: new Map(own.stages.map((s) => [s.name, s])), journeys: own.journeys };
+  }, [lone, stages, counted, journeys]);
+  const groupsHere = groups && stage && here && !stale && [...origins(counted, stage.name)].some((s) => keyOf(correlation, s)) ? groups : undefined;
+  // How many failed is known only where every source tells it.
+  const failedAll = correlation && result?.stages.every((s) => s.kind !== "source" || s.supply || keyOf(correlation, s.name)) ? correlation.sources.reduce((n, s) => n + s.failed, 0) : undefined;
   // The saved version on the same data, to say how many records each step had.
   const saw = dirty && !stale && !filtered && !failure && !runs.base?.failure ? runs.base : undefined;
   const before = useMemo(() => saw && new Map(saw.stages.map((s) => [s.name, s.out])), [saw]);
@@ -390,7 +411,7 @@ export function Workbench({
   const headline = (() => {
     // The numbers of another version are no result of this one.
     if (stale || !result?.ends || !stages) return;
-    if (!filtered) return whole(result.ends, stages);
+    if (!filtered) return whole(result.ends, stages, failedAll);
     if (some === 0) return "No records fit";
     const those = some ? `The ${some === 1 ? "record" : `${count(some)} records`} you chose` : "Only the records you chose";
     if (!journeys) return those;
@@ -449,7 +470,7 @@ export function Workbench({
   };
   /** Those of a saved view, without what the pipeline has no place for any more. */
   const conditions = (wanted: Filter[]) => {
-    const stand = wanted.filter((f) => shown?.result.stages.some((s) => s.name === f.clause.stage && fits(f.clause, s)));
+    const stand = wanted.filter((f) => shown?.result.stages.some((s) => s.name === f.clause.stage && fits(f.clause, s, correlation)));
     const lost = wanted.filter((f) => !stand.includes(f));
     setSaid(lost.length ? `This view also asks for ${list(lost.map((f) => f.label))}, which this pipeline does not have any more.` : "");
     setFilters(stand);
@@ -461,6 +482,14 @@ export function Workbench({
     if (f.clause.stage !== stage?.name) select(f.clause.stage);
     setPart("records");
     if (view === "rejected" || view === "changes") setView("steps");
+  };
+  /** Show a correlation group or a reason for losing some, or let it go. */
+  const pickGroup = (f: Filter, step?: string) => {
+    setSaid("");
+    if (view === "rejected" || view === "changes") setView("steps");
+    if (active.length === 1 && active[0].id === f.id) return setFilters([]);
+    setFilters([f]);
+    if (step && pipeline?.stages.some((s) => s.name === step)) select(step);
   };
   /** Choose one of the numbers of a step, or let it go. */
   const pickOutcome = (s: Stage, key: string) => {
@@ -613,13 +642,14 @@ export function Workbench({
     <section className="details" aria-label="Details">
       <Tabs
         label="What to show of this step"
-        value={part}
+        value={part === "groups" && !groupsHere ? "records" : part}
         onChange={(next) => {
           setSelected(stage.name);
           setPart(next);
         }}
         options={[
           ["records", "Records"],
+          ...(groupsHere ? [["groups", "Correlation groups"] as const] : []),
           ["fields", "Fields"],
           ["form", "Form"],
         ]}
@@ -677,6 +707,7 @@ export function Workbench({
             schemas={schemas}
             folder={opened.workspace_folder}
             shared={shared}
+            groups={shown && trial ? { host, opened, trial, all: correlation ?? { sources: [], causes: [] }, gone: start } : undefined}
             onYaml={() => {
               setView("yaml");
               setJump((n) => n + 1);
@@ -687,6 +718,8 @@ export function Workbench({
         )
       ) : part === "fields" ? (
         <FieldsLens stage={stage} counted={here} stale={stale} view={lines} fieldsOf={fieldsOf} onSelect={select} pipeline={pipeline} pin={pin} path={path} channel={channel.chosen?.id} onPin={follow} named={names(true)} />
+      ) : part === "groups" && groupsHere ? (
+        <GroupsAt key={`${trial} ${stage.name}`} asked={groupsHere} stage={stage.name} meet={meeting(correlation, stages ?? [], stage.name)} filters={active} onPick={(f) => pickGroup(f)} />
       ) : here && shown ? (
         <Records
           key={stage.name}
@@ -706,6 +739,7 @@ export function Workbench({
           table={table}
           held={held}
           onHold={setHeld}
+          onGroup={(f) => pickGroup(f)}
           onConditions={conditions}
           onFix={() => {
             landing.current = "form";
@@ -907,6 +941,9 @@ export function Workbench({
               <JourneyBar journeys={some === 0 ? { ...journeys, list: journeys.list.map((j) => ({ ...j, shown: 0 })) } : journeys} records={result?.ends?.records ?? 0} told={told} filtered={filtered} copies={copies} picked={picked} onPick={journey} />
             )}
             {stages && !journeys && !failure && !broken && !withheld && (view === "steps" || view === "graph" || view === "holo") && <p className="hint more">The journeys of these records take too much room to list.</p>}
+            {groups && !stale && !broken && (view === "steps" || view === "graph" || view === "holo") && (
+              <Overview key={trial} asked={groups} filters={active} group={theGroup} onPick={pickGroup} onLost={() => setView("rejected")} />
+            )}
             <div className="choosing">
               {listing && shown && (
                 <Choice filters={active} stages={fitting?.stages} copies={copies} failed={!!failure} hint={!broken && (!failure || [...counted.values()].some((c) => c.outcomes.some((o) => o.total))) && !withheld && view !== "yaml"} onRemove={toggle} onClear={() => setFilters([])} />
@@ -1026,6 +1063,9 @@ export function Workbench({
                   trial={listed}
                   totals={withheld ? undefined : shown?.result}
                   editable={editable}
+                  groups={withheld ? undefined : groups}
+                  chosen={active.length === 1 ? active[0] : undefined}
+                  onGroup={pickGroup}
                   stale={stale && !withheld}
                   following={active.length > 0}
                   gone={runs.start}
@@ -1046,7 +1086,8 @@ export function Workbench({
                 <main aria-label="Steps">
                   <Graph
                     pipeline={pipeline}
-                    counted={reached}
+                    counted={lone ? drawn.counted : reached}
+                    correlation={correlation}
                     filtered={filtered}
                     stale={stale && !!shown}
                     failure={failure}
@@ -1071,8 +1112,8 @@ export function Workbench({
                   <Suspense fallback={<p className="empty">Drawing the steps</p>}>
                     <Holo
                       pipeline={pipeline}
-                      counted={reached}
-                      journeys={journeys}
+                      counted={lone ? drawn.counted : reached}
+                      journeys={drawn.journeys}
                       before={saw}
                       filtered={filtered}
                       stale={stale && !!shown}
@@ -1117,8 +1158,10 @@ export function Workbench({
               <main aria-label="Steps">
                 <Steps
                   pipeline={pipeline}
-                  counted={counted}
-                  journeys={journeys}
+                  counted={drawn.counted}
+                  journeys={drawn.journeys}
+                  correlation={correlation}
+                  group={filtered ? theGroup : undefined}
                   filtered={filtered}
                   stale={stale && !!shown}
                   testing={run.state === "running"}

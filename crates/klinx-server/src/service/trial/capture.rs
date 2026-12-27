@@ -3,14 +3,17 @@
 //! Every distinct value is stored once and each column is a list of value
 //! numbers. A field that passes unchanged through ten stages therefore costs
 //! ten small lists and one copy of its text.
-use crate::compile::trial::{Input, Kind, Leaves, ORIGIN, ROW, Report, Stage, State, Stop};
+use crate::compile::trial::{Input, Key, Kind, Leaves, ORIGIN, ROW, Report, Stage, State, Stop};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+mod correlation;
 mod examples;
 mod journeys;
+use correlation::Correlation;
+pub(super) use correlation::Wanted;
 use journeys::{Ends, Journeys};
 
 const NONE: u32 = u32::MAX;
@@ -155,6 +158,8 @@ struct Event {
     outcome: u32,
     /// The event at an earlier stage that this record came from.
     parent: Parent,
+    /// A run withholds it here, for the failure of another record or its own.
+    held: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -172,7 +177,7 @@ const UNKNOWN: Parent = Parent {
 struct Outcome {
     key: String,
     /// `read`, `passed`, `to`, `matched`, `unmatched`, `left_out`,
-    /// `stopped`, `groups` or `written`.
+    /// `stopped`, `groups`, `written` or `held`.
     kind: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     port: Option<String>,
@@ -190,7 +195,7 @@ impl Outcome {
     fn trouble(&self) -> u8 {
         match self.kind {
             "stopped" => 2,
-            "unmatched" => 1,
+            "unmatched" | "held" => 1,
             _ => 0,
         }
     }
@@ -215,6 +220,8 @@ struct Level {
     stops: HashMap<u32, u32>,
 }
 
+/// The engine held a record back with another one of its correlation group.
+const CORRELATED: &str = "correlated";
 /// The engine could not work out the total of a group.
 const UNSETTLED: &str = "aggregate_finalize";
 
@@ -254,6 +261,9 @@ pub(super) struct Capture {
     ends: Option<Ends>,
     /// Stages whose records are only looked up.
     supply: Vec<bool>,
+    /// How far along the pipeline each stage is.
+    place: Vec<usize>,
+    correlation: Option<Correlation>,
     /// The calls of shared steps, by the names of the calls around them and
     /// their own. Each is a run of its own.
     within: Vec<(Vec<String>, Self)>,
@@ -296,6 +306,11 @@ enum Test {
     /// Records that start here and went this way.
     Journey(String),
     Record(u32),
+    /// Records of the correlation group of this source with these values.
+    Group(Vec<String>),
+    /// Records of the correlation groups of this source that are lost for this
+    /// kind of failure, as `errors` numbers them.
+    Lost(u32),
     Field {
         name: String,
         op: Op,
@@ -491,7 +506,10 @@ impl Capture {
             left: limit,
         };
         let mut stops: HashMap<String, HashMap<u64, Vec<u32>>> = HashMap::new();
-        for (index, stop) in report.stops.iter().enumerate() {
+        // One that was held back did not end at the stage it is reported for. It
+        // went on to an output like any other.
+        let ended = |(_, stop): &(usize, &Stop)| stop.reason != CORRELATED;
+        for (index, stop) in report.stops.iter().enumerate().filter(ended) {
             // A record that reaches a split always leaves it unless it failed
             // there. Offering a failure to every split therefore explains
             // only the one where it happened.
@@ -544,10 +562,12 @@ impl Capture {
                 .stages
                 .iter()
                 .find(|s| s.kind == Kind::Source && s.outputs.iter().any(|o| o.table == Some(at)));
-            let rejected =
-                report.stops.iter().enumerate().filter(|(_, stop)| {
-                    source.is_some_and(|s| stop.stage.as_ref() == Some(&s.name))
-                });
+            let rejected = report
+                .stops
+                .iter()
+                .enumerate()
+                .filter(ended)
+                .filter(|(_, stop)| source.is_some_and(|s| stop.stage.as_ref() == Some(&s.name)));
             for (at, stop) in rejected {
                 let mut record = named(stop);
                 // The error output does not tell a blank value from none.
@@ -610,8 +630,14 @@ impl Capture {
             journeys: None,
             ends: None,
             supply: vec![],
+            place: vec![],
+            correlation: None,
             within: vec![],
         };
+        let mut withheld: Vec<HashSet<u32>> = vec![HashSet::new(); capture.tables.len()];
+        for (table, rows) in withheld.iter_mut().zip(std::mem::take(&mut report.held)) {
+            table.extend(rows);
+        }
         // A draft that fails for it fails every time.
         if capture.failure.is_none() && capture.stops.iter().any(|s| s.reason == UNSETTLED) {
             capture.varies = Some(Varies::Total);
@@ -635,8 +661,13 @@ impl Capture {
                 {
                     continue;
                 }
-                let mut level =
-                    capture.level(stage, &built, &names, stops.get(stage.name.as_str()));
+                let mut level = capture.level(
+                    stage,
+                    &built,
+                    &names,
+                    stops.get(stage.name.as_str()),
+                    &withheld,
+                );
                 let before = |i: &Input| built[names[&i.stage]].as_ref();
                 // A looked-up row counts as well: it decides what matches.
                 level.varies = stage.inputs.iter().find_map(|i| before(i)?.varies);
@@ -674,13 +705,44 @@ impl Capture {
                 capture.spots.entry(*stop).or_insert((at as u32, *event));
             }
         }
-        capture.supply = journeys::supply(&capture, &capture.order());
+        let order = capture.order();
+        capture.supply = journeys::supply(&capture, &order);
+        capture.place = vec![0; capture.levels.len()];
+        for (place, at) in order.into_iter().enumerate() {
+            capture.place[at] = place;
+        }
+        // The counts are worth showing without them.
+        capture.correlation =
+            Correlation::new(&capture, &report.keys).filter(|c| c.weight() <= left);
+        left -= (capture.correlation.as_ref()).map_or(0, Correlation::weight);
+        capture.trace_held();
         if capture.failure.is_none() && !capture.together {
             capture.ends = Some(Ends::new(&capture));
         }
         // The run is worth showing without them.
         capture.journeys = Journeys::new(&capture).filter(|j| j.weight() <= left);
         Ok(capture)
+    }
+
+    /// Say where each record that was held back is, which its error does not.
+    fn trace_held(&mut self) {
+        let held = |s: &Stop| s.reason == CORRELATED;
+        let places: HashMap<_, _> = (self.stops.iter().filter(|s| held(s)))
+            .map(|s| s.origin.clone())
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .filter_map(|name| {
+                let at = self.find(&name)?;
+                Some((name, (at as u32, self.by_row(at)?)))
+            })
+            .collect();
+        for (index, stop) in self.stops.iter().enumerate().filter(|(_, s)| held(s)) {
+            if let Some((at, rows)) = places.get(&stop.origin)
+                && let Some(event) = rows.get(&stop.row)
+            {
+                self.spots.insert(index as u32, (*at, *event));
+            }
+        }
     }
 
     /// Whether a total could not be worked out. The engine then drops that
@@ -715,6 +777,7 @@ impl Capture {
         built: &[Option<Level>],
         names: &HashMap<String, usize>,
         stops: Rejected<'_>,
+        withheld: &[HashSet<u32>],
     ) -> Level {
         // Everything that arrived, except rows only used to look things up.
         let mut arrived: Vec<Parent> = vec![];
@@ -786,6 +849,7 @@ impl Capture {
             let mut reasons = BTreeMap::new();
             let mut told = HashSet::new();
             let mut unsorted = None;
+            let mut back = None;
             for parent in &arrived {
                 if let Some(event) = source(parent) {
                     // Writing can fail as well.
@@ -809,6 +873,13 @@ impl Capture {
                                 level.outcomes.len() as u32 - 1
                             })
                         }
+                        Fate::Unnamed if event.held => *back.get_or_insert_with(|| {
+                            level.outcomes.push(Outcome {
+                                ends: true,
+                                ..plain("held", "held")
+                            });
+                            level.outcomes.len() as u32 - 1
+                        }),
                         Fate::Unnamed => 0,
                         Fate::Unclear => {
                             level.seen = false;
@@ -877,6 +948,7 @@ impl Capture {
                     row: i as u32,
                     outcome,
                     parent,
+                    held: withheld[at].contains(&(i as u32)),
                 });
             }
         }
@@ -1000,6 +1072,7 @@ impl Capture {
                 row: (good + i) as u32,
                 outcome,
                 parent: UNKNOWN,
+                held: false,
             });
         }
         level
@@ -1284,6 +1357,14 @@ impl Capture {
                 .collect();
             match &clause.test {
                 Test::Record(row) => *marks[at].get_mut(*row as usize)? = true,
+                Test::Group(values) => {
+                    let known = self.correlation.as_ref()?;
+                    known.mark(self, at, values, &mut marks[at])?;
+                }
+                Test::Lost(kind) => {
+                    let known = self.correlation.as_ref()?;
+                    known.mark_lost(self, at, *kind, &mut marks[at])?;
+                }
                 Test::Journey(key) => {
                     let journeys = self.journeys.as_ref()?;
                     journeys.mark(at, key, &mut marks[at])?;
@@ -1536,18 +1617,25 @@ impl Capture {
                     count.0 += 1;
                     count.1 += u64::from(marks.as_ref().is_none_or(|m| m[at][i]));
                 }
+                let chosen = |at: usize, i: usize| marks.as_ref().is_none_or(|m| m[at][i]);
+                let (held, counted) = (self.correlation.as_ref())
+                    .map_or_else(Default::default, |c| c.count(level, at, chosen));
                 let outcomes: Vec<_> = level
                     .outcomes
                     .iter()
                     .zip(&counts)
                     .zip(&listed)
-                    .map(|((outcome, (total, shown)), listed)| {
+                    .enumerate()
+                    .map(|(of, ((outcome, (total, shown)), listed))| {
                         let mut value = json!(outcome);
                         if outcome.kind == "stopped" {
                             value["listed"] = json!(listed);
                         }
                         value["total"] = json!(total);
                         value["shown"] = json!(shown);
+                        if let Some(held) = held.get(of).filter(|held| **held > 0) {
+                            value["held"] = json!(held);
+                        }
                         value
                     })
                     .collect();
@@ -1583,13 +1671,15 @@ impl Capture {
                     "followed": !lost[at],
                     "supply": self.supply.get(at), "unsaid": level.unsaid(),
                     "state": level.stage.state, "mixed": level.stage.mixed(),
+                    "counts_held": counted,
                 })
             })
             .collect();
         let journeys = (self.journeys.as_ref()).map(|j| j.answer(self, marks.as_ref(), &lost));
         Some(
             json!({"stages": stages, "failure": self.failure, "journeys": journeys, "ends": self.ends,
-            "varies": self.varies, "errors": self.stops.len()}),
+            "varies": self.varies, "errors": self.stops.len(),
+            "correlation": self.correlation.as_ref().map(|c| c.summary(self))}),
         )
     }
 
@@ -1702,6 +1792,11 @@ impl Capture {
             value["detail"] = json!(stop.detail);
             value["listed"] = json!(self.listed(stop));
         }
+        if let Some(known) = &self.correlation
+            && let Some(at) = self.find(&level.stage.name)
+        {
+            known.describe(self, at, id, &mut value);
+        }
         value
     }
 
@@ -1800,7 +1895,8 @@ impl Capture {
         let stops: usize = self.stops.iter().map(weight).sum();
         let journeys = self.journeys.as_ref().map_or(0, Journeys::weight);
         let within: usize = self.within.iter().map(|(_, call)| call.size()).sum();
-        text + columns + events + stops + journeys + within
+        let correlation = self.correlation.as_ref().map_or(0, Correlation::weight);
+        text + columns + events + stops + journeys + within + correlation
     }
 
     /// The field that sorts these records into the fewest groups. Fields with

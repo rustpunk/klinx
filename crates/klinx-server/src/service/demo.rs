@@ -42,6 +42,7 @@ const EXAMPLES: &[(&str, &str)] = examples![
     "accounts.yaml",
     "payments.yaml",
     "till.yaml",
+    "weekly_pay.yaml",
     "compositions/clean_names.comp.yaml",
     "compositions/validate_email.comp.yaml",
     "compositions/shipping_cost.comp.yaml",
@@ -86,6 +87,8 @@ pub(super) fn data(path: &str, stage: &str) -> Option<(&'static str, &'static st
         ("accounts.yaml", "accounts") => file!("accounts.dat"),
         ("payments.yaml", "payments") => file!("payments.dat"),
         ("till.yaml", "till") => file!("till.csv"),
+        ("weekly_pay.yaml", "time_entries") => file!("time_entries.csv"),
+        ("weekly_pay.yaml", "expenses") => file!("expenses.csv"),
         _ => return None,
     })
 }

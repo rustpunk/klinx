@@ -41,6 +41,7 @@ class CountsWidget extends WidgetType {
       const part = document.createElement("span");
       const { n: number, says, rest } = tally(o, this.stage, true, this.copies);
       if (isProblem(o) && o.shown) part.className = "bad";
+      if (o.kind === "held") part.className = "held";
       const n = document.createElement("strong");
       n.textContent = number;
       part.append(n, ` ${says}${rest && `, ${rest}`}`);

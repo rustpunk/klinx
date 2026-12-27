@@ -1,4 +1,5 @@
 use super::*;
+mod correlation;
 mod shared;
 use crate::compile::trial::{
     MAX_RECORDS, Pass, Refusal, Request, Unfit, Upload, conduct, evaluate_within,
@@ -729,6 +730,8 @@ fn records_that_share_no_fields_cannot_use_up_memory() {
             by_time: false,
             failure: None,
             within: vec![],
+            keys: vec![],
+            held: vec![],
         };
         Capture::within(4 << 20, report, rows.as_bytes()).err()
     };
@@ -746,7 +749,7 @@ fn a_kept_run_never_exceeds_the_limit_for_one() {
 
 /// Shipments where one failure rejects every record of the same parcel.
 #[test]
-fn records_rejected_together_are_reported_and_not_miscounted() {
+fn records_rejected_together_are_listed_and_counted() {
     let text = listed(&pipeline(&format!(
         "{}{}{}",
         source("scans", &[("parcel", "string"), ("at", "string")]).replace(
@@ -762,21 +765,35 @@ fn records_rejected_together_are_reported_and_not_miscounted() {
     let unlisted = pipeline(text.split_once("nodes:\n").unwrap().1);
     for (draft, path) in [(&text, json!("./errors.csv")), (&unlisted, Value::Null)] {
         let capture = attempt(draft, &bad).unwrap();
-        let why = capture.withheld().unwrap();
-        assert_eq!(why["rejected"], 2);
-        assert_eq!(why["first"]["stage"], "dated");
-        assert_eq!(why["first"]["row"], 2);
-        assert_eq!(why["first"]["value"], "later");
+        assert!(capture.withheld().is_none());
+        is(
+            &capture.summary(&[]).unwrap(),
+            "out",
+            &[("written", 1), ("held", 1)],
+        );
         let all = capture.errors(None, 0, 9).unwrap();
         assert_eq!(all["files"], json!([{"path": path, "rows": 2}]));
         assert_eq!((&all["all"], &all["own"]), (&json!(2), &json!(1)));
         let rows = all["rows"].as_array().unwrap();
         let along = rows.iter().find(|r| r["own"] == false).unwrap();
         assert_eq!(along["reason"], "correlated");
-        assert_eq!((&along["row"], &along["at"]), (&json!(1), &Value::Null));
+        assert_eq!(along["row"], 1);
+        assert_eq!(along["at"], json!({"stage": "scans", "record": 0}));
         assert_eq!(all["fields"][0], "parcel");
         assert_eq!(along["cells"][0], "A");
     }
+
+    // A group that is too large is lost for a reason that no record of it has.
+    let small = text.replace(
+        "strategy: continue,",
+        "strategy: continue, max_group_buffer: 1,",
+    );
+    let why = attempt(&small, &bad).unwrap().withheld().unwrap();
+    assert_eq!(why["first"]["stage"], "dated");
+    assert_eq!(
+        (&why["first"]["row"], &why["first"]["value"]),
+        (&json!(2), &json!("later"))
+    );
 
     let good = "parcel,at\nA,2026-01-01\nA,2026-01-03\nB,2026-01-02\n";
     let all = run(&text, &[("scans", good)]).summary(&[]).unwrap();
@@ -1399,8 +1416,16 @@ fn a_run_that_did_not_finish_is_never_read_as_an_empty_one() {
         seen.push(pass);
         real(&text, pass)
     });
-    assert_eq!(seen, passes);
-    assert_eq!(whole.unwrap().unwrap().0.stops.len(), 2);
+    assert_eq!(seen[..3], passes);
+    assert_eq!(seen[3..], [Pass::Reached]);
+    let whole = whole.unwrap().unwrap().0;
+    assert_eq!((whole.stops.len(), whole.together), (2, false));
+    // Without the last one it is only not known how far the others came.
+    let short = conduct(|pass| match pass {
+        Pass::Reached => Err(std::io::Error::other("stopped")),
+        _ => real(&text, pass),
+    });
+    assert!(short.unwrap().unwrap().0.together);
     for stopped in passes {
         let refused = conduct(|pass| {
             if pass == stopped {
@@ -1479,17 +1504,17 @@ fn a_run_that_fails_is_never_shown_as_one_that_finishes() {
     let same: fn(String) -> String = |draft| draft;
     for (shape, limits) in [(same, limits), (typed, limits), (typed, types)] {
         let fine = attempt(&shape(handled(free)), &data).unwrap();
-        let fine = fine.withheld().unwrap();
-        assert_eq!(fine["failure"], Value::Null);
+        assert!(fine.withheld().is_none() && fine.failure.is_none());
+        let fine = fine.errors(None, 0, 9).unwrap();
         let capture = attempt(&shape(handled(limits)), &data).unwrap();
         let why = capture.withheld().unwrap();
         assert!(why["failure"].is_string(), "{limits}: {why}");
         // The limit must not shorten the list either.
-        assert_eq!(why["rejected"], fine["rejected"], "{limits}");
+        assert_eq!(why["rejected"], fine["all"], "{limits}");
         let all = capture.errors(None, 0, 9).unwrap();
         assert_eq!(
             (&all["all"], &all["failure"]),
-            (&fine["rejected"], &why["failure"])
+            (&fine["all"], &why["failure"])
         );
     }
 }
@@ -3130,14 +3155,13 @@ fn what_a_run_rejects_is_not_called_final_when_it_goes_by_an_order() {
     let limit = |text: String| text.replace("errors.csv }", "errors.csv, max_rate: 0.9 }");
     let limited = run(&limit(text(&plain, "")), &inputs);
     assert_eq!(limited.summary(&[]).unwrap()["varies"], "order");
-    // Stages are not counted here, but the reply still has to say it.
     let grouped = plain.replace("      schema:", "      correlation_key: k\n      schema:");
-    let withheld = |rule: &str| {
+    let rejected = |rule: &str| {
         let capture = run(&text(&grouped, rule), &inputs);
-        capture.withheld().expect("records were withheld")["varies"].clone()
+        capture.errors(None, 0, 9).unwrap()["varies"].clone()
     };
-    assert_eq!(withheld(once), "order");
-    assert_eq!(withheld(""), Value::Null);
+    assert_eq!(rejected(once), "order");
+    assert_eq!(rejected(""), Value::Null);
     // Rows of one group that do not follow each other count as two groups.
     let split = |policy: &str| {
         let nodes = [

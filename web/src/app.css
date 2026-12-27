@@ -18,6 +18,8 @@ strong { font-weight: 600; }
 .code { font-family: var(--mono); font-size: 13px; }
 .wrap { overflow-wrap: anywhere; }
 .grow { flex: 1; min-width: 0; }
+/* Beside a narrow list of buttons it takes a line of its own. */
+.shown-part { flex-basis: max-content; }
 .hint { color: var(--text-2); font-weight: 400; }
 .files { margin: 0; padding: 0; list-style: none; overflow-wrap: anywhere; }
 .problem-text { color: var(--problem-text); }
@@ -663,7 +665,8 @@ input.places { width: 90px; }
 .grid tbody tr:last-child td { border-bottom: 0; }
 .grid thead th { position: sticky; top: 0; z-index: 2; padding: 6px 12px; vertical-align: top; border-bottom: 1px solid var(--control-line); }
 .grid td { position: relative; cursor: default; }
-.grid .nr { position: sticky; left: 0; z-index: 1; width: 68px; min-width: 68px; max-width: 68px; color: var(--text-2); }
+/* Wide enough for the longest number and a mark, so that no number is cut off. */
+.grid .nr { --wide: max(68px, calc(46px + var(--digits, 0) * 1ch)); position: sticky; left: 0; z-index: 1; width: var(--wide); min-width: var(--wide); max-width: var(--wide); color: var(--text-2); }
 .grid .stays { position: sticky; z-index: 1; }
 .grid .edge { box-shadow: 1px 0 0 var(--control-line); }
 .grid thead :is(.nr, .stays) { z-index: 3; }
@@ -847,7 +850,7 @@ table.fields { font-size: 13px; line-height: 20px; }
 table.fields :is(th, td) { padding-inline: 12px; }
 table.fields tbody th small { margin-left: 8px; font: 13px/20px var(--sans); }
 @media (max-width: 620px) {
-  .grid .nr { width: 52px; min-width: 52px; max-width: 52px; padding-inline: 8px; }
+  .grid .nr { --wide: max(52px, calc(38px + var(--digits, 0) * 1ch)); padding-inline: 8px; }
   .grid .cross { margin-right: 3px; }
   /* What stays at the left leaves room for the rest. The value is told in full below. */
   .grid [data-pin] { max-width: 40vw; }

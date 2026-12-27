@@ -464,6 +464,8 @@ impl Heard {
             by_time: whole.by_time,
             failure: None,
             within: vec![],
+            keys: vec![],
+            held: vec![],
         };
         (Within { calls, report }, tables)
     }

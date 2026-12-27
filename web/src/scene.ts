@@ -27,7 +27,7 @@ export type Ledge = { x: number; y: number; z: number; long: number; wide: numbe
 export type Colours = { ground: number[]; hot: number[]; tones: number[][] };
 export type Scene = ReturnType<typeof scene>;
 
-const KIND = { block: 0, stream: 0, frame: 1, broken: 3, failed: 4 };
+const KIND = { block: 0, stream: 0, frame: 1, broken: 3, failed: 4, held: 5 };
 const MOVES = ["x0", "x1", "z0", "z1", "y0", "y1", "h0", "h1", "width"] as const;
 /** How bright records are that were not chosen. */
 const FAINT = 0.2;
@@ -70,7 +70,7 @@ void main() {
 }`;
 const LIGHT = `${SHARED}
 in vec3 vPlace, vNormal; in vec2 vSide; flat in vec4 vLook, vSize; out vec4 o;
-uniform vec3 uTones[10]; uniform vec3 uHot; uniform float uRow, uDot;
+uniform vec3 uTones[11]; uniform vec3 uHot; uniform float uRow, uDot;
 float hash(vec3 p) { p = fract(p * .3183 + .1); p *= 17.; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
 void main() {
   int tone = int(vLook.x + .5); bool frame = vSize.z > .5, stream = vSize.w > .5;
@@ -84,6 +84,8 @@ void main() {
   // Broken lines where nothing is known to have happened.
   bool broken = vSize.z > 2.5 && vSize.z < 3.5;
   if (broken) line *= .3 + 1.3 * step(.5, fract((vPlace.x + vPlace.y + vPlace.z) * 5.));
+  // Hollow, but bright: records that are held back with one that failed.
+  if (vSize.z > 4.5) { float h = line * 2.2 + .16 + top * .16 + vLook.z * .25; o = vec4(c * h * lit, clamp(.3 + line * .7, 0., 1.) * mix(.3, 1., lit)); return; }
   if (frame) { bool failed = vSize.z > 3.5; float f = (line * (failed ? 1.6 : broken ? .8 : .34) + (failed ? .12 : .012) + top * .02) * lit + line * vLook.z * .5; o = vec4(c * f, f * .5); return; }
   float a = .5; vec3 light;
   // With few records each is a layer of its own, with several rows of dots.
@@ -109,9 +111,9 @@ void main() {
 }`;
 // The copy that is blurred into the glow needs the light only, not the dots.
 const HALO = `${SHARED}
-in vec3 vPlace, vNormal; in vec2 vSide; flat in vec4 vLook, vSize; out vec4 o; uniform vec3 uTones[10];
+in vec3 vPlace, vNormal; in vec2 vSide; flat in vec4 vLook, vSize; out vec4 o; uniform vec3 uTones[11];
 void main() {
-  int tone = int(vLook.x + .5); if (vSize.z > .5) { if (vSize.z < 2.5) discard; o = vec4(uTones[tone] * .06 * vLook.y, .03); return; }
+  int tone = int(vLook.x + .5); if (vSize.z > .5) { if (vSize.z < 2.5) discard; o = vec4(uTones[tone] * (vSize.z > 4.5 ? .16 : .06) * vLook.y, .03); return; }
   float top = smoothstep(.5, .95, normalize(vNormal).y);
   float k = vSize.w > .5 ? .09 + top * .1 : (.22 + top * .22) * mix(.42, 1.08, smoothstep(0., .9, vPlace.y / vSize.y));
   if (tone >= 8) k = .68;
