@@ -15,7 +15,7 @@ import { settle, shadow } from "./tags";
 import type { Tag } from "./tags";
 import { typeOf, broke, count, doubled, doubt, list, outcome, tally } from "./words";
 
-const COLOURS = ["--light", "--light-1", "--light-2", "--light-3", "--light-4", "--light-5", "--light-side", "--light-out", "--light-unmatched", "--light-stopped"];
+const COLOURS = ["--light", "--light-1", "--light-2", "--light-3", "--light-4", "--light-5", "--light-side", "--light-out", "--light-unmatched", "--light-stopped", "--light-held"];
 /** Below this width there is room for fewer names, and long pipelines may run downwards. */
 const NARROW = 720;
 const SIDES: { wide: Side; tall: Side } = { wide: { around: -0.3, tilt: 0.72 }, tall: { around: 1.42, tilt: 1.2 } };
@@ -457,7 +457,7 @@ export default function Holo({
     const r = s.records;
     const place = s.to ? `from ${s.step} to ${s.to}` : `at ${s.step}`;
     if (!r) return s.to ? `${s.step} to ${s.to}` : s.step;
-    const n = filtered ? `${count(r.shown)} of ${count(r.total)}` : count(r.total);
+    const n = filtered && r.shown !== r.total ? `${count(r.shown)} of ${count(r.total)}` : count(r.total);
     const kind = s.outcome ? ways.find((w) => w.stage.name === s.step && w.outcome.key === s.outcome)?.says : s.tone === TONE.unmatched ? "without a match" : s.tone >= TONE.branch && s.tone < TONE.branch + BRANCHES ? list([...new Set(ways.filter((w) => w.tone === s.tone && w.outcome.port).map((w) => w.outcome.port!))].slice(0, 3), "or") : "";
     return `${n} ${kind || (r.total === 1 ? "record" : "records")} ${place}`;
   };
@@ -602,7 +602,7 @@ export default function Holo({
                   {known && c && (
                     <strong>
                       {doubt(c) && <span aria-hidden="true">≈ </span>}
-                      <Counting>{filtered && c.followed !== false ? `${count(shown)} of ${count(n)}` : count(n)}</Counting>
+                      <Counting>{filtered && c.followed !== false && shown !== n ? `${count(shown)} of ${count(n)}` : count(n)}</Counting>
                     </strong>
                   )}
                   {by !== 0 && <em>{by > 0 ? "+" : "−"}{count(Math.abs(by))}</em>}
@@ -620,7 +620,7 @@ export default function Holo({
                     <strong>{w.text.n}</strong> <span>{w.says}</span>
                     <span className="visually-hidden"> at {s.name}</span>
                   </>,
-                  w.tone === TONE.stopped ? "wrong" : w.tone === TONE.unmatched ? "unmatched" : "",
+                  w.tone === TONE.held ? "held" : w.tone === TONE.stopped ? "wrong" : w.tone === TONE.unmatched ? "unmatched" : "",
                   picked?.stage === s.name && picked.outcome === w.outcome.key,
                 ),
               ),
@@ -641,7 +641,7 @@ export default function Holo({
         <div role="group" aria-label="Where records went" className="ways">
           {key.map((w) => (
             <button key={`${w.stage.name} ${w.outcome.key}`} aria-pressed={picked?.stage === w.stage.name && picked.outcome === w.outcome.key} onClick={() => onOutcome(w.stage, w.outcome.key)}>
-              <i style={{ background: `var(${COLOURS[w.tone]})` }} />
+              <i className={w.tone === TONE.held ? "held" : ""} style={w.tone === TONE.held ? undefined : { background: `var(${COLOURS[w.tone]})` }} />
               <span>
                 <strong>{w.text.n}</strong> {w.says} <small>at {w.stage.name}</small>
               </span>

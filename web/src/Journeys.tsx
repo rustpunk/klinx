@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { Journeys } from "./api";
+import { BadMark, HeldMark } from "./Correlation";
 import { Counting } from "./motion";
 import { fits, pointing, usePointed } from "./pointed";
 import { count } from "./words";
@@ -33,10 +34,13 @@ export function JourneyBar({
   // Problems keep a place among the first, however few records they are.
   const order = told.map((_, i) => i);
   const bad = order.filter((i) => told[i].bad);
-  const good = order.filter((i) => !told[i].bad);
-  const room = Math.min(bad.length, SHOWN - Math.min(good.length, 2));
-  const first = [...good.slice(0, SHOWN - room), ...bad.slice(0, room)];
-  const visible = [...good, ...bad].filter((i) => all || first.includes(i) || journeys.list[i].key === picked);
+  const held = order.filter((i) => told[i].held);
+  const good = order.filter((i) => !told[i].bad && !told[i].held);
+  // What was lost keeps some of its own places from what failed.
+  const lost = [...bad.slice(0, Math.max(2, SHOWN - 2 - held.length)), ...held, ...bad.slice(Math.max(2, SHOWN - 2 - held.length))];
+  const room = Math.min(lost.length, SHOWN - Math.min(good.length, 2));
+  const first = [...good.slice(0, SHOWN - room), ...lost.slice(0, room)];
+  const visible = [...good, ...bad, ...held].filter((i) => all || first.includes(i) || journeys.list[i].key === picked);
   // Only two lines of it are shown, so what few of the others say comes first.
   const apart = (i: number) => {
     const parts = told[i].where.split(", ");
@@ -63,7 +67,7 @@ export function JourneyBar({
         </li>
         {visible.map((i) => {
           const { key, start, count: n, shown, way } = journeys.list[i];
-          const { what, bad } = told[i];
+          const { what, bad, held } = told[i];
           const where = apart(i);
           const others = filtered && shown !== null ? n - shown : 0;
           // Only those that a source read are a part of all records. Rows of
@@ -72,7 +76,7 @@ export function JourneyBar({
           const width = (part: number) => (part ? `max(2px, ${(part / Math.max(records, 1)) * 100}%)` : 0);
           return (
             <li key={key} className={near && !fits(pointed, journeys.list[i]) ? "aside" : ""} {...pointing({ journey: key })}>
-              <button aria-pressed={key === picked} className={`${bad ? "bad" : ""} ${filtered && shown === 0 ? "none" : ""}`} onClick={() => onPick(key === picked ? undefined : i)}>
+              <button aria-pressed={key === picked} className={`${bad ? "bad" : held ? "held" : ""} ${filtered && shown === 0 ? "none" : ""}`} onClick={() => onPick(key === picked ? undefined : i)}>
                 <span className="many">
                   <strong>
                     <Counting>{count(filtered && shown ? shown : n)}</Counting>
@@ -80,11 +84,7 @@ export function JourneyBar({
                   {others > 0 && ` ${shown ? `and ${count(others)} ` : ""}${copies.has(start) ? "not chosen" : others === 1 ? "other" : "others"}`}
                 </span>
                 <span className="what">
-                  {bad && (
-                    <svg aria-hidden="true" width="11" height="11" viewBox="0 0 12 12">
-                      <path d="M2 2l8 8M10 2l-8 8" />
-                    </svg>
-                  )}
+                  {bad ? <BadMark /> : held && <HeldMark />}
                   {what}
                 </span>
                 <span className="where" title={where}>

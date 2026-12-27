@@ -561,6 +561,7 @@ mod tests {
             "shipments.yaml",
             "till.yaml",
             "tumbling_clicks.yaml",
+            "weekly_pay.yaml",
         ];
         assert_eq!(names, expected, "root *.yaml pipelines (sorted)");
 
@@ -706,12 +707,12 @@ mod tests {
         assert_eq!(collapsed.len(), 4);
         assert!(collapsed.iter().all(|r| r.depth == 0));
 
-        // Expand Pipelines: 4 sections + 19 pipeline files.
+        // Expand Pipelines: 4 sections + 20 pipeline files.
         let mut expanded = HashSet::new();
         expanded.insert(NodeId::Section(SectionKind::Pipelines));
         let rows = flatten(&tree, &expanded);
-        assert_eq!(rows.len(), 23);
-        assert_eq!(rows.iter().filter(|r| r.depth == 1).count(), 19);
+        assert_eq!(rows.len(), 24);
+        assert_eq!(rows.iter().filter(|r| r.depth == 1).count(), 20);
 
         // expand_sections expands all four.
         let all = expand_sections(&tree);

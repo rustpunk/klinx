@@ -64,7 +64,9 @@ struct Keyed {
 /// What one kind of failure costs a source.
 #[derive(Default)]
 struct Cause {
+    /// Those that it was the first to take.
     groups: u64,
+    /// Every record that failed this way, also in a group already lost.
     failed: u64,
     held: u64,
     /// The values it was reported for: how many groups, and records with them.
@@ -99,6 +101,9 @@ pub(in super::super) enum Order {
 pub(in super::super) struct Wanted {
     #[serde(default)]
     source: Option<String>,
+    /// Only those with a record at this stage, with the number of them there.
+    #[serde(default)]
+    stage: Option<String>,
     /// Only those of which a record failed.
     #[serde(default)]
     lost: bool,
@@ -188,12 +193,17 @@ impl Correlation {
             });
         }
         found.borrow_causes(capture);
+        for ((at, _), stop) in &found.failures {
+            let source = found.keyed.iter().position(|k| k.level == *at as usize)?;
+            let kind = capture.kind_of[*stop as usize];
+            let cause = found.causes.entry((source as u32, kind)).or_default();
+            cause.failed += 1;
+        }
         for group in &found.groups {
             let Some(stop) = group.cause else { continue };
             let kind = capture.kind_of[stop as usize];
             let cause = found.causes.entry((group.source, kind)).or_default();
             cause.groups += 1;
-            cause.failed += group.failed;
             cause.held += group.held;
             let value = capture.stops[stop as usize].value.clone();
             let value = cause.values.entry(value).or_default();
@@ -286,6 +296,25 @@ impl Correlation {
         Some(())
     }
 
+    /// Mark the records of a source that are lost for one kind of failure:
+    /// those that failed that way and those held back for it.
+    pub(super) fn mark_lost(
+        &self,
+        capture: &Capture,
+        at: usize,
+        kind: u32,
+        marks: &mut [bool],
+    ) -> Option<()> {
+        self.keyed.iter().find(|k| k.level == at)?;
+        for (index, (mark, tie)) in marks.iter_mut().zip(&self.ties[at]).enumerate() {
+            let own = self.failures.get(&(at as u32, index as u32)).copied();
+            let cause = || self.groups.get(tie.group as usize)?.cause;
+            let stop = own.or_else(|| if tie.held { cause() } else { None });
+            *mark = stop.is_some_and(|stop| capture.kind_of[stop as usize] == kind);
+        }
+        Some(())
+    }
+
     fn named<'a>(&self, capture: &'a Capture, group: &'a Group) -> Vec<&'a str> {
         if let Some(values) = &group.values {
             return values.iter().map(String::as_str).collect();
@@ -295,7 +324,7 @@ impl Correlation {
         capture.values(event, &keyed.fields)
     }
 
-    /// The source and values of a group, as shown on its records.
+    /// The source and values of a group and what became of it, as shown on its records.
     fn tag(&self, capture: &Capture, group: &Group) -> Value {
         let keyed = &self.keyed[group.source as usize];
         let level = &capture.levels[keyed.level];
@@ -307,7 +336,8 @@ impl Correlation {
                 .collect(),
         };
         json!({"source": level.stage.name, "values": cells, "size": group.size,
-            "failed": group.failed, "held": group.held, "alone": group.alone})
+            "failed": group.failed, "held": group.held, "alone": group.alone,
+            "cause": group.cause.map(|stop| capture.failure_of(stop))})
     }
 
     /// What to say of one record: its group, whether it is held back, and the
@@ -420,15 +450,27 @@ impl Correlation {
             ),
             None => None,
         };
+        let here = match &wanted.stage {
+            Some(name) => {
+                let mut here: HashMap<u32, u64> = HashMap::new();
+                for tie in &self.ties[capture.find(name)?] {
+                    *here.entry(tie.group).or_default() += 1;
+                }
+                Some(here)
+            }
+            None => None,
+        };
         let find: Vec<_> = wanted
             .find
             .split_whitespace()
             .map(str::to_lowercase)
             .collect();
         let kind = |g: &Group| g.cause.map(|stop| capture.kind_of[stop as usize]);
-        let mut all: Vec<_> = (self.groups.iter())
-            .filter(|g| {
+        let mut all: Vec<_> = (0u32..)
+            .zip(&self.groups)
+            .filter(|(id, g)| {
                 source.is_none_or(|s| g.source == s)
+                    && here.as_ref().is_none_or(|here| here.contains_key(id))
                     && (!wanted.lost || g.lost())
                     && (wanted.cause.is_none() || kind(g) == wanted.cause)
                     && (find.is_empty() || {
@@ -443,23 +485,27 @@ impl Correlation {
             })
             .collect();
         // A group that is the text looked for comes before others that hold it.
+        // A value can hold spaces too.
+        let whole = wanted.find.trim().to_lowercase();
         let exact = |g: &Group| {
+            let named = self.named(capture, g);
             !find.is_empty()
-                && (self.named(capture, g).iter()).all(|v| find.contains(&v.to_lowercase()))
+                && ((named.iter()).all(|v| find.contains(&v.to_lowercase()))
+                    || named.join(" ").to_lowercase() == whole)
         };
         match wanted.sort {
-            Order::Held => all.sort_by_key(|g| std::cmp::Reverse((g.held, g.failed))),
-            Order::Failed => all.sort_by_key(|g| std::cmp::Reverse((g.failed, g.held))),
-            Order::Value => all.sort_by_cached_key(|g| ByValue(self.named(capture, g))),
+            Order::Held => all.sort_by_key(|(_, g)| std::cmp::Reverse((g.held, g.failed))),
+            Order::Failed => all.sort_by_key(|(_, g)| std::cmp::Reverse((g.failed, g.held))),
+            Order::Value => all.sort_by_cached_key(|(_, g)| ByValue(self.named(capture, g))),
         }
-        all.sort_by_key(|g| !exact(g));
+        all.sort_by_key(|(_, g)| !exact(g));
         let page: Vec<_> = (all.iter().skip(wanted.offset))
             .take(wanted.limit.min(PAGE))
             .collect();
         // Which other sources have a group with the same values.
         let mut same: HashMap<Vec<&str>, Vec<u32>> = HashMap::new();
         if self.keyed.len() > 1 {
-            for group in page.iter().filter(|g| !g.alone) {
+            for (_, group) in page.iter().filter(|(_, g)| !g.alone) {
                 same.entry(self.named(capture, group)).or_default();
             }
             for group in self.groups.iter().filter(|g| !g.alone) {
@@ -469,7 +515,7 @@ impl Correlation {
             }
         }
         let rows: Vec<_> = (page.iter())
-            .map(|group| {
+            .map(|(id, group)| {
                 let mut row = self.tag(capture, group);
                 let twins = same.get(&self.named(capture, group)).into_iter().flatten();
                 let twins = twins.filter(|s| !group.alone && **s != group.source);
@@ -479,11 +525,13 @@ impl Correlation {
                 };
                 row["also_in"] = twins.map(name).collect();
                 row["first"] = json!(group.first);
-                row["cause"] = json!(group.cause.map(|stop| capture.failure_of(stop)));
+                if let Some(here) = &here {
+                    row["here"] = json!(here[id]);
+                }
                 row
             })
             .collect();
-        let sum = |of: fn(&Group) -> u64| all.iter().map(|g| of(g)).sum::<u64>();
+        let sum = |of: fn(&Group) -> u64| all.iter().map(|(_, g)| of(g)).sum::<u64>();
         Some(
             json!({"total": all.len(), "failed": sum(|g| g.failed), "held": sum(|g| g.held), "rows": rows}),
         )

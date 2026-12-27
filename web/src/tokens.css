@@ -31,7 +31,12 @@
   --strand-dot: oklch(0.44 0.1 168);
   --healthy-tint: oklch(0.94 0.031 166.7);
   --on-healthy-tint: oklch(0.36 0.07 166.7);
-  /* Light in the 3D view: records, their branches, looked-up ones, left out, no match, stopped. */
+  /* What makes a correlation group, and records held back with it. */
+  --group: oklch(0.45 0.13 325);
+  --group-tint: oklch(0.94 0.03 325);
+  --group-line: oklch(0.55 0.13 325);
+  --held: oklch(0.5 0.15 325);
+  /* Light in the 3D view: records, their branches, looked-up ones, left out, no match, stopped, held back. */
   --night: oklch(0.165 0.014 262);
   --light: oklch(0.8 0.1 247);
   --light-1: oklch(0.96 0.018 255);
@@ -43,6 +48,7 @@
   --light-out: oklch(0.55 0.02 265);
   --light-unmatched: oklch(0.82 0.16 76);
   --light-stopped: oklch(0.68 0.21 27);
+  --light-held: oklch(0.8 0.17 338);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -77,6 +83,10 @@
     --strand-dot: oklch(0.9 0.09 168);
     --healthy-tint: oklch(0.33 0.05 166.7);
     --on-healthy-tint: oklch(0.94 0.028 166.7);
+    --group: oklch(0.84 0.1 325);
+    --group-tint: oklch(0.33 0.06 325);
+    --group-line: oklch(0.7 0.13 325);
+    --held: oklch(0.72 0.13 325);
   }
 }
 
@@ -112,4 +122,8 @@
   --strand-dot: oklch(0.9 0.09 168);
   --healthy-tint: oklch(0.33 0.05 166.7);
   --on-healthy-tint: oklch(0.94 0.028 166.7);
+  --group: oklch(0.84 0.1 325);
+  --group-tint: oklch(0.33 0.06 325);
+  --group-line: oklch(0.7 0.13 325);
+  --held: oklch(0.72 0.13 325);
 }

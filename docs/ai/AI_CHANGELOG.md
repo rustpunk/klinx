@@ -550,3 +550,13 @@ Klinx and Dioxus Desktop share rfd 0.17.2 with XDG portal support on Linux. This
 - A record or a thing with nothing at that level keeps one row, as `keep_empty` does in the engine.
 - The chosen level belongs to the table of the pipeline (`useTable()`), so it stays from step to step. It is not saved in a view.
 - XML has no such levels: Clinker reads repeats inside repeats as one list for each field.
+
+## 2026-12-27 — Correlation groups
+
+- When a record fails in a test of a pipeline with a `correlation_key`, the pipeline also runs without its keys (see [../server.md](../server.md)). `compile/trial/held.rs` compares the two runs to tell which records were held back, and gives no answer if they differ in any other way. `capture/correlation.rs` is the only place that decides which group a record is in. The client never works out a group from the current value of a field, because a step can change it and the engine goes by the value that was read.
+- A group is a source, its key fields and their values. Equal values in two sources are two groups, so `GroupTag` shows the source wherever groups of several sources can meet (`meeting()` in `web/src/correlation.ts`).
+- Purple (`--group`, `--held`) is only for correlation groups. A record that failed is orange and solid with a cross, and one held back is purple, hollow and dashed. None of this is told by colour alone.
+- "Correlation group" is always written in full, because "group" alone is a row of an aggregate step.
+- With up to 60 records every group is drawn with its records. Above that the causes, the largest losses and a search are shown, and a group that is followed is counted as if there were no other records (`alone()`), since a few among thousands would not be seen.
+- Correlation groups are not shown inside shared steps.
+- Some pipelines still end with a schema error of the pinned engine and have no counts: a key of several fields with an aggregate by some of them, and a transform behind an aggregate that groups by the key.

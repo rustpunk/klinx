@@ -1,6 +1,8 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, KeyboardEvent, PointerEvent } from "react";
-import type { Counted, Outcome } from "./api";
+import type { Correlation, Counted, Outcome } from "./api";
+import { costs, doomed, keyOf, waiting } from "./correlation";
+import { HeldMark, KeyMark } from "./Correlation";
 import { abreast, girth } from "./girth";
 import { CARD, PORT, arrange, thread } from "./layout";
 import type { Wire } from "./layout";
@@ -31,10 +33,10 @@ const THICK = { near: { span: 18, room: 22 }, far: { span: 34, room: 36 } };
 /** The least height of the frame. */
 const LOW = 220;
 
-type Line = { field: string; says: string; role?: "value" | "decides"; top: number; height: number };
+type Line = { field: string; says: string; role?: "value" | "decides"; /** It makes the correlation group. */ key?: boolean; top: number; height: number };
 /** What became of the records at a step, or a branch whose records are not counted. */
-type Row = { key: string; port?: string; outcome?: Outcome; n?: string; says: string; rest: string; bad: boolean; top: number; height: number };
-type Card = { stage: Stage; head: number; about: string; said: { text: string; bad: boolean; height: number }[]; rows: Row[]; lines: Line[]; notes: string[]; more: number; height: number };
+type Row = { key: string; port?: string; outcome?: Outcome; n?: string; says: string; rest: string; bad: boolean; held?: boolean; top: number; height: number };
+type Card = { stage: Stage; head: number; about: string; said: { text: string; bad: boolean; held?: boolean; height: number }[]; rows: Row[]; lines: Line[]; notes: string[]; more: number; height: number };
 
 /** The lines a name takes in large letters, broken after its underscores. */
 const nameLines = (name: string) => {
@@ -76,6 +78,7 @@ const Cross = () => (
 export function Graph({
   pipeline,
   counted,
+  correlation,
   filtered,
   stale,
   failure,
@@ -93,6 +96,7 @@ export function Graph({
 }: {
   pipeline: Pipeline;
   counted: Map<string, Counted>;
+  correlation?: Correlation | null;
   /** Only some records are asked for. */
   filtered: boolean;
   stale: boolean;
@@ -127,14 +131,17 @@ export function Graph({
       const lost = filtered && c?.followed === false;
       const about = `${typeOf(stage)} · ${mark?.idle ?? does(stage, pipeline)}`;
       const said: Card["said"] = [];
-      const say = (text: string, bad: boolean, most: number) => said.push({ text, bad, height: far ? 0 : room(text, most) });
+      const say = (text: string, bad: boolean, most: number, held = false) => said.push({ text, bad, held, height: far ? 0 : room(text, most) });
       if (mark?.problem) say(mark.problem, true, 4);
       const ended = failure ? (mark?.ended?.says ?? (stage.name === at ? "The run failed here." : "")) : "";
       if (ended && !mark?.idle) say(ended, stage.name === at, 3);
       if (lost) say(LOST, false, 3);
+      const cost = c && !lost && !failure && costs(c, correlation?.causes, !filtered);
+      if (cost) say(cost, false, 3, true);
       const values = path?.fields.get(stage.name) ?? [];
       const deciders = path?.deciders.get(stage.name) ?? [];
-      const on = [...values, ...deciders];
+      const keys = (stage.kind === "source" && keyOf(correlation, stage.name)?.fields) || [];
+      const on = [...values, ...deciders, ...(path ? [] : keys)];
       const open = every || full.includes(stage.name);
       // While a field is followed, or all of the graph is shown, a card opened
       // only by being selected would hide more than it tells.
@@ -153,14 +160,14 @@ export function Graph({
         rows.push({ key, ...more, top: y, height });
         y += height;
       };
-      if (!lost) for (const o of c?.outcomes ?? []) row(o.key, { port: o.port, outcome: o, ...tally(o, c!, filtered, doubled(c!, copies)), bad: isProblem(o) && (!filtered || o.shown > 0) });
+      if (!lost) for (const o of c?.outcomes ?? []) row(o.key, { port: o.port, outcome: o, ...tally(o, c!, filtered, doubled(c!, copies)), bad: isProblem(o) && (!filtered || o.shown > 0), held: o.kind === "held" && (!filtered || o.shown > 0) });
       // A branch is named also where nothing is counted, for its line to begin at.
       for (const port of stage.ports) if (!rows.some((r) => r.port === port)) row(`port ${port}`, { port, says: `to ${port}`, rest: "", bad: false });
       y += notes.length * ROW;
       const lines = shown.map((field): Line => {
         const role = values.includes(field) ? "value" : deciders.includes(field) ? "decides" : undefined;
         const says = role === "value" ? how(path!, stage, field) : "";
-        const line = { field, says, role, top: y, height: says ? TALL : ROW } as const;
+        const line = { field, says, role, key: keys.includes(field), top: y, height: says ? TALL : ROW } as const;
         y += line.height;
         return line;
       });
@@ -180,7 +187,7 @@ export function Graph({
       });
     }
     return { cards, drawing };
-  }, [pipeline, counted, copies, marks, filtered, failure, at, path, every, full, selected, fieldsOf]);
+  }, [pipeline, counted, correlation, copies, marks, filtered, failure, at, path, every, full, selected, fieldsOf]);
 
   const frame = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ width: 0, most: 0 });
@@ -265,6 +272,9 @@ export function Graph({
   const wire = new Map(drawing.wires.map((w) => [`${w.from} ${w.to}`, w]));
   const line = (stage: string, field: string) => card.get(stage)?.lines.find((l) => l.field === field);
 
+  // Those that will be held back can be told from the others once one failed.
+  const late = useMemo(() => doomed([...counted.values()]), [counted]);
+
   /** One line for each branch that is read. None of the records asked for, or
    * of all of them, took an idle one. */
   const wires = pipeline.stages.flatMap((s) =>
@@ -296,6 +306,7 @@ export function Graph({
           by: w.by,
           end: { x: box(s.name).x, y: box(s.name).y + PORT },
           own: !!row && !far,
+          held: known && !unsure && late.has(from) ? (way ? (way.held ?? 0) : waiting(a)) : 0,
         },
       ];
     }),
@@ -305,7 +316,13 @@ export function Graph({
   const thick = (n: number) => girth(n, most, span);
   // The thinnest are drawn last, over the others.
   const lines = abreast(wires, thick, free, far)
-    .map((w) => ({ ...w, d: thread([w.start, ...w.by, w.end]) }))
+    .map((w) => {
+      const shifted = (by: number) => thread([w.start, ...w.by, w.end].map((p) => ({ x: p.x, y: p.y + by })));
+      // Those that will be held back run beside the others.
+      const [good, held] = [thick((w.chosen ?? 0) - w.held), Math.max(w.held && 2, thick(w.held))];
+      const gap = good && held ? 2 : 0;
+      return { ...w, d: shifted(0), good: { width: good, d: shifted(-(held + gap) / 2) }, kept: { width: held, d: shifted((good + gap) / 2) } };
+    })
     .sort((a, b) => (b.all ?? 0) - (a.all ?? 0));
 
   // Everything before and after the step that the pointer or the focus is on.
@@ -415,6 +432,14 @@ export function Graph({
             thicker lines carry more records
           </span>
         )}
+        {!path && lines.some((w) => w.held) && (
+          <span className="legend hint">
+            <svg aria-hidden="true" width="28" height="14">
+              <path className="held-back" d="M0 7H28" strokeWidth="6" />
+            </svg>
+            will be held back
+          </span>
+        )}
         {wires.some((w) => w.idle) && (
           <span className="legend hint">
             <svg aria-hidden="true" width="28" height="8">
@@ -436,8 +461,13 @@ export function Graph({
             {lines.map((w) => (
               <g key={w.key} className={aside(w) ? "aside" : ""}>
                 <path className={`wire ${w.idle ? "idle" : w.all ? "bed" : ""}`} d={w.d} style={w.all && !w.idle ? { strokeWidth: thick(w.all) } : undefined} />
-                {!w.idle && !!w.chosen && (
-                  <path className="carried" d={w.d} pathLength={1} data-x={w.start.x} style={{ strokeWidth: thick(w.chosen) }}>
+                {!w.idle && w.held > 0 && (
+                  <path className="held-back" d={w.kept.d} style={{ strokeWidth: w.kept.width }}>
+                    <title>{`${count(w.held)} from ${w.from} to ${w.to} will be held back`}</title>
+                  </path>
+                )}
+                {!w.idle && !!w.chosen && w.chosen > w.held && (
+                  <path className="carried" d={w.good.d} pathLength={1} data-x={w.start.x} style={{ strokeWidth: w.good.width }}>
                     <title>{`${count(w.chosen)} ${filtered && w.all ? `of ${count(w.all)} ` : ""}from ${w.from} to ${w.to}`}</title>
                   </path>
                 )}
@@ -504,8 +534,8 @@ export function Graph({
                     {before.length > 0 && <span className="visually-hidden">. After {list(before)}</span>}
                   </button>
                   {!far && said.map((s) => (
-                    <p key={s.text} className={`said-here ${s.bad ? "wrong" : ""}`} title={s.text} style={{ height: s.height }}>
-                      {s.bad && <Cross />} {s.text}
+                    <p key={s.text} className={`said-here ${s.bad ? "wrong" : s.held ? "held" : ""}`} title={s.text} style={{ height: s.height }}>
+                      {s.bad ? <Cross /> : s.held && <HeldMark />} {s.text}
                     </p>
                   ))}
                   {!far && rows.length > 0 && (
@@ -514,10 +544,10 @@ export function Graph({
                         const came = c && c.kind !== "aggregate" ? c.outcomes.reduce((n, o) => n + o.total, 0) : 0;
                         const part = r.outcome && came ? (r.outcome.shown / came) * 100 : 0;
                         const text = `${r.n ? `${r.n} ` : ""}${r.says}${r.rest && `, ${r.rest}`}`;
-                        const look = `tally ${r.height > ROW ? "long" : ""} ${r.bad ? "wrong" : ""} ${filtered && r.outcome && !r.outcome.shown ? "none" : ""}`;
+                        const look = `tally ${r.height > ROW ? "long" : ""} ${r.bad ? "wrong" : r.held ? "held" : ""} ${filtered && r.outcome && !r.outcome.shown ? "none" : ""}`;
                         const inside = (
                           <span>
-                            {r.bad && <Cross />} {c && doubt(c) && <span aria-hidden="true">≈ </span>}
+                            {r.bad ? <Cross /> : r.held && <HeldMark />} {c && doubt(c) && <span aria-hidden="true">≈ </span>}
                             {r.n && <strong>{r.n}</strong>} {r.says}
                             {r.rest && <span className="rest">, {r.rest}</span>}
                           </span>
@@ -544,14 +574,18 @@ export function Graph({
                       {lines.map((l) => (
                         <li key={l.field}>
                           <button
-                            className={`field ${l.role ?? ""}`}
+                            className={`field ${l.role ?? ""} ${l.key ? "ties" : ""}`}
                             style={{ height: l.height }}
                             aria-pressed={pin?.stage === stage.name && pin.field === l.field}
                             title={l.says ? `${l.field}: ${l.says}` : l.field}
                             disabled={!onPin}
                             onClick={() => onPin?.({ stage: stage.name, field: l.field })}
                           >
-                            <span>{l.field}</span>
+                            <span>
+                              {l.key && <KeyMark />}
+                              {l.field}
+                              {l.key && <span className="visually-hidden">, makes the correlation group</span>}
+                            </span>
                             {l.says && <small>{l.says}</small>}
                           </button>
                         </li>

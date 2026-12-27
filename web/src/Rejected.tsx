@@ -1,6 +1,8 @@
 // Every record a run would not carry through: the ones that failed, as the
 // engine lists them, and the ones held back by the pipeline's own rules.
 import { Fragment, useState } from "react";
+import { LostGroups } from "./Correlation";
+import type { Asked } from "./Correlation";
 import type { Counted, Errors, Outcome, Totals } from "./api";
 import type { Filter } from "./Details";
 import type { Edit } from "./edits";
@@ -23,6 +25,12 @@ type Props = {
   trial?: string;
   totals?: Totals;
   editable: boolean;
+  /** The correlation groups of the run, where it has some. */
+  groups?: Asked;
+  /** The one choice that applies in the other views. */
+  chosen?: Filter;
+  /** Show a correlation group at every step. */
+  onGroup: (filter: Filter, step?: string) => void;
   stale: boolean;
   following: boolean;
   gone: () => void;
@@ -37,7 +45,9 @@ const file = (path: string) => path.split(/[/\\]/).filter(Boolean).at(-1) ?? pat
 const records = (n: number) => `${count(n)} ${n === 1 ? "record" : "records"}`;
 
 export function Rejected(props: Props) {
-  const { pipeline, trial, totals, following, stale } = props;
+  const { pipeline, trial, totals, following, stale, groups, chosen, onGroup } = props;
+  const lost = groups?.all.sources.some((s) => s.lost);
+  const apart = pipeline.stages.some((s) => s.kind === "source" && !groups?.all.sources.some((k) => k.source === s.name));
   const unapplied = pipeline.stages.flatMap((s) => {
     const checks = at(s.config, "validations");
     return checks?.kind === "seq" && checks.items.length ? [{ stage: s.name, checks: checks.items.length }] : [];
@@ -45,7 +55,22 @@ export function Rejected(props: Props) {
   return (
     <>
       {following && <p className="hint">This covers every record in the test, not only the ones you are following.</p>}
-      <ErrorList {...props} key={trial} />
+      {lost ? (
+        <>
+          <LostGroups key={`lost ${trial}`} asked={groups!} start={chosen} onFollow={onGroup}>
+            <Listing {...props} />
+          </LostGroups>
+          {/* Other sources can have failures too, which are told only there. */}
+          <details className="every-error" open={apart}>
+            <summary>Every error as Clinker lists it</summary>
+            <div className="stack">
+              <ErrorList {...props} key={trial} />
+            </div>
+          </details>
+        </>
+      ) : (
+        <ErrorList {...props} key={trial} />
+      )}
       <Handling {...props} />
       {totals && <Rules {...props} totals={totals} dim={stale} />}
       {unapplied.map(({ stage, checks }) => (
@@ -56,6 +81,19 @@ export function Rejected(props: Props) {
         </div>
       ))}
     </>
+  );
+}
+
+/** Where a real run would list what was lost. */
+function Listing({ host, opened, trial, gone }: Props) {
+  const { value } = useAnswer<Errors>(host, opened, trial, { errors: { kind: null, offset: 0, limit: SIZE } }, [], gone);
+  if (!value) return null;
+  const named = value.files.filter((f) => f.path && f.rows);
+  return (
+    <p className="hint">
+      A record that fails takes its whole correlation group along.{" "}
+      {named.length > 0 ? `${value.varies ? "This test listed" : "A real run would list"} ${list(named.map((f) => `${count(f.rows)} in ${file(f.path!)}`))}.` : "No file is named for them, so a real run would not list them."}
+    </p>
   );
 }
 

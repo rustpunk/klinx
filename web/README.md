@@ -41,6 +41,7 @@ npm test        # editing rules, then every screen against the real server
 | `orbit.ts`, `tags.ts` | The camera of the 3D view, and which names it shows and where |
 | `Inside.tsx` | What happens inside shared steps: the steps of one call with the same views, and the way back out |
 | `lineage.ts` | The way of one field through the whole pipeline |
+| `correlation.ts`, `Correlation.tsx`, `KeyForm.tsx` | Records that are written together or not at all: how a correlation group is named and followed, the overview with its costs and causes, the lines in Rejected, and the fields of the key in the form of a source |
 | `StageForm.tsx`, `AddStep.tsx` | Forms for one stage and for a new one |
 | `FileSettings.tsx` | The format of a file and the settings that each format has, for inputs and outputs |
 | `Formula.tsx` | The box for an expression: fields to insert, ways to begin, and what it gives for the test data before it is applied |

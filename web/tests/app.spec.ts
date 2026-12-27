@@ -680,7 +680,7 @@ error_handling: { strategy: continue }
 nodes:
   - type: source
     name: items
-    config: { name: items, type: csv, path: ./items.csv, correlation_key: g, schema: [{ name: g, type: string }, { name: v, type: int }] }
+    config: { name: items, type: csv, path: ./items.csv, dlq_granularity: document, schema: [{ name: g, type: string }, { name: v, type: int }] }
   - type: transform
     name: calc
     input: items
@@ -902,6 +902,8 @@ for (const [pipeline, stage, says] of [
   ["accounts.yaml", "active", /1 left out by the filter/],
   ["payments.yaml", "by_type", /3 to paid.*2 to notes/s],
   ["till.yaml", "sales", /2 left out by the filter/],
+  ["weekly_pay.yaml", "regular_pay", /8 would be written.*11 held back/s],
+  ["audit_join.yaml", "orders", /read/],
 ] as const)
   test(`every record is accounted for in ${pipeline}`, async ({ page, demo }) => {
     const problems = await open(page, demo, pipeline);
@@ -1380,28 +1382,32 @@ test("a large file is tested as truly as a small one", async ({ page }) => {
     // stop the others nor hide the one group that is rejected.
     const lines = Array.from({ length: 50_000 }, (_, i) => `${i >> 2},${i === 49_999 ? "later" : "2026-01-01"}`);
     await row(page, "scans").locator("input[type=file]").setInputFiles({ name: "scans.csv", mimeType: "text/csv", buffer: Buffer.from(["parcel,at", ...lines].join("\n")) });
-    await expect(page.locator(".run")).toContainText("4 records would be rejected.", { timeout: 60_000 });
-    await expect(page.locator(".run")).toContainText("record 50,000 of scans at dated");
+    await expect(page.locator(".headline").first()).toContainText("1 failed and 3 are held back", { timeout: 60_000 });
+    await expect(page.getByRole("region", { name: "Correlation groups" })).toContainText("12,500 correlation groups by parcel. 1 is lost, with 3 records that had nothing wrong.");
+    await expect(row(page, "out")).toContainText("49,996 would be written");
     await expect(page.locator(".run")).not.toContainText("would fail");
   }, parcels);
 });
 
-test("records rejected together are explained instead of miscounted", async ({ page }) => {
+test("records rejected together are counted at every step", async ({ page }) => {
   await workspace(async (at) => {
     await signIn(page, at);
     await button(page, "Choose a file").first().click();
     const send = (text: string) => row(page, "scans").locator("input[type=file]").setInputFiles({ name: "scans.csv", mimeType: "text/csv", buffer: Buffer.from(text) });
     await send("parcel,at\nA,2026-01-01\nA,later\nB,2026-01-02\n");
-    await expect(page.locator(".run")).toContainText("Step counts cannot be shown for this data.");
-    await expect(page.locator(".run")).toContainText("record 2 of scans at dated: day could not be converted (later). 2 records would be rejected.");
-    await button(page, "See the rejected records").click();
-    await expect(details(page).getByRole("heading", { name: "2 errors" })).toBeVisible();
-    await expect(details(page)).toContainText("1 did not fail but is rejected along with a record that did.");
-    await expect(details(page).getByRole("row", { name: /2026-01-01/ })).toContainText("belongs to a record that was rejected");
+    await tested(page);
+    await expect(row(page, "scans")).toContainText("3 read");
+    await expect(row(page, "dated")).toContainText("1 more record will be held back, in 1 correlation group");
+    await expect(row(page, "out")).toContainText("1 would be written");
+    await expect(row(page, "out")).toContainText("1 held back");
+    await button(page, "Rejected").click();
+    await expect(details(page).getByRole("heading", { name: "1 correlation group lost: 1 record failed, and 1 more is held back" })).toBeVisible();
+    await details(page).getByText("Every error as Clinker lists it").click();
+    await expect(details(page).locator(".every-error").getByRole("row", { name: /2026-01-01/ })).toContainText("belongs to a record that was rejected");
     await button(page, "Steps").click();
     await send("parcel,at\nA,2026-01-01\nB,2026-01-02\n");
-    await tested(page);
     await expect(row(page, "out")).toContainText("2 would be written");
+    await expect(page.getByRole("region", { name: "Correlation groups" })).toContainText("2 correlation groups by parcel. None is lost.");
   }, parcels);
 });
 

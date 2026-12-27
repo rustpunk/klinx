@@ -2,7 +2,9 @@
 // fields and records that stay in view, fields to hide and widen, and the keyboard.
 import { useLayoutEffect, useRef, useState } from "react";
 import type { CSSProperties, FocusEvent, KeyboardEvent, ReactNode, PointerEvent as Pressed } from "react";
-import type { Cell, Column as Held, Columns, Counted, From, Named, Row, Rows } from "./api";
+import type { Cell, Column as Held, Columns, Correlation, Counted, From, Named, Row, Rows } from "./api";
+import { at as placeOf, following, keyOf } from "./correlation";
+import { GroupTag, HeldMark, KeyFields } from "./Correlation";
 import type { Filter } from "./Details";
 import { useGlide } from "./motion";
 import { Pop } from "./parts";
@@ -18,15 +20,15 @@ const STEP = 40;
 const ROOM = 110;
 
 type Column = { name: string; at: number };
-/** A column that holds no field: the number of the record, what became of it, and where it was read. */
-type Own = "number" | "end" | "from";
+/** A column that holds no field: the number of the record, its correlation group, what became of it, and where it was read. */
+type Own = "number" | "group" | "end" | "from";
 type Spot = Own | Column;
 /** The value or heading that the keyboard is on. It stays with its record when the rows move. */
 type At = { row: number | "head"; col: string };
 
 /** No field can have this name, because a name has no control character. */
 const own = (o: Own) => `\0${o}`;
-const keyOf = (s: Spot) => (typeof s === "string" ? own(s) : s.name);
+const spotKey = (s: Spot) => (typeof s === "string" ? own(s) : s.name);
 
 /** How many digits a number has after its point. */
 export const decimals = (cell: Cell) => (isDigits(cell) ? (/^-?\d+\.(\d+)$/.exec(show(cell))?.[1].length ?? 0) : 0);
@@ -118,10 +120,13 @@ export function fates(counted: Counted, rows: Row[]) {
   const ended = (r: Row) => !!outcomes.get(r.outcome)?.ends;
   const end = (r: Row) => {
     const o = outcomes.get(r.outcome);
-    return !o ? "" : o.kind === "unmatched" ? "no match found" : o.ends ? outcome(o, counted.kind) : "";
+    if (!o) return "";
+    const here = o.kind === "unmatched" ? "no match found" : o.ends && o.kind !== "held" ? outcome(o, counted.kind) : "";
+    const group = r.held ? (o.kind === "held" ? "held back" : "will be held back") : r.failed && !o.ends ? `fails at ${placeOf(r.failed)}` : "";
+    return [here, group].filter(Boolean).join(", ");
   };
   // When every record ended the same way, the heading already says so.
-  const ends = counted.outcomes.filter((o) => o.shown).length > 1 && rows.some(end);
+  const ends = (counted.outcomes.filter((o) => o.shown).length > 1 || rows.some((r) => r.held || r.failed)) && rows.some(end);
   // Records of several sources can have the same number.
   const mixed = new Set(rows.map((r) => r.from.of)).size > 1;
   return { outcomes, failed, ended, end, ends, mixed };
@@ -145,6 +150,9 @@ export function Grid({
   onHold,
   named,
   views,
+  correlation,
+  meet = false,
+  onGroup,
 }: {
   /** What a lookup goes by, which tells why a record found no match. */
   keys: string[];
@@ -170,6 +178,11 @@ export function Grid({
   named?: (Named["records"][number] | undefined)[];
   /** The way to the saved views. */
   views: ReactNode;
+  correlation?: Correlation | null;
+  /** Correlation groups of several sources can be here. */
+  meet?: boolean;
+  /** Show only one correlation group. */
+  onGroup?: (f: Filter) => void;
 }) {
   const [all, setAll] = useState(false);
   const [at, setAt] = useState<At>();
@@ -203,13 +216,19 @@ export function Grid({
   const lead = Math.max(1, pinned.length);
 
   const { outcomes, failed, ended, end, ends, mixed } = fates(counted, rows);
-  const spots: Spot[] = ["number", ...visible.slice(0, lead), ...(mixed ? ["from" as const] : []), ...(ends ? ["end" as const] : []), ...visible.slice(lead)];
+  // Rows of a total can stand for a group as well.
+  const grouped = !!correlation && rows.some((r) => r.group);
+  // Records of two sources can go by different fields.
+  const names = new Set(rows.flatMap((r) => (r.group ? [keyOf(correlation, r.group.source)?.fields.join("\0") ?? ""] : [])));
+  const sameKey = names.size === 1 ? [...names][0] : undefined;
+  const several = (correlation?.sources.length ?? 0) > 1;
+  const spots: Spot[] = ["number", ...(grouped ? ["group" as const] : []), ...visible.slice(0, lead), ...(mixed ? ["from" as const] : []), ...(ends ? ["end" as const] : []), ...visible.slice(lead)];
   const digits = new Set(visible.filter((c) => rows.some((r) => isDigits(r.cells[c.at]))));
   const longest = new Map(visible.map((c) => [c, Math.max(...rows.map((r) => decimals(r.cells[c.at])))]));
 
   // What was selected can be on another page now, or hidden.
   const row = rows.findIndex((r) => r.id === at?.row);
-  const col = spots.findIndex((s) => keyOf(s) === at?.col);
+  const col = spots.findIndex((s) => spotKey(s) === at?.col);
   const here = at && col >= 0 && (at.row === "head" || row >= 0) ? { row, col } : undefined;
   const spot = here && spots[here.col];
   const record = here && rows[here.row];
@@ -264,7 +283,7 @@ export function Grid({
 
   const select = (r: number, c: number) => {
     setTold("");
-    setAt({ row: r < 0 ? "head" : rows[r].id, col: keyOf(spots[c]) });
+    setAt({ row: r < 0 ? "head" : rows[r].id, col: spotKey(spots[c]) });
   };
   const go = (r: number, c: number) => {
     r = Math.max(-1, Math.min(rows.length - 1, r));
@@ -348,6 +367,7 @@ export function Grid({
       e.preventDefault();
       if (!record) return typeof spot === "object" ? onSort(spot.name) : undefined;
       if (spot === "number") return follow(record);
+      if (spot === "group") return box.current!.querySelector<HTMLElement>(`[data-at="${r} ${c}"] button`)?.click();
       return typeof spot === "object" ? same(spot, record.cells[spot.at]) : undefined;
     }
     const ways: { [key: string]: [number, number] } = {
@@ -382,28 +402,43 @@ export function Grid({
   };
 
   const line = (r: Row, n: number) => (
-    <tr key={r.id} data-row={r.id} className={`${failed(r) ? "bad" : ended(r) ? "ended" : ""} ${here?.row === n ? "at" : ""}`}>
+    <tr key={r.id} data-row={r.id} className={`${failed(r) ? "bad" : r.held ? "held" : ended(r) ? "ended" : ""} ${here?.row === n ? "at" : ""}`}>
       {spots.map((s, c) => {
         const on = here?.row === n && here.col === c;
         if (s === "number")
           return (
-            <td key={keyOf(s)} {...place(n, c)} aria-selected={on} className="digits nr">
+            <td key={spotKey(s)} {...place(n, c)} aria-selected={on} className="digits nr">
               {n < tops.length && <Pinned says="Pinned" />}
-              {failed(r) && <Cross says="Has a problem" />}
+              {failed(r) ? <Cross says="Has a problem" /> : r.held && <HeldMark says="Held back" />}
               <button className="link" tabIndex={-1} aria-label={`Follow ${unit(r.from.kind, 1)} ${r.from.number}${mixed ? ` of ${r.from.of}` : ""}`} onClick={() => follow(r)}>
                 {r.from.number}
               </button>
             </td>
           );
+        if (s === "group") {
+          const next = r.group && onGroup && following({ ...r.group, first: r.from.of === stage ? r.id : undefined }, keyOf(correlation, r.group.source)?.fields ?? [], several);
+          const tag = r.group && <GroupTag group={r.group} several={meet} />;
+          return (
+            <td key={spotKey(s)} {...place(n, c)} aria-selected={on} className="of-group" onClick={onCell(n, c)}>
+              {next ? (
+                <button className="to-group" tabIndex={-1} title="Show only this correlation group" onClick={() => onGroup(next)}>
+                  {tag}
+                </button>
+              ) : (
+                tag
+              )}
+            </td>
+          );
+        }
         if (s === "from")
           return (
-            <td key={keyOf(s)} {...place(n, c)} aria-selected={on} onClick={onCell(n, c)}>
+            <td key={spotKey(s)} {...place(n, c)} aria-selected={on} onClick={onCell(n, c)}>
               {r.from.of}
             </td>
           );
         if (s === "end")
           return (
-            <td key={keyOf(s)} {...place(n, c)} aria-selected={on} className="why" onClick={onCell(n, c)}>
+            <td key={spotKey(s)} {...place(n, c)} aria-selected={on} className="why" onClick={onCell(n, c)}>
               {end(r)}
             </td>
           );
@@ -430,17 +465,24 @@ export function Grid({
     <>
       <div className="gridbox" role="region" aria-label={`Records at ${stage}`}>
         {busy && <span className="on-its-way" aria-hidden="true" />}
-        <div ref={box} className={`table grid ${dense ? "dense" : ""} ${busy ? "stale" : ""}`}>
+        <div ref={box} className={`table grid ${dense ? "dense" : ""} ${busy ? "stale" : ""}`} style={{ "--digits": Math.max(...rows.map((r) => String(r.from.number).length), 0) } as CSSProperties}>
           <table role="grid" aria-label={`Records at ${stage}`} aria-busy={busy} onKeyDown={onKey}>
             <thead>
               <tr>
                 {spots.map((s, c) =>
                   s === "number" ? (
-                    <th key={keyOf(s)} scope="col" className="digits nr">
+                    <th key={spotKey(s)} scope="col" className="digits nr">
                       #
                     </th>
+                  ) : s === "group" ? (
+                    <th key={spotKey(s)} scope="col" {...place(-1, c)}>
+                      <span className="name">correlation group</span>
+                      <small className="type">
+                        {sameKey && <KeyFields fields={sameKey.split("\0")} />}
+                      </small>
+                    </th>
                   ) : s === "end" || s === "from" ? (
-                    <th key={keyOf(s)} scope="col" {...place(-1, c)}>
+                    <th key={spotKey(s)} scope="col" {...place(-1, c)}>
                       <span className="name">{s === "end" ? "what happened" : "read from"}</span>
                     </th>
                   ) : (

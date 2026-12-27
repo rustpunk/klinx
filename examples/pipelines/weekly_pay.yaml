@@ -1,0 +1,93 @@
+pipeline:
+  name: weekly_pay
+
+# Pay is all or nothing. If one time entry of an employee cannot be read, none
+# of that employee's entries is paid. The same goes for the expense claims of a
+# pay run. Each source has a correlation key of its own, so a bad claim holds
+# back no time entries.
+
+error_handling:
+  strategy: continue
+  dlq: { path: ./output/errors.csv }
+nodes:
+  - type: source
+    name: time_entries
+    config:
+      name: time_entries
+      type: csv
+      path: ./data/time_entries.csv
+      options: { has_header: true }
+      correlation_key: employee_id
+      schema:
+        - { name: employee_id, type: string }
+        - { name: work_date, type: string }
+        - { name: site, type: string }
+        - { name: pay_code, type: string }
+        - { name: hours, type: string }
+        - { name: rate, type: string }
+  - type: transform
+    name: clean_entries
+    input: time_entries
+    config:
+      cxl: |
+        emit day = work_date.to_date()
+        emit hours_paid = hours.to_float()
+  - type: transform
+    name: pay_lines
+    input: clean_entries
+    config:
+      cxl: |
+        emit amount = hours_paid * rate.to_float()
+  - type: route
+    name: by_kind
+    input: pay_lines
+    config:
+      mode: exclusive
+      conditions:
+        overtime: pay_code == "OT"
+      default: regular
+  - type: sink
+    name: overtime_pay
+    input: by_kind.overtime
+    config: { name: overtime_pay, type: csv, path: ./output/overtime.csv }
+  - type: sink
+    name: regular_pay
+    input: by_kind.regular
+    config: { name: regular_pay, type: csv, path: ./output/regular.csv }
+  - type: aggregate
+    name: by_site
+    input: pay_lines
+    config:
+      group_by: [site]
+      cxl: |
+        emit site = site
+        emit entries = count(*)
+        emit total = sum(amount)
+  - type: sink
+    name: site_totals
+    input: by_site
+    config: { name: site_totals, type: csv, path: ./output/sites.csv }
+  - type: source
+    name: expenses
+    config:
+      name: expenses
+      type: csv
+      path: ./data/expenses.csv
+      options: { has_header: true }
+      correlation_key: payroll_id
+      schema:
+        - { name: employee_id, type: string }
+        - { name: payroll_id, type: string }
+        - { name: claim_date, type: string }
+        - { name: kind, type: string }
+        - { name: claimed, type: string }
+  - type: transform
+    name: check_expenses
+    input: expenses
+    config:
+      cxl: |
+        emit cost = claimed.to_float()
+  - type: sink
+    name: expense_pay
+    input: check_expenses
+    config: { name: expense_pay, type: csv, path: ./output/expense_pay.csv }

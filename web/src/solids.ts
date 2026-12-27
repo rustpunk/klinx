@@ -2,6 +2,7 @@
 // records, so that it can be seen how many went which way. This is the whole
 // layout: it draws nothing, and `scene.ts` knows nothing about pipelines.
 import type { Counted, Journey, Journeys, Outcome } from "./api";
+import { doomed } from "./correlation";
 import { CARD, PORT, arrange } from "./layout";
 import { driver } from "./pipeline";
 import type { Pipeline } from "./pipeline";
@@ -9,11 +10,11 @@ import type { Flight, Ledge } from "./scene";
 import { answered } from "./words";
 
 /** What a layer is about. The scene has one colour for each. */
-export const TONE = { plain: 0, branch: 1, side: 6, out: 7, unmatched: 8, stopped: 9 } as const;
+export const TONE = { plain: 0, branch: 1, side: 6, out: 7, unmatched: 8, stopped: 9, held: 10 } as const;
 /** Branches after these get the first colours again. */
 export const BRANCHES = 5;
 /** Layers from the floor up. Trouble stands lowest, where it can be told from all sides. */
-const STACK = [9, 7, 8, 0, 1, 2, 3, 4, 5, 6];
+const STACK = [9, 10, 7, 8, 0, 1, 2, 3, 4, 5, 6];
 
 /** Some records, of which `shown` are among those that were chosen. */
 export type Amount = { total: number; shown: number };
@@ -43,19 +44,23 @@ export function tones(pipeline: Pipeline, counted: Map<string, Counted>) {
   for (const s of pipeline.stages) for (const port of s.ports) branch.set(`${s.name}\n${port}`, TONE.branch + (branch.size % BRANCHES));
   const own = (stage: string, o?: Outcome) => {
     if (o?.kind === "stopped") return TONE.stopped;
+    if (o?.kind === "held") return TONE.held;
     if (o?.kind === "left_out") return TONE.out;
     if (o?.kind === "unmatched") return TONE.unmatched;
     return o?.port ? branch.get(`${stage}\n${o.port}`) : undefined;
   };
   const known = new Map([...counted.values()].flatMap((c) => c.outcomes.map((o) => [`${c.name}\n${o.key}`, own(c.name, o)] as const)));
+  const late = doomed([...counted.values()]);
   return {
     own: (c: Counted, o: Outcome) => (c.supply ? TONE.side : (own(c.name, o) ?? TONE.plain)),
     along: (way: Journey["way"]) => {
       let tone: number = TONE.plain;
+      const held = way.some(([stage, key]) => known.get(`${stage}\n${key}`) === TONE.held);
       return way.map(([stage, key]) => {
+        if (held && late.has(stage)) return TONE.held;
         const next = key === null ? undefined : known.get(`${stage}\n${key}`);
         // A record without a match stays one, whichever branch it takes.
-        if (next !== undefined && (tone !== TONE.unmatched || next === TONE.stopped || next === TONE.out)) tone = next;
+        if (next !== undefined && (tone !== TONE.unmatched || next === TONE.stopped || next === TONE.held || next === TONE.out)) tone = next;
         return tone;
       });
     },
@@ -135,7 +140,7 @@ export type Solid = {
   /** What ended here, for a block of such records. */
   outcome?: string;
   tone: number;
-  look: "block" | "stream" | "frame" | "broken" | "failed";
+  look: "block" | "stream" | "frame" | "broken" | "failed" | "held";
   x0: number;
   x1: number;
   z0: number;
@@ -195,7 +200,7 @@ export function plan(pipeline: Pipeline, { stations, streams }: Survey, failedAt
 
   const solids: Solid[] = [];
   const places = new Map<string, Place>();
-  const add = (s: Omit<Solid, "tall" | "z1" | "y1" | "h1"> & Partial<Solid>) => solids.push({ z1: s.z0, y1: s.y0, h1: s.h0, tall: 1, ...s });
+  const add = (s: Omit<Solid, "tall" | "z1" | "y1" | "h1"> & Partial<Solid>) => solids.push({ z1: s.z0, y1: s.y0, h1: s.h0, tall: 1, ...s, ...(s.tone === TONE.held && { look: "held" as const }) });
   /** One layer, with the chosen records below the others. */
   const layer = (n: Amount, solid: Parameters<typeof add>[0]) => {
     const s = { ...solid, records: n };

@@ -136,12 +136,43 @@ fn equal_values_in_two_sources_are_two_groups() {
         list(&capture, json!({"source": "claims", "lost": true})).len(),
         1
     );
+    // At a step only the groups with a record there.
+    let here = capture.correlated(&wanted(
+        json!({"stage": "overtime", "offset": 0, "limit": 9}),
+    ));
+    let here = &here.unwrap()["rows"];
+    let told = |i: usize| (here[i]["values"][0].clone(), here[i]["here"].clone());
+    assert_eq!(
+        [told(0), told(1)],
+        [(json!("7"), json!(1)), (json!("8"), json!(1))]
+    );
     let first = capture.correlated(&wanted(json!({"find": "8", "offset": 0, "limit": 1})));
     let first = &first.unwrap()["rows"][0];
     assert_eq!(first["also_in"], json!(["time"]));
     assert_eq!(
         (&first["cause"]["stage"], &first["cause"]["value"]),
         (&json!("checked"), &json!("oops"))
+    );
+}
+
+#[test]
+fn the_groups_lost_for_one_reason_can_be_chosen() {
+    let capture = week();
+    let all = capture.correlated(&wanted(json!({"lost": true, "offset": 0, "limit": 9})));
+    let all = all.unwrap();
+    let lost = &all["rows"][0];
+    let only = [clause(
+        json!({"stage": lost["source"], "lost": lost["cause"]["kind"]}),
+    )];
+    let shown = capture.summary(&only).unwrap();
+    let stages = shown["stages"].as_array().unwrap();
+    let read = stages.iter().find(|s| s["name"] == lost["source"]).unwrap();
+    let known = shown["correlation"]["causes"].as_array().unwrap();
+    let cause = known.iter().find(|c| c["id"] == lost["cause"]["kind"]);
+    let cause = cause.unwrap();
+    assert_eq!(
+        read["outcomes"][0]["shown"].as_u64().unwrap(),
+        cause["failed"].as_u64().unwrap() + cause["held"].as_u64().unwrap()
     );
 }
 
@@ -313,4 +344,31 @@ fn records_rejected_with_their_file_are_not_taken_for_a_group() {
     let text = text.replace("correlation_key: payroll_id", "dlq_granularity: document");
     let capture = attempt(&text, &[("time", TIME), ("claims", CLAIMS)]).unwrap();
     assert!(capture.withheld().is_some());
+}
+
+#[test]
+fn a_group_that_fails_twice_counts_each_failure_by_its_own_reason() {
+    let text = WEEK.replacen(
+        "emit paid = hours.to_float()\n",
+        "emit paid = hours.to_float()\n        emit desk = site.to_float()\n",
+        1,
+    );
+    let time = "employee_id,site,code,hours\n7,1,REG,8\n7,1,REG,late\n7,x,REG,8\n8,1,REG,8\n";
+    let claims = "employee_id,payroll_id,cost\n9,9,5\n";
+    let capture = run(&text, &[("time", time), ("claims", claims)]);
+    let shown = capture.summary(&[]).unwrap();
+    let causes = shown["correlation"]["causes"].as_array().unwrap();
+    let told: Vec<_> = (causes.iter())
+        .map(|c| json!([c["field"], c["groups"], c["failed"], c["held"]]))
+        .collect();
+    // The first failure lost the group, so the record held back is its cost.
+    assert_eq!(told, [json!(["paid", 1, 1, 1]), json!(["desk", 0, 1, 0])]);
+    for cause in causes {
+        let only = [clause(json!({"stage": "time", "lost": cause["id"]}))];
+        let chosen = capture.summary(&only).unwrap();
+        let stages = chosen["stages"].as_array().unwrap();
+        let read = stages.iter().find(|s| s["name"] == "time").unwrap();
+        let lost = cause["failed"].as_u64().unwrap() + cause["held"].as_u64().unwrap();
+        assert_eq!(read["outcomes"][0]["shown"], lost);
+    }
 }

@@ -1,12 +1,13 @@
 // The lines beside the steps. Each line stands for up to so many records that
 // went the same way, so a line can be followed from its input to its end.
 import type { Counted, Journey } from "./api";
+import { doomed } from "./correlation";
 
 /** One line between two steps, given by their rows. */
-export type Segment = { journey: number; from: number; to: number; x: number; end: number; hot: boolean };
+export type Segment = { journey: number; from: number; to: number; x: number; end: number; hot: boolean; /** On their way to be held back. */ held?: boolean };
 export type Station = { row: number; from: number; to: number; ends: boolean; /** No record came here. */ empty: boolean };
 /** Lines that go no further than this row. */
-export type Stub = { row: number; x: number; journey: number; stopped: boolean };
+export type Stub = { row: number; x: number; journey: number; stopped: boolean; held: boolean };
 /** Records that are only looked up, from their source to the step that does. */
 export type Supply = { from: number; to: number; x: number; end: number };
 export type Drawing = {
@@ -122,12 +123,23 @@ export function draw(stages: Counted[], journeys: Journey[], narrow = false): Dr
       const on = later.some((s) => goes(line.journey, stage, s)) && told.some((o) => o && !o.ends);
       if (on) next.push({ ...line, hot: line.hot || problem(line.journey) });
       const end = told.find((o) => o?.ends);
-      if (end && !on) out.stubs.push({ row: at, x: line.x, journey: line.journey, stopped: end.kind === "stopped" });
+      if (end && !on) out.stubs.push({ row: at, x: line.x, journey: line.journey, stopped: end.kind === "stopped", held: end.kind === "held" });
     }
     live.set(at, next);
     const xs = all.map((l) => l.x);
     if (!xs.length) xs.push(free);
     out.stations.push({ row: at, from: Math.min(...xs), to: Math.max(...xs), ends: stage.kind === "source" || stage.kind === "sink", empty: !all.length });
+  }
+
+  // Nothing sets them apart before the first record failed. Where no step on
+  // their way is known to be after that, the last line tells it.
+  const lost = doomed(stages);
+  for (const [journey, way] of ways.entries()) {
+    if (![...way].some(([name, keys]) => [...keys].some((k) => stages[row.get(name) ?? -1]?.outcomes.some((o) => o.key === k && o.kind === "held")))) continue;
+    const own = out.segments.filter((s) => s.journey === journey);
+    const after = own.filter((s) => lost.has(stages[s.from].name));
+    const last = Math.max(...own.map((s) => s.to));
+    for (const s of after.length ? after : own.filter((s) => s.to === last)) s.held = true;
   }
 
   // Narrow everything alike when the lines would not fit.

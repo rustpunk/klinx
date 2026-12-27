@@ -173,6 +173,8 @@ export function outcome(o: Outcome, kind: string): string {
       return o.total === 1 ? "group" : "groups";
     case "written":
       return "would be written";
+    case "held":
+      return "held back";
     case "left_out":
       return o.reason === "filter"
         ? "left out by the filter"
@@ -373,7 +375,8 @@ export function reason(failure: string): string {
 /** That a draft fails, said no more firmly than is known. */
 export const fails = (varies: Varies) => (varies ? "This run failed" : "This run would fail");
 
-/** Outcomes that mean something went wrong, not that a rule was applied. */
+/** Outcomes that mean something went wrong, not that a rule was applied. A
+ * record that is held back has nothing wrong with it. */
 export const isProblem = (o: Outcome) =>
   o.total > 0 && (o.kind === "stopped" || o.kind === "unmatched");
 
@@ -441,6 +444,8 @@ export type Told = {
   what: string;
   where: string;
   bad: boolean;
+  /** Nothing is wrong with them, but they are held back. */
+  held?: boolean;
   /** The step to look at. */
   at: string;
   /** The whole of it, for a number of records. */
@@ -459,7 +464,7 @@ export function tell(journeys: Journey[], stages: Counted[]): Told[] {
   const all = journeys.map((j): Told => {
     const way = steps(j);
     const all = (kind: Outcome["kind"]) => way.filter((s) => s.outcome?.kind === kind);
-    const [stops, misses, lefts] = [all("stopped"), all("unmatched"), all("left_out")];
+    const [stops, misses, lefts, backs] = [all("stopped"), all("unmatched"), all("left_out"), all("held")];
     const names = (at: typeof way) => list([...new Set(at.map((s) => s.stage.name))]);
     const kind = known.get(j.start)?.kind ?? "source";
     const unclear = way.filter((s) => !s.outcome);
@@ -491,6 +496,17 @@ export function tell(journeys: Journey[], stages: Counted[]): Told[] {
         says: (n) => `${noun(n)}${found} stopped at ${at}${why && `: ${why}`}${also(n)}`,
       };
     }
+    if (backs.length) {
+      const at = names(backs);
+      return {
+        what: [missed, "held back"].filter(Boolean).join(", "),
+        where: (on ? `at ${at}, but also ${on}` : `at ${at}`) + from,
+        bad: false,
+        held: true,
+        at: backs[0].stage.name,
+        says: (n) => `${noun(n)}${found} ${n === 1 ? "is" : "are"} held back at ${at}${also(n)}, because another record of ${n === 1 ? "its" : "their"} correlation group failed`,
+      };
+    }
     if (lefts.length) {
       const at = names(lefts);
       const why = lefts.length > 1 ? "" : outcome(lefts[0].outcome!, lefts[0].stage.kind).replace(/^left out,? ?/, "");
@@ -514,8 +530,9 @@ export function tell(journeys: Journey[], stages: Counted[]): Told[] {
   });
 }
 
-/** What became of all records, in one sentence. */
-export function whole({ records, through, unmatched, lost, stopped, clean }: Ends, stages: Counted[]) {
+/** What became of all records, in one sentence. `failed` is how many failed, where every
+ * source has a correlation key that tells it. */
+export function whole({ records, through, unmatched, lost, held = 0, stopped, clean }: Ends, stages: Counted[], failed?: number) {
   if (!records) return "No records were read";
   const noun = records === 1 ? "record" : "records";
   if (!through && !lost && records === 1 && clean) return "The record does not go through";
@@ -537,12 +554,13 @@ export function whole({ records, through, unmatched, lost, stopped, clean }: End
   const without = !lost && misses === unmatched && !missed ? unmatched : 0;
   // What went wrong anywhere, also beside the records that went through.
   const wrong: string[] = [];
-  if (stopped) wrong.push(at("stopped") ? `records stopped at ${at("stopped")}` : "records were rejected");
-  if (!without && at("unmatched")) wrong.push(`${stopped ? "" : "records "}found no match at ${at("unmatched")}`);
+  if (stopped) wrong.push(held && failed ? `${count(failed)} failed` : at("stopped") ? `records stopped at ${at("stopped")}` : "records were rejected");
+  if (held) wrong.push(`${count(held)} ${held === 1 ? "is" : "are"} held back`);
+  if (!without && at("unmatched")) wrong.push(`${stopped && !held ? "" : "records "}found no match at ${at("unmatched")}`);
   const unsaid = stages.filter((s) => s.unsaid).map((s) => s.name);
   if (unsaid.length) wrong.push(`it is not known whether all found a match at ${unsaid.length > 2 ? `${count(unsaid.length)} steps` : list(unsaid)}`);
   if (!clean && !without && !wrong.length) wrong.push("it is not certain that nothing went wrong");
-  const but = wrong.length ? `, but ${wrong.join(" and ")}` : "";
+  const but = !wrong.length ? "" : held && failed ? `. ${list(wrong)}` : `, but ${wrong.join(" and ")}`;
   // Those that cannot be followed may have reached an output or not.
   if (lost) {
     const which = lost === records ? (records === 1 ? "it" : "they") : `${count(lost)} of them`;

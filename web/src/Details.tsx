@@ -1,6 +1,8 @@
 import { useMemo, useRef, useState } from "react";
 import type { Clause, Columns, Counted, Effect, From, Groups, Named as Found, Outcome, Record_, Row, Rows, Totals, Trial } from "./api";
 import { diff } from "./diff";
+import { at as placeOf, following, meeting } from "./correlation";
+import { GroupTag } from "./Correlation";
 import { Grid, Waiting } from "./Grid";
 import { Effects } from "./Effects";
 import type { Host, Opened } from "./host";
@@ -63,6 +65,10 @@ export function consequence(o: Outcome, stage: Stage, { failure, varies }: Total
   const one = !!row;
   const they = one ? "It" : "They";
   const them = one ? "it" : "them";
+  if (o.kind === "held") {
+    const why = `Nothing is wrong with ${them}, but another record of ${one ? "its" : "their"} correlation group failed.`;
+    return `${why} A real run would write ${one ? "it to no output" : "none of them"}${(row ? row.listed : o.listed) ? `, and list ${them} in the errors file` : ""}.`;
+  }
   if (o.kind === "unmatched") return `${they} ${one ? "continues" : "continue"} without the looked-up values.`;
   if (o.kind === "stopped") {
     if (failure) return `${fails(varies)}, so it would finish no output and no errors file.`;
@@ -80,8 +86,9 @@ export function consequence(o: Outcome, stage: Stage, { failure, varies }: Total
   if (o.reason === "filter") return `${they} did not fit the rule in ${stage.name}, which does not pass ${them} on.`;
 }
 
-export function Records(props: Shared & { /** The fields of the step in the draft. */ fields: { name: string; type?: string }[]; certain: boolean; stale: boolean; /** Absent where the step cannot be changed. */ onFix?: () => void; onErrors: () => void; table: Table; /** The records that stay at the top. */ held: From[]; onHold: (held: From[]) => void; /** Choose the records of a view. Absent where they cannot be saved. */ onConditions?: (filters: Filter[]) => void }) {
-  const { table, held, onHold, onConditions, fields, host, opened, trial, stage, counted, certain, stale, filters, onFilter, gone, channel, onFix, onErrors } = props;
+export function Records(props: Shared & { /** The fields of the step in the draft. */ fields: { name: string; type?: string }[]; certain: boolean; stale: boolean; /** Absent where the step cannot be changed. */ onFix?: () => void; onErrors: () => void; /** Show only one correlation group, where they are known. */ onGroup?: (f: Filter) => void; table: Table; /** The records that stay at the top. */ held: From[]; onHold: (held: From[]) => void; /** Choose the records of a view. Absent where they cannot be saved. */ onConditions?: (filters: Filter[]) => void }) {
+  const { table, held, onHold, onConditions, fields, host, opened, trial, stage, counted, certain, stale, filters, onFilter, gone, channel, onFix, onErrors, onGroup } = props;
+  const correlation = onGroup && trial.correlation;
   const only = useMemo(() => filters.map((f) => f.clause), [filters]);
   const key = JSON.stringify([trial.trial, stage.name, only]);
   const long = !!table.layout.long;
@@ -99,8 +106,10 @@ export function Records(props: Shared & { /** The fields of the step in the draf
   const given = table.view?.order;
   const usual = given && counted.fields.some((f) => f.name === given.field) ? given : null;
   const order: Order | null = !sorted ? usual : sorted.field ? { field: sorted.field, descending: sorted.descending } : null;
-  const wrong = counted.outcomes.reduce((n, o) => n + (isProblem(o) ? o.shown : 0), 0);
-  const kinds = counted.outcomes.filter((o) => isProblem(o) && o.shown).length;
+  // Those held back are lost as well, although nothing is wrong with them.
+  const lost = (o: Outcome) => isProblem(o) || o.kind === "held";
+  const wrong = counted.outcomes.reduce((n, o) => n + (lost(o) ? o.shown : 0), 0);
+  const kinds = counted.outcomes.filter((o) => lost(o) && o.shown).length;
   // Of thousands of records, the few to look at would be on some later page.
   const first = wrong > 0 && (sorted ? !!sorted.problems : !usual);
   const field = by?.stage === stage.name ? by.field : null;
@@ -121,7 +130,7 @@ export function Records(props: Shared & { /** The fields of the step in the draf
   const way = each && data?.fields.some((f) => each[0] === f || each[0].startsWith(`${f}.`)) ? each : undefined;
   const [head] = headline(counted, data, filters.length > 0, !!trial.failure, certain);
   const shownOutcomes = counted.outcomes.filter((o) => o.shown > 0);
-  const focus = shownOutcomes.find(isProblem) ?? (filters.length && shownOutcomes.length === 1 ? shownOutcomes[0] : undefined);
+  const focus = shownOutcomes.find(isProblem) ?? shownOutcomes.find((o) => o.kind === "held") ?? (filters.length && shownOutcomes.length === 1 ? shownOutcomes[0] : undefined);
   const effect = focus && consequence(focus, stage, trial);
 
   if (single) return <One {...props} row={single} />;
@@ -161,7 +170,7 @@ export function Records(props: Shared & { /** The fields of the step in the draf
         <div className="notice">
           <span>{effect}</span>
           {onFix && (focus.kind === "unmatched" || focus.reason) && <button onClick={onFix}>Change what happens</button>}
-          {focus.kind === "stopped" && <button onClick={onErrors}>See every error</button>}
+          {(focus.kind === "stopped" || focus.kind === "held") && <button onClick={onErrors}>See every error</button>}
         </div>
       )}
       {data.total > 0 && field && groups.value && (
@@ -180,9 +189,9 @@ export function Records(props: Shared & { /** The fields of the step in the draf
       )}
       {wrong > 0 && (wrong < data.total || kinds > 1) && (
         <p className="hint">
-          {first ? "Those with a problem are listed first. " : order ? `Sorted by ${order.field}. ` : "In the order they came. "}
+          {first ? `${counted.outcomes.some((o) => isProblem(o) && o.shown) ? "Those with a problem" : "Those held back"} are listed first. ` : order ? `Sorted by ${order.field}. ` : "In the order they came. "}
           <button className="link" onClick={() => (setSort({ stage: stage.name, descending: false, problems: !first }), setPage({ key, from: 0 }))}>
-            {first ? "List them in the order they came" : "List those with a problem first"}
+            {first ? "List them in the order they came" : `List those ${counted.outcomes.some((o) => isProblem(o) && o.shown) ? "with a problem" : "held back"} first`}
           </button>
         </p>
       )}
@@ -205,6 +214,9 @@ export function Records(props: Shared & { /** The fields of the step in the draf
           table={table}
           held={held}
           onHold={onHold}
+          correlation={correlation}
+          meet={meeting(correlation, trial.stages, stage.name)}
+          onGroup={onGroup}
           named={placed?.value.fields.join() === data.fields.join() ? held.map((h) => placed.value.records[placed.held.findIndex((p) => sameRecord(p, h))]) : undefined}
           views={
             table.views && <Views
@@ -295,7 +307,7 @@ function soughtBy(stage: Stage) {
 }
 
 /** One record as it came in and as it went out. */
-function One({ host, opened, trial, stage, counted, gone, row, stale, channel, onFix }: Shared & { row: Row; stale: boolean; onFix?: () => void }) {
+function One({ host, opened, trial, stage, counted, gone, row, stale, channel, onFix, onGroup }: Shared & { row: Row; stale: boolean; onFix?: () => void; onGroup?: (f: Filter) => void }) {
   const { value } = useAnswer<Record_>(host, opened, trial.trial, { record: { stage: stage.name, id: row.id } }, [], gone);
   const [all, setAll] = useState(false);
   const o = counted.outcomes.find((x) => x.key === row.outcome);
@@ -326,6 +338,7 @@ function One({ host, opened, trial, stage, counted, gone, row, stale, channel, o
           {o && o.kind !== "groups" && `${says(o, counted.kind).replace(/^./, (c) => c.toUpperCase())}${row.value ? `. The value was “${row.value}”` : ""}. `}
           {value.members !== undefined && `Made from ${count(value.members)} ${value.members === 1 ? "record" : "records"}.`}
         </p>
+        {onGroup && row.group && <InGroup row={row} trial={trial} ended={!!o?.ends} onGroup={onGroup} />}
         {asked && asked.every((k) => k.value !== undefined) && (
           <p>
             It looked in {list([...new Set(asked.map((k) => k.from))])} for {list(asked.map((k) => (isQuiet(k.value!) ? `an empty ${k.key}` : show(k.value!).trim() ? `${k.key} ${show(k.value!)}` : `a ${k.key} of only spaces`)))} and found nothing.
@@ -370,6 +383,32 @@ function One({ host, opened, trial, stage, counted, gone, row, stale, channel, o
       )}
       {dropped.length > 0 && !o?.ends && <p className="hint">Not passed on: {dropped.join(", ")}.</p>}
     </>
+  );
+}
+
+/** The correlation group of a record, and what it means for the record. */
+function InGroup({ row, trial, ended, onGroup }: { row: Row; trial: Trial; ended: boolean; onGroup: (f: Filter) => void }) {
+  const group = row.group!;
+  const several = (trial.correlation?.sources.length ?? 0) > 1;
+  const next = following(group, trial.correlation?.sources.find((s) => s.source === group.source)?.fields ?? [], several);
+  const others = group.size - 1;
+  return (
+    <p>
+      {group.alone ? (
+        "It has no value for the correlation key, so it is a correlation group of its own."
+      ) : (
+        <>
+          In correlation group <GroupTag group={group} several={several} /> {others ? `with ${count(others)} other ${unit("", others)}` : "alone"}.{" "}
+        </>
+      )}
+      {row.held && !ended && group.cause && `It will be held back, because record ${count(group.cause.row)} fails at ${placeOf(group.cause)}. `}
+      {!row.held && row.failed && !ended && `It fails at ${placeOf(row.failed)}. `}
+      {others > 0 && next && (
+        <button className="link" onClick={() => onGroup(next)}>
+          Show the whole correlation group
+        </button>
+      )}
+    </p>
   );
 }
 

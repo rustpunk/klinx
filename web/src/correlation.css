@@ -1,0 +1,161 @@
+/* Correlation groups. Purple is theirs alone: it marks the fields and values
+   that make a group, and the records that are held back with one that failed.
+   A bracket, a hollow square and dashes say the same without the colour. */
+.keyed { font-family: var(--mono); font-size: .95em; font-weight: 600; color: var(--group); }
+.gid { position: relative; display: inline-flex; align-items: center; max-width: 100%; min-height: 22px; padding: 0 7px 0 12px; border-radius: 4px; background: var(--group-tint); color: var(--group); font: 600 13px/20px var(--mono); font-variant-numeric: tabular-nums; vertical-align: middle; text-align: left; overflow-wrap: anywhere; }
+.gid::before { content: ""; position: absolute; left: 4px; top: 5px; bottom: 5px; width: 4px; border: 1.5px solid currentColor; border-right: 0; border-radius: 2px 0 0 2px; }
+.gid span + span { margin-left: 7px; padding-left: 7px; box-shadow: inset 1px 0 0 var(--group-line); }
+.gid em { font-style: normal; font-weight: 400; }
+.own { display: inline-flex; align-items: stretch; max-width: 100%; vertical-align: middle; }
+.own .src { padding: 0 8px; border: 1px solid var(--group-line); border-right: 0; border-radius: 4px 0 0 4px; font: 400 13px/20px var(--mono); color: var(--text-2); }
+.own .gid { border-radius: 0 4px 4px 0; }
+
+.mark { flex: none; margin-right: 6px; vertical-align: -2px; }
+.mark path { fill: none; stroke: var(--on-text); stroke-width: 1.8; stroke-linecap: round; }
+.mark .failed { fill: var(--problem); }
+.mark .held { fill: var(--group-tint); stroke: var(--held); stroke-width: 2; }
+[aria-pressed="true"] > .mark .held, .tally[aria-pressed="true"] .mark .held { fill: none; stroke: currentColor; }
+.journeys svg.mark { stroke: none; }
+.key-mark { margin-right: 3px; vertical-align: -3px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
+
+.cost { display: flex; gap: 2px; height: 12px; min-width: 0; }
+.cost i { flex-basis: 0; min-width: 5px; border-radius: 2px; background: var(--strand); }
+.cost i.failed { background: var(--problem); }
+.cost i.held { min-width: 7px; background: var(--group-tint); box-shadow: inset 0 0 0 1.5px var(--held); }
+
+.cells { display: inline-flex; flex-wrap: wrap; gap: 2px; }
+.cells i { display: inline-flex; align-items: center; justify-content: center; gap: 3px; min-width: 24px; height: 20px; padding: 0 4px; border-radius: 3px; background: var(--healthy-tint); color: var(--on-healthy-tint); font: 500 12px/20px var(--mono); font-variant-numeric: tabular-nums; }
+.cells i.held { background: var(--group-tint); box-shadow: inset 0 0 0 1.75px var(--held); color: var(--text); }
+.cells i.failed { background: var(--problem); color: var(--on-text); font-weight: 700; }
+.cells i.faint { background: none; box-shadow: inset 0 0 0 1px var(--line-1); color: var(--text-3); font-weight: 400; }
+.cells svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
+
+/* What failures cost, above the steps. */
+.correlation { display: grid; gap: 8px; padding: 14px 28px 4px; }
+.correlation.large { gap: 4px; padding-bottom: 12px; }
+.says-groups > span:not(.code) { color: var(--text-2); }
+.says-groups > .code { color: var(--text-2); }
+.halves { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 18px 48px; margin-top: 10px; }
+.halves > * { align-self: start; min-width: 0; }
+:is(.causes, .group-hits, .group-map, .lost-groups) { list-style: none; margin: 0; padding: 0; }
+:is(.causes, .group-hits) button { display: grid; width: calc(100% + 20px); margin-inline: -10px; padding: 9px 10px; border: 0; border-radius: 6px; background: none; font-weight: 400; text-align: left; }
+.causes li + li { border-top: 1px solid var(--line-1); }
+.causes button { gap: 6px; }
+:is(.causes, .group-hits) button:hover, .group-map button:hover { background: var(--fill-2); }
+:is(.causes, .group-hits, .group-map) button[aria-pressed="true"] { background: var(--surface); color: var(--text); outline: 2px solid var(--text); outline-offset: -2px; }
+.causes small { font-size: 14px; color: var(--text-2); }
+.causes strong { overflow-wrap: anywhere; }
+.seen { display: contents; }
+.causes .took { display: flex; flex-wrap: wrap; gap: 2px 18px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.causes .took strong { color: var(--text); }
+.causes .common { margin-left: auto; }
+.bad-value { padding: 1px 5px; border-radius: 3px; background: var(--problem-tint); color: var(--on-problem-tint); overflow-wrap: anywhere; }
+.the-group { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
+.the-group > span:last-child:not(:first-child) { font-weight: 400; }
+.twin { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; padding: 8px 12px; border-radius: 6px; background: var(--fill-2); }
+.finder input { width: 100%; min-height: 38px; font-size: 16px; }
+.group-hits button { grid-template-columns: max-content minmax(40px, 1fr) auto; gap: 10px; align-items: center; min-height: 36px; padding-block: 5px; }
+.group-hits button > span:last-child { color: var(--text-2); font-variant-numeric: tabular-nums; }
+.group-map { display: flex; flex-wrap: wrap; gap: 6px; }
+.group-map button { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; min-height: 0; padding: 5px; border: 1px solid var(--line-1); border-radius: 7px; background: none; }
+.group-map button.lost { border-color: var(--held); }
+.group-map .gid { min-height: 18px; font-size: 12px; line-height: 18px; }
+
+/* The same marks in the views of the steps. */
+.journeys .held :is(strong, .what) { color: var(--group); }
+.journeys .held .what { font-weight: 600; }
+.journeys .held .part { overflow: visible; }
+.journeys .held .part i + i, .strip .held i { background: var(--group-tint); box-shadow: inset 0 0 0 1.5px var(--held); }
+.counts button.held { color: var(--group); }
+.counts button.held[aria-pressed="true"] { color: var(--on-text); }
+.yaml .cm-counts .held { color: var(--group); }
+.cost-here { color: var(--text-2); }
+.strand.held { stroke: var(--held); stroke-width: calc(var(--thin) * 1.2); stroke-dasharray: 5 3; }
+.held-end { fill: var(--group-tint); stroke: var(--held); stroke-width: 1.5; }
+.held-end.faint { opacity: 0; }
+button.tally.held { background-image: linear-gradient(var(--group-tint), var(--group-tint)); color: var(--group); }
+.said-here.held { color: var(--text); }
+.held-back { fill: none; stroke: var(--held); stroke-dasharray: 5 3; }
+.sheet.stale .held-back { opacity: .45; }
+.field.ties { color: var(--group); font-weight: 600; }
+.field.ties[aria-pressed="true"] { color: var(--on-text); }
+.stage-name .keyed { font-size: 1em; }
+.tag.held :is(strong, small) { color: var(--light-held); }
+.ways i.held { box-shadow: inset 0 0 0 2px var(--light-held); }
+
+/* Tables. */
+button.to-group { min-height: 24px; padding: 0; border: 0; background: none; text-align: left; }
+button.to-group:hover .gid { text-decoration: underline; text-underline-offset: 3px; }
+button.to-group[aria-pressed="true"] { outline: 2px solid var(--text); outline-offset: 1px; border-radius: 4px; }
+.table td.of-group { padding-block: 2px; }
+.grid tr.held td.why { color: var(--group); }
+.groups-here .why, .lost-groups .why { font-family: var(--sans); }
+
+/* What was rejected, a line for each lost group. */
+.lost-tools { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
+.lost-tools select { max-width: min(100%, 340px); }
+.lost-groups { display: grid; grid-template-columns: 10px fit-content(40%) 110px minmax(0, 1fr) auto; column-gap: 14px; border-block: 1px solid var(--line-1); }
+.lost-groups > li { display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; }
+.lost-groups > li > * { grid-column: 1 / -1; min-width: 0; }
+.lost-groups.stale { opacity: .6; }
+.lost-groups > li + li { border-top: 1px solid var(--line-1); }
+.lost-groups > li > button { display: grid; grid-template-columns: subgrid; gap: 4px 14px; align-items: center; width: 100%; min-height: 42px; padding: 6px 10px 6px 4px; border: 0; border-radius: 0; background: none; font-weight: 400; text-align: left; }
+.lost-groups > li > button:hover { background: var(--fill-1); }
+.lost-groups > li > button:focus-visible { outline-offset: -3px; }
+.lost-groups .because { color: var(--text-2); }
+.lost-groups .taken { font-variant-numeric: tabular-nums; }
+.turn { fill: none; stroke: currentColor; stroke-width: 1.6; }
+[aria-expanded="true"] > .turn { transform: rotate(90deg); }
+.opened { padding: 2px 0 16px 28px; }
+.opened tr.failed td { background: var(--problem-row); }
+.opened td.cause { color: var(--problem-text); font-weight: 600; }
+.every-error > summary { cursor: pointer; padding-block: 6px; font-weight: 600; }
+
+/* The form of a source. */
+.line:has(> .line-body > .key-form) { align-items: start; }
+.line:has(> .line-body > .key-form) > .line-label { padding-top: 9px; }
+.key-form { display: grid; grid-template-columns: minmax(200px, 270px) minmax(0, 1fr); gap: 14px 36px; width: 100%; }
+.key-form fieldset { display: grid; gap: 6px; align-content: start; min-width: 0; margin: 0; padding: 0; border: 0; }
+.tie { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 0 8px; align-items: center; min-height: 40px; padding: 7px 10px; border: 1px solid var(--line-1); border-radius: 6px; cursor: pointer; overflow-wrap: anywhere; }
+.tie:hover { background: var(--fill-1); }
+.tie:has(:checked) { border-color: var(--held); outline: 1px solid var(--held); }
+.tie input { margin: 0; accent-color: var(--text); }
+.tie :is(small, .cost) { grid-column: 2; }
+.tie small { color: var(--text-2); }
+.tie small strong { color: var(--text); }
+.tie .cost { height: 8px; margin-block: 4px 2px; }
+.sizes { width: 100%; max-width: 420px; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.sizes caption { padding-bottom: 4px; font-weight: 600; text-align: left; }
+.sizes :is(th, td) { padding: 2px 0; border: 0; font-weight: 400; text-align: right; white-space: nowrap; }
+.sizes :is(th, td):nth-child(2) { width: 100%; padding-inline: 12px; }
+.sizes :is(th, td):nth-child(4) { padding-left: 14px; }
+.sizes thead th { color: var(--text-2); }
+
+@container (max-width: 640px) { .key-form { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 620px) {
+  .correlation { padding-inline: 14px; }
+  .halves { grid-template-columns: minmax(0, 1fr); }
+  .causes .common { margin-left: 0; }
+  :is(.group-hits, .causes) button { min-height: 44px; }
+  .lost-tools > * { flex: 1 1 100%; }
+  .lost-tools label { display: flex; gap: 8px; align-items: center; }
+  .lost-tools :is(input, select) { flex: 1; min-width: 0; max-width: none; min-height: 44px; font-size: 16px; }
+  .lost-groups { grid-template-columns: 10px minmax(0, 1fr) auto; }
+  .lost-groups > li > button { padding-block: 9px; }
+  .lost-groups .cost, .lost-groups .because { grid-column: 2 / -1; }
+  .lost-groups .taken { grid-row: 1; grid-column: 3; }
+  .opened { padding-left: 0; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .turn { transition: transform .16s ease-out; }
+  .cost { transition: width .28s cubic-bezier(.23, 1, .32, 1); }
+  .cells i { transition: background-color .25s ease, color .25s ease, box-shadow .25s ease; }
+  .held-back { transition: stroke-width .28s cubic-bezier(.23, 1, .32, 1); }
+}
+@media (forced-colors: active) {
+  .cells i, .cost i, .strip .held i { border: 1px solid CanvasText; }
+  .cells i.failed, .cost i.failed { background: CanvasText; }
+  .gid { border: 1px solid CanvasText; }
+  .held-back, .strand.held { stroke: CanvasText; }
+}
+@media (max-width: 380px) { .details .tabs { flex-wrap: wrap; } }

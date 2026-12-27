@@ -213,7 +213,7 @@ export function Pager({ at, size, total, onPage, children }: { at: number; size:
   if (!total) return null;
   return (
     <div className="row">
-      <span className="hint grow">
+      <span className="hint grow shown-part">
         {count(at * size + 1)} to {count(Math.min(total, (at + 1) * size))} of {count(total)}
       </span>
       {total > size && (

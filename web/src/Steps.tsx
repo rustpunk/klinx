@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { CSSProperties, KeyboardEvent, ReactNode } from "react";
-import type { Counted, Followed, Journeys } from "./api";
+import type { Correlation, Counted, Followed, Journeys } from "./api";
+import { costs, keyOf, origins } from "./correlation";
+import type { TheGroup } from "./correlation";
+import { BadMark, HeldMark, KeyFields } from "./Correlation";
 import { lanes } from "./lanes";
 import type { Rail } from "./lanes";
 import { decided, how } from "./lineage";
@@ -43,6 +46,7 @@ function Outcomes({ stage, filtered, copies, picked, onPick }: { stage: Counted;
       {stage.outcomes.map((o) => {
         const { n, says, rest } = tally(o, stage, filtered, copies);
         const bad = isProblem(o) && (!filtered || o.shown);
+        const held = o.kind === "held" && (!filtered || o.shown);
         return (
           <button
             key={o.key}
@@ -50,8 +54,9 @@ function Outcomes({ stage, filtered, copies, picked, onPick }: { stage: Counted;
             onClick={() => onPick(o.key)}
             aria-pressed={o.key === picked}
             aria-label={`${stage.name}: show ${n} ${says}${rest && `, ${rest}`}`}
-            className={`${bad ? "bad" : ""} ${alone && !filtered ? "" : "linked"} ${filtered && !o.shown ? "none" : ""}`}
+            className={`${bad ? "bad" : held ? "held" : ""} ${alone && !filtered ? "" : "linked"} ${filtered && !o.shown ? "none" : ""}`}
           >
+            {bad ? <BadMark /> : !!held && <HeldMark />}
             <strong>
               <Counting>{n}</Counting>
             </strong>{" "}
@@ -82,7 +87,7 @@ function Strip({ stage, most }: { stage: Counted; /** The records of the largest
         {stage.outcomes
           .filter((o) => o.total)
           .map((o) => (
-            <span key={o.key} className={isProblem(o) ? "bad" : o.ends ? "ended" : ""} style={{ flexGrow: o.total }} {...pointing({ stage: stage.name, outcome: o.key })}>
+            <span key={o.key} className={isProblem(o) ? "bad" : o.kind === "held" ? "held" : o.ends ? "ended" : ""} style={{ flexGrow: o.total }} {...pointing({ stage: stage.name, outcome: o.key })}>
               <i style={{ width: o.shown ? `max(3px, ${(o.shown / o.total) * 100}%)` : 0 }} />
             </span>
           ))}
@@ -155,6 +160,8 @@ export function Steps({
   pipeline,
   counted,
   journeys,
+  correlation,
+  group,
   filtered,
   stale,
   testing,
@@ -174,6 +181,9 @@ export function Steps({
   pipeline: Pipeline;
   counted: Map<string, Counted>;
   journeys?: Journeys;
+  correlation?: Correlation | null;
+  /** The one correlation group that is shown. */
+  group?: TheGroup;
   filtered: boolean;
   stale: boolean;
   /** Newer numbers are on their way. */
@@ -277,6 +287,9 @@ export function Steps({
             const lost = filtered && c?.followed === false;
             const was = before?.get(s.name);
             const record = trail?.get(s.name);
+            const key = s.kind === "source" ? keyOf(correlation, s.name) : undefined;
+            const cost = c && costs(c, correlation?.causes, !filtered);
+            const elsewhere = group && none && s.kind === "source" && !origins(counted, s.name).has(group.source.source);
             return (
               <li key={s.name} data-on={on || undefined} className={none ? "none" : ""}>
                 {!drawing && <RailView rail={rails[i]} on={on} />}
@@ -288,6 +301,11 @@ export function Steps({
                         {mark?.changed && <em>{mark.changed}</em>}
                       </span>
                       <small>{does(s, pipeline)}</small>
+                      {key && (
+                        <small>
+                          Correlation group by <KeyFields fields={key.fields} />
+                        </small>
+                      )}
                     </button>
                     <div className="happened">
                       {c && lost ? (
@@ -301,6 +319,12 @@ export function Steps({
                         <div className="outcomes quiet">{mark?.idle ?? (empty ? mark?.ended?.says : "")}</div>
                       )}
                       {c && !lost && !empty && <Strip stage={c} most={most} />}
+                      {elsewhere && <p className="hint">This correlation group is from {group.source.source}.</p>}
+                      {c && !lost && !empty && cost && (
+                        <p className="hint cost-here">
+                          <HeldMark /> {cost}
+                        </p>
+                      )}
                       {c && record && !on && <Made stage={c} record={record} reached={[...trail!.keys()].indexOf(s.name) * stride(trail!.size)} />}
                       {c && s.kind === "aggregate" && c.kind === "aggregate" && !!c.out && !filtered && !failed && <p className="hint">{became(c)}</p>}
                       {c && !empty && mark?.ended && <p className="hint">{mark.ended.says}</p>}

@@ -1,6 +1,6 @@
 // Changes to a pipeline, each returning the whole new text. A change that
 // cannot be made without guessing returns undefined.
-import { at, insertItem, insertPair, pair, removeItem, scalar, setKey, setScalar, setTyped, string } from "./yaml";
+import { addValue, at, dropValue, insertItem, insertPair, pair, removeItem, removePair, scalar, setKey, setScalar, setTyped, string } from "./yaml";
 import type { Mapping, Scalar } from "./yaml";
 import { driver, read } from "./pipeline";
 import type { Input, Pipeline, Setting, Stage } from "./pipeline";
@@ -157,4 +157,21 @@ export function freeName(pipeline: Pipeline, base: string) {
   let name = base;
   for (let i = 2; pipeline.stages.some((s) => s.name === name); i++) name = `${base}_${i}`;
   return name;
+}
+
+/** Make a field a part of the correlation key of a source, or take it out. */
+export function tie(text: string, stage: Stage, field: string, on: boolean): Edit {
+  const [map, key] = [stage.config, "correlation_key"];
+  if (!map) return;
+  const now = at(map, key);
+  if (!now) return on && !pair(map, key) ? setKey(text, map, key, field) : undefined;
+  if (now.kind === "seq") {
+    if (on) return now.items.length ? addValue(text, now, field) : undefined;
+    return now.items.length > 1 ? dropValue(text, now, field) : removePair(text, map, key);
+  }
+  if (now.kind !== "scalar") return;
+  if (!on) return removePair(text, map, key);
+  if (now.style !== "plain" && now.style !== "quoted") return;
+  // The field that is there stays as it is written.
+  return `${text.slice(0, now.from)}[${text.slice(now.from, now.to)}, ${scalar(field)}]${text.slice(now.to)}`;
 }

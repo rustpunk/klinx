@@ -308,6 +308,9 @@ enum Test {
     Record(u32),
     /// Records of the correlation group of this source with these values.
     Group(Vec<String>),
+    /// Records of the correlation groups of this source that are lost for this
+    /// kind of failure, as `errors` numbers them.
+    Lost(u32),
     Field {
         name: String,
         op: Op,
@@ -1357,6 +1360,10 @@ impl Capture {
                 Test::Group(values) => {
                     let known = self.correlation.as_ref()?;
                     known.mark(self, at, values, &mut marks[at])?;
+                }
+                Test::Lost(kind) => {
+                    let known = self.correlation.as_ref()?;
+                    known.mark_lost(self, at, *kind, &mut marks[at])?;
                 }
                 Test::Journey(key) => {
                     let journeys = self.journeys.as_ref()?;
