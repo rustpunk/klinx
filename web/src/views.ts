@@ -1,7 +1,10 @@
 // How the table of records is set up, and the setups that someone saved under a name.
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import type { From, Id } from "./api";
+import { Failed, post } from "./api";
+import type { From } from "./api";
 import type { Filter } from "./Details";
+import { explain } from "./host";
+import type { Opened } from "./host";
 
 /** What someone did to the table. It goes by the names of fields, so it holds at every step. */
 export type Layout = {
@@ -25,7 +28,8 @@ export const MOST_HELD = 5;
 export const MOST_VIEWS = 30;
 
 const DENSE = "klinx-compact-rows";
-const keyOf = (id: Id) => `klinx-views ${JSON.stringify([id.workspace, id.path])}`;
+/** The id of a workspace is new each time it is opened. Its place stays the same. */
+const keyOf = ({ document: { id }, place }: Opened) => `klinx-views ${JSON.stringify([place ?? id.workspace, id.path])}`;
 
 /** Some browsers refuse to keep anything. */
 function kept(key: string) {
@@ -78,27 +82,80 @@ export const lasting = (filters: Filter[]) => filters.filter((f) => "field" in f
 
 export type Table = ReturnType<typeof useTable>;
 
-/** The table of one pipeline, as it stays from step to step. */
-export function useTable(id: Id) {
-  const key = keyOf(id);
-  const [saved, setSaved] = useState(() => recall(key));
-  const view = saved.views.find((v) => v.name === saved.open);
-  const [layout, setLayout] = useState<Layout>(() => (view ? layoutOf(view) : USUAL));
-  const [usual, setUsual] = useState(() => kept(DENSE) === "yes");
+/** Why the server did not do what was asked of the views. */
+function why(e: unknown) {
+  if (e instanceof Failed && e.status === 403) return "Another pipeline was opened on another tab. Open this one again first.";
+  if (e instanceof Failed && e.status === 503) return "The server could not reach your saved views. Try again in a moment.";
+  return explain(e);
+}
+
+/** The saved views of a pipeline: on the server for someone who signed in, if
+ * it keeps them, and otherwise in this browser. Which one was open last is up
+ * to each browser, so a phone and a computer can differ. */
+function useViews(opened: Opened) {
+  const key = keyOf(opened);
+  const remote = opened.views !== undefined;
+  const [saved, setSaved] = useState<Saved>(() => {
+    const here = recall(key);
+    return remote ? { views: (opened.views ?? []).filter(isView), open: here.open } : here;
+  });
   const [lost, setLost] = useState(false);
-  const seen = useRef(key);
-  useEffect(() => {
-    if (seen.current === key) return;
-    // The pipeline got its file, and the views go with it.
-    seen.current = key;
-    if (saved.views.length) setLost(!keep(key, JSON.stringify(saved)));
-  }, [key]);
+  const turn = useRef(0);
+  /** What a browser that keeps nothing has until the page is left. */
+  const only = useRef<Saved>(undefined);
   /** Another tab can have saved some too. */
   const write = (change: (was: Saved) => Saved) => {
-    const now = change(lost ? saved : recall(key));
+    const now = change(only.current ?? recall(key));
+    only.current = keep(key, now.views.length ? JSON.stringify(now) : null) ? undefined : now;
     setSaved(now);
-    setLost(!keep(key, now.views.length ? JSON.stringify(now) : null));
+    setLost(!!only.current);
   };
+  const show = (open?: string) => {
+    if (!remote) return write((was) => ({ ...was, open }));
+    setSaved((was) => ({ ...was, open }));
+    keep(key, open === undefined ? null : JSON.stringify({ open }));
+  };
+  const ask = async (path: string, more: object = {}) => {
+    const mine = ++turn.current;
+    try {
+      const { views } = await post<{ views: View[] }>(path, { document: opened.document.id, ...more });
+      if (mine === turn.current) setSaved((was) => ({ ...was, views: views.filter(isView) }));
+    } catch (e) {
+      throw new Error(why(e));
+    }
+  };
+  return {
+    ...saved,
+    remote,
+    /** The browser did not keep the views. */
+    lost,
+    show,
+    /** One with the same name is replaced. */
+    put: async (view: View) => {
+      if (remote) return ask("views/save", { view });
+      write((was) => {
+        const at = was.views.findIndex((v) => alike(v.name, view.name));
+        return { ...was, views: at < 0 ? [...was.views, view] : was.views.map((v, i) => (i === at ? view : v)) };
+      });
+    },
+    remove: async (name: string) => {
+      if (remote) return ask("views/remove", { name });
+      write((was) => ({ ...was, views: was.views.filter((v) => v.name !== name) }));
+    },
+    /** What was saved elsewhere since. */
+    refresh: async () => {
+      if (remote) await ask("views");
+    },
+  };
+}
+
+/** The table of one pipeline, as it stays from step to step. A `fresh` one has
+ * no file yet that views could belong to. */
+export function useTable(opened: Opened, fresh = false) {
+  const saved = useViews(opened);
+  const view = fresh ? undefined : saved.views.find((v) => v.name === saved.open);
+  const [layout, setLayout] = useState<Layout>(() => (view ? layoutOf(view) : USUAL));
+  const [usual, setUsual] = useState(() => kept(DENSE) === "yes");
   const dense = layout.dense ?? usual;
   return {
     layout,
@@ -109,28 +166,30 @@ export function useTable(id: Id) {
       setUsual(next);
       keep(DENSE, next ? "yes" : null);
     },
-    views: saved.views,
+    /** Absent for a pipeline that is in no file. */
+    views: fresh ? undefined : saved.views,
+    remote: saved.remote,
+    lost: saved.lost,
+    refresh: saved.refresh,
     /** The view that was opened last, which the table may have moved on from. */
     view,
     changed: !!view && told(layout) !== told(view),
-    /** The browser did not keep the views. */
-    lost,
     open: (next?: View) => {
-      write((was) => ({ ...was, open: next?.name }));
+      saved.show(next?.name);
       setLayout(next ? layoutOf(next) : USUAL);
     },
-    /** One with the same name is replaced. */
-    save: (name: string, more: Pick<View, "order" | "filters">) => {
+    save: async (name: string, more: Pick<View, "order" | "filters">) => {
       const next: View = { ...layoutOf({ ...layout, dense }), name, ...more };
-      write(({ views }) => {
-        const at = views.findIndex((v) => alike(v.name, name));
-        return { views: at < 0 ? [...views, next] : views.map((v, i) => (i === at ? next : v)), open: name };
-      });
+      await saved.put(next);
+      saved.show(name);
       setLayout(layoutOf(next));
     },
-    remove: (name: string) => write((was) => ({ views: was.views.filter((v) => v.name !== name), open: was.open === name ? undefined : was.open })),
+    remove: async (name: string) => {
+      await saved.remove(name);
+      if (saved.open === name) saved.show();
+    },
     /** A view that was removed by mistake. */
-    restore: (back: View) => write((was) => ({ ...was, views: [...was.views.filter((v) => !alike(v.name, back.name)), back] })),
+    restore: saved.put,
   };
 }
 

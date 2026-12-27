@@ -1,5 +1,5 @@
 // The saved setups of the table: open one, save this one, or remove one.
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { Filter } from "./Details";
 import { Pop } from "./parts";
 import { MOST_VIEWS, alike, lasting } from "./views";
@@ -21,11 +21,31 @@ function holds(v: View) {
   return parts.length ? parts.join(", ") : "every field";
 }
 
-export function Views({ table, order, changed, filters, onOpen }: { table: Table; order?: Order; changed: boolean; /** Absent where the choice of records cannot be saved. */ filters?: Filter[]; onOpen: (view?: View) => void }) {
-  const { views, view } = table;
+/** Asks what other browsers of this person saved, once it is shown. */
+function Refresh({ act }: { act: () => void }) {
+  useEffect(act, []);
+  return null;
+}
+
+export function Views({ table, views, order, changed, filters, onOpen }: { table: Table; views: View[]; order?: Order; changed: boolean; /** Absent where the choice of records cannot be saved. */ filters?: Filter[]; onOpen: (view?: View) => void }) {
+  const { view } = table;
   const [name, setName] = useState<string>();
   const [along, setAlong] = useState(true);
   const [gone, setGone] = useState<View>();
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState("");
+  const act = async (what: Promise<unknown>, done?: () => void) => {
+    setBusy(true);
+    setProblem("");
+    try {
+      await what;
+      done?.();
+    } catch (e) {
+      setProblem((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
   const written = name ?? view?.name ?? "";
   const same = views.find((v) => alike(v.name, written));
   const conditions = lasting(filters ?? []);
@@ -44,6 +64,7 @@ export function Views({ table, order, changed, filters, onOpen }: { table: Table
     >
       {(close) => (
         <>
+          <Refresh act={() => void table.refresh().then(() => setProblem(""), (e: Error) => setProblem(e.message))} />
           <ul>
             {[undefined, ...views].map((v) => (
               <li key={v?.name ?? "\0"}>
@@ -62,12 +83,13 @@ export function Views({ table, order, changed, filters, onOpen }: { table: Table
                 {v && (
                   <button
                     className="link"
+                    disabled={busy}
                     aria-label={`Remove ${v.name}`}
                     onClick={(e) => {
                       // The button goes with the view.
                       e.currentTarget.closest("ul")?.querySelector("button")?.focus();
-                      setGone(v);
-                      table.remove(v.name);
+                      setGone(undefined);
+                      void act(table.remove(v.name), () => setGone(v));
                     }}
                   >
                     Remove
@@ -82,10 +104,10 @@ export function Views({ table, order, changed, filters, onOpen }: { table: Table
                 {gone.name} is removed.
                 <button
                   className="link"
+                  disabled={busy}
                   onClick={(e) => {
                     e.currentTarget.closest(".pop")?.querySelector("button")?.focus();
-                    table.restore(gone);
-                    setGone(undefined);
+                    void act(table.restore(gone), () => setGone(undefined));
                   }}
                 >
                   Undo
@@ -96,11 +118,12 @@ export function Views({ table, order, changed, filters, onOpen }: { table: Table
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              if (!written.trim() || full) return;
-              table.save(written.trim(), { order, filters: along && conditions.length ? conditions : undefined });
-              setName(undefined);
-              setGone(undefined);
-              close();
+              if (!written.trim() || full || busy) return;
+              void act(table.save(written.trim(), { order, filters: along && conditions.length ? conditions : undefined }), () => {
+                setName(undefined);
+                setGone(undefined);
+                close();
+              });
             }}
           >
             <label>
@@ -113,15 +136,16 @@ export function Views({ table, order, changed, filters, onOpen }: { table: Table
                 <span>Only where {list(conditions.map((f) => f.label))}</span>
               </label>
             )}
-            <button className="primary" disabled={!written.trim() || full}>
-              {same ? `Replace ${same.name}` : "Save view"}
+            <button className="primary" disabled={!written.trim() || full || busy}>
+              {busy ? "Saving…" : same ? `Replace ${same.name}` : "Save view"}
             </button>
+            {problem && <span role="alert" className="problem-text">{problem}</span>}
             <small>
               {full
                 ? `Remove a view first. A pipeline can have ${MOST_VIEWS}.`
                 : table.lost
                   ? "This browser keeps nothing, so views last until you leave this page."
-                  : "Works at every step of this pipeline. Kept in this browser only. Pinned records are not part of it."}
+                  : `Works at every step of this pipeline. ${table.remote ? "Kept with your account, so you have it on your other devices too. No other user sees it." : "Kept in this browser only."} Pinned records are not part of it.`}
             </small>
           </form>
         </>

@@ -197,6 +197,20 @@ test("a view brings back columns, order and records, also at another visit", asy
   await expect(button(page, /^Totals/)).toBeVisible();
 });
 
+test("views are kept until the page is left where the browser keeps nothing", async ({ page, demo }) => {
+  await page.addInitScript(() => {
+    Storage.prototype.setItem = () => {
+      throw new Error("full");
+    };
+  });
+  await open(page, demo);
+  await save(page, "First");
+  await save(page, "Second");
+  await button(page, "View: Second").click();
+  await expect(button(page, /^First/)).toBeVisible();
+  await expect(page.locator(".views-pop")).toContainText("until you leave this page");
+});
+
 test("views that cannot be read are passed over, and other pipelines have their own", async ({ page, demo }) => {
   await open(page, demo);
   await save(page, "Mine");

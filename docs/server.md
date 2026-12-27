@@ -77,7 +77,22 @@ Register a public client using the authorization code flow, S256 PKCE and RS256 
 
 Sign-in mode reads trusted certificate authorities from `/etc/ssl/certs/ca-certificates.crt`, even for an `http` issuer, and does not start without that file. Debian, Ubuntu and Alpine provide it in the `ca-certificates` package; other distributions may need a link to their own bundle.
 
-Unknown keys are rejected. Access depends on the issuer and exact subject. Names and email addresses grant nothing. `history` permits reading committed versions, `pipelines` adds existing files, `create_pipelines` names files an editor may create, `channels` permits reading every channel of the workspace, and `edit_channels` lets an editor also change and add them. Optional `group_roles`, `github`, `tangled` and `public_origin` settings cover roles, repository accounts and an HTTPS origin. Their exact fields are the `Config` types under `crates/klinx-server/src/service/`.
+Unknown keys are rejected. Access depends on the issuer and exact subject. Names and email addresses grant nothing. `history` permits reading committed versions, `pipelines` adds existing files, `create_pipelines` names files an editor may create, `channels` permits reading every channel of the workspace, and `edit_channels` lets an editor also change and add them. Optional `group_roles`, `github`, `tangled`, `public_origin` and `views_folder` settings cover roles, repository accounts, an HTTPS origin and [saved views](#saved-views). Their exact fields are the `Config` types under `crates/klinx-server/src/service/`.
+
+### Saved views
+
+People can save how the table of records is set up under a name. With `views_folder` in the configuration, the server keeps these views for each person, so they have them in every browser. Without it, and in every other mode, each browser keeps its own. The visitor configuration refuses it, because all visitors are one account there.
+
+```json
+"views_folder": "/var/lib/klinx/views"
+```
+
+- The path is absolute and the folder must exist, belong to the user that runs the server and have mode `0700`. It must be apart from checkouts, data locations and web assets. The server does not start otherwise.
+- There is one JSON file for each person who saved a view, named by a hash of the issuer and subject. A view can hold values that someone chose records by, so treat these files as you treat the data. To forget a person's views, delete the file. To keep them, back up the folder.
+- `views`, `views/save` and `views/remove` list and change the views of the open pipeline, and `open` includes them. They always act for the person of the session. No request can name another one. Viewers can use them too, because they do not change the pipeline.
+- A view belongs to the person, the pipeline's path, and either their own checkout or the linked repository by its id. Renaming a pipeline leaves its views behind.
+- A pipeline has at most 30 views of 64 KiB each, and a person at most 8 MiB.
+- A file that cannot be read, or is of a newer version, is never written over. The pipeline still opens, `views` is null, and the client says so.
 
 ## Safety boundaries
 

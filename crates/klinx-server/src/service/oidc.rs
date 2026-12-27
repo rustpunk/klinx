@@ -21,6 +21,9 @@ pub(crate) struct Config {
     client_id: String,
     pub(crate) port: u16,
     pub(crate) public_origin: Option<String>,
+    /// Where the views that people save of the records table are kept. Without
+    /// it each browser keeps its own.
+    pub(crate) views_folder: Option<PathBuf>,
     pub(crate) path: String,
     pub(crate) accounts: Vec<Account>,
 }
@@ -66,6 +69,8 @@ impl Config {
             || self.path != "order_fulfillment.yaml"
             || !matches!(self.group_roles, roles::GroupRoles::Assigned)
             || self.tangled.is_some()
+            // Everyone is the same visitor there and would see all of them.
+            || self.views_folder.is_some()
             || !self.github.as_ref().is_some_and(github::Config::is_visitor)
             || !matches!(self.accounts.as_slice(), [account] if
                 account.subject == "visitor" && account.history

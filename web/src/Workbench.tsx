@@ -210,7 +210,7 @@ export function Workbench({
   const [jump, setJump] = useState(0);
   const [view, setView] = useState<View>("steps");
   const [part, setPart] = useState<Part>("records");
-  const table = useTable(opened.document.id);
+  const table = useTable(opened, fresh);
   const [filters, setFilters] = useState<Filter[]>(table.view?.filters ?? []);
   const [find, setFind] = useState({ field: "", op: "is", value: "" });
   const [said, setSaid] = useState("");

@@ -199,8 +199,9 @@ export function Records(props: Shared & { /** The fields of the step in the draf
           onHold={onHold}
           named={placed?.value.fields.join() === data.fields.join() ? held.map((h) => placed.value.records[placed.held.findIndex((p) => sameRecord(p, h))]) : undefined}
           views={
-            <Views
+            table.views && <Views
               table={table}
+              views={table.views}
               // One that this step has no field for stays with the view.
               order={order ?? (sorted ? undefined : given)}
               changed={table.changed || (!!table.view && !!sorted && JSON.stringify(order) !== JSON.stringify(given ?? null))}

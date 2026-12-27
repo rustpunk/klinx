@@ -10,8 +10,11 @@ This file is lightweight architecture/change memory for future agents. It should
 - **Pinned records go by `from`**, where they started, because `id` is only a place at one step. `named` in `trial/ask` finds up to 16 of them at a step in one answer, whether they fit the conditions or not. At most five can be pinned.
 - **An edit keeps pinned records of sources and lets go of the others.** The number of a group, and of a record that came into shared steps, can mean another one after an edit. New test data lets go of all.
 - **Pinned columns stay at the left only while 110 px are left for the rest**, which is measured. The table says so when some do not. On a narrow screen none stays unless someone pins it.
-- **A saved view holds** pinned, hidden and widened fields, the order, compact rows, how many records are shown at a time, and conditions on values or outcomes. It never holds one record or a journey. It is in `localStorage` under `klinx-views` with the workspace and path, so it is not shared between browsers or people.
-- **Open question:** whether views should be shared through a file in the workspace.
+- **A saved view holds** pinned, hidden and widened fields, the order, compact rows, how many records are shown at a time, and conditions on values or outcomes. It never holds one record or a journey.
+- **The server keeps views for each person who signs in**, when the operator sets `views_folder` (`crates/klinx-server/src/service/views.rs`). Elsewhere they are in `localStorage` under `klinx-views`. Which view was open last is always up to the browser.
+- **Views are JSON files, one for each person, and not a database.** SQLite would add C code to the server build, which the maintainer declined, and its rewrite in Rust still builds C for its default features.
+- **A place names where a pipeline is** (`place` in the `open` reply), because the id of a workspace is new each time a pipeline is opened.
+- **A pipeline without a file has no saved views.** They would have nothing to belong to.
 
 ## 2026-12-26: The Records of a Step Are a Grid
 
