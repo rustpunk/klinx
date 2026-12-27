@@ -116,6 +116,8 @@ for (const colorScheme of ["light", "dark"] as const)
     await page.emulateMedia({ colorScheme });
     await page.setViewportSize({ width: 320, height: 700 });
     await open(page, demo);
+    // One line, with the buttons for the other pages below it.
+    expect(await page.locator(".pager .hint").evaluate((e) => e.getBoundingClientRect().height)).toBeLessThan(30);
     await level(page, /customs.duties/).click();
     await expect(table(page).locator("thead th").first()).toHaveText("customs.duties");
     await expect(table(page).locator("tr.around").first()).toHaveText("1 C-1041 › legs 1 sea › stops 1 Hamburg › containers 1 NX353459 › items 1 PMP-220");

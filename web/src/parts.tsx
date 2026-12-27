@@ -212,7 +212,7 @@ export function Line({ label, children }: { label: string; children: ReactNode }
 export function Pager({ at, size, total, onPage, children }: { at: number; size: number; total: number; onPage: (at: number) => void; children?: ReactNode }) {
   if (!total) return null;
   return (
-    <div className="row">
+    <div className="row pager">
       <span className="hint grow">
         {count(at * size + 1)} to {count(Math.min(total, (at + 1) * size))} of {count(total)}
       </span>

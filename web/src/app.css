@@ -24,6 +24,8 @@ strong { font-weight: 600; }
 .quiet { color: var(--text-3); }
 .strong { font-weight: 600; }
 .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+/* On a narrow screen the buttons go below which part is shown. */
+.pager > .grow { flex-basis: max-content; }
 .stack { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .stack.tight { gap: 4px; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
