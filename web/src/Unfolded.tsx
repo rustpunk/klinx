@@ -62,7 +62,9 @@ type Shape = {
 
 const labelOf = (thing: Thing, tell?: string) => {
   const cell = tell === undefined ? undefined : open(thing).fields.get(tell);
-  return cell === undefined ? "" : show(cell);
+  const text = cell === undefined ? "" : show(cell);
+  // It only tells things apart. All of it is in the row of the thing itself.
+  return text.length > 60 ? `${text.slice(0, 59)}…` : text;
 };
 
 const Line = memo(function Line({ shape, leaf, record, n, starts, ends, shared, above, takes, on, first }: {
@@ -298,7 +300,7 @@ export function Unfolded({ way, things, data, counted, table, busy, onFilter }: 
           </table>
         </div>
         <div className="under">
-          <p className="cell-says" aria-live="polite">
+          <p className="cell-says whole" aria-live="polite">
             {chosen ? (
               belongs(
                 name,

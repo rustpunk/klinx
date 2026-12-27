@@ -742,6 +742,8 @@ input.places { width: 90px; }
 .unfolded .around th > span { position: sticky; left: 12px; display: inline-block; max-width: calc(100cqw - 24px); white-space: normal; overflow-wrap: anywhere; }
 .under { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; min-height: 42px; padding: 4px 6px 4px 12px; border-top: 1px solid var(--line-1); }
 .cell-says { flex: 1 1 280px; min-width: 0; max-height: 82px; overflow: auto; overflow-wrap: anywhere; }
+/* Always short enough to show, so nothing in it has to be scrolled. */
+.cell-says.whole { max-height: none; overflow: visible; }
 .cell-says .code { margin-right: 6px; color: var(--text-2); }
 .cell-says .is { font: 600 13px/20px var(--mono); white-space: pre-wrap; }
 .cell-says small { margin-left: 6px; font-size: 13px; color: var(--text-2); }

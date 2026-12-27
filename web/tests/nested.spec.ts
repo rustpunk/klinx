@@ -121,6 +121,9 @@ for (const colorScheme of ["light", "dark"] as const)
     await expect(table(page).locator("tr.around").first()).toHaveText("1 C-1041 › legs 1 sea › stops 1 Hamburg › containers 1 NX353459 › items 1 PMP-220");
     await leaves(page).nth(5).click();
     await expect(table(page).locator("tr.kin")).toHaveCount(3);
+    // Larger letters need more lines, and all of them are shown.
+    await page.addStyleTag({ content: ".cell-says { font-size: 20px; line-height: 28px; }" });
+    expect(await says(page).evaluate((e) => [e.clientHeight > 82, e.scrollHeight - e.clientHeight])).toEqual([true, 0]);
     await accessible(page, "narrow");
   });
 
