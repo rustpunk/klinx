@@ -706,12 +706,12 @@ mod tests {
         assert_eq!(collapsed.len(), 4);
         assert!(collapsed.iter().all(|r| r.depth == 0));
 
-        // Expand Pipelines: 4 sections + 18 pipeline files.
+        // Expand Pipelines: 4 sections + 19 pipeline files.
         let mut expanded = HashSet::new();
         expanded.insert(NodeId::Section(SectionKind::Pipelines));
         let rows = flatten(&tree, &expanded);
-        assert_eq!(rows.len(), 22);
-        assert_eq!(rows.iter().filter(|r| r.depth == 1).count(), 18);
+        assert_eq!(rows.len(), 23);
+        assert_eq!(rows.iter().filter(|r| r.depth == 1).count(), 19);
 
         // expand_sections expands all four.
         let all = expand_sections(&tree);
