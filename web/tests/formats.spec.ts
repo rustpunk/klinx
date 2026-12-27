@@ -320,3 +320,94 @@ test("a file of segments is written with the settings it needs", async ({ page, 
   await expect(page.getByRole("region", { name: "New step" }).getByRole("status")).toContainText("These records have no tag and value.");
   await expect(button(page, "Add step")).toBeDisabled();
 });
+
+const kind = (page: Page, tag: string) => asks(page).getByRole("region", { name: `Kind ${tag}`, exact: true });
+
+test("lines of several kinds each get their own values", async ({ page, demo }) => {
+  await begin(page, demo, "bank.dat", "HBATCH0042\r\nP00001 1250\r\nN00001rent for january\r\nP00002  890\r\nN00002\r\nT00004\r\n");
+  // The lines of a kind differ in length here, so the person says so.
+  await asks(page).getByLabel("How the file is laid out").selectOption({ label: "It has several kinds of line" });
+  await expect(asks(page).getByRole("region", { name: /^Kind / })).toHaveCount(4);
+  await expect(kind(page, "P")).toContainText("2 lines");
+  await expect(asks(page).getByLabel("What H is")).toHaveValue("header");
+  await expect(asks(page).getByLabel("What T is")).toHaveValue("trailer");
+  await expect(asks(page).getByLabel("What P is")).toHaveCount(0);
+  for (const [tag, name] of [["H", "batch"], ["P", "payment"], ["N", "note"], ["T", "end"]]) await asks(page).getByLabel(`Name of the kind ${tag}`).fill(name);
+  await kind(page, "P").getByRole("textbox", { name: /start at these places/ }).fill("2, 7");
+  await kind(page, "N").getByRole("textbox", { name: /start at these places/ }).fill("2, 7");
+  await asks(page).getByLabel("Name of the value at 2 of P").fill("pay_no");
+  await asks(page).getByLabel("Name of the value at 7 of P").fill("amount");
+  await asks(page).getByLabel("Name of the value at 7 of N").fill("amount");
+  await expect(kind(page, "N").getByRole("alert")).toContainText("amount is string here and int in another kind.");
+  await expect(button(page, "Use this file")).toBeDisabled();
+  await asks(page).getByLabel("Name of the value at 7 of N").fill("remark");
+  await accessible(page);
+  await page.setViewportSize({ width: 320, height: 800 });
+  expect(await asks(page).evaluate((e) => e.scrollWidth - e.clientWidth)).toBe(0);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await button(page, "Use this file").click();
+  await expect(row(page, "result")).toContainText("4 would be written");
+  await expect(row(page, "result")).not.toContainText("problem");
+  expect((await result(page)).flat()).toContain("1250");
+  const text = await written(page);
+  for (const line of ["discriminator: { start: 0, width: 1 }", "line_separator: cr_lf", "- { name: pay_no, type: string, start: 1, width: 5 }", "- { name: amount, type: int, start: 6, width: 5 }", "- { name: remark, type: { nullable: string }, start: 6, width: 16 }", "- { record: end, count: end_1 }", "extract: { record_type: H }"]) expect(text).toContain(line);
+});
+
+test("rows of several kinds each get their own columns", async ({ page, demo }) => {
+  await begin(page, demo, "till.csv", 'kind;who;what;price\nS;Ada\nV;1;"Lamp; red";19.5\nV;2;;45\nS;Tom\nV;3;Desk;120\nE;5\n');
+  await expect(asks(page).getByLabel("What kind is")).toHaveValue("names");
+  await expect(asks(page).getByLabel("What E is")).toHaveValue("trailer");
+  await asks(page).getByLabel("Name of the kind V").fill("sale");
+  await asks(page).getByLabel("Name of the value in column 4 of V").fill("price");
+  await accessible(page);
+  await button(page, "Use this file").click();
+  await expect(row(page, "result")).toContainText("5 would be written");
+  expect((await result(page)).flat()).toContain("Lamp; red");
+  const text = await written(page);
+  for (const line of ['delimiter: ";"', "has_header: true", "discriminator: { field: kind }", "- id: sale", "tag: V", "- { name: price, type: float }", "- { name: sale_2, type: { nullable: string } }", "- { record: E, count: e_1 }"]) expect(text).toContain(line);
+});
+
+test("the example with several kinds of line needs no more than names", async ({ page, demo }) => {
+  await begin(page, demo, "payments.dat", readFileSync("../examples/pipelines/data/payments.dat"));
+  await expect(asks(page).getByRole("region", { name: /^Kind / })).toHaveCount(4);
+  await button(page, "Use this file").click();
+  await expect(row(page, "result")).toContainText("5 would be written");
+  await expect(row(page, "result")).not.toContainText("problem");
+  // The form shows the same kinds.
+  await row(page, "payments").locator(".stage-name").click();
+  await button(page, "Form").click();
+  await expect(page.getByRole("region", { name: "Records of the kind P" })).toContainText("P");
+});
+
+test("an input with several kinds of row is added to a pipeline", async ({ page, demo }) => {
+  await page.goto(`${demo}/?pipeline=order_fulfillment.yaml`);
+  await page.locator(".add-input input[type=file]").setInputFiles({ name: "daily.csv", mimeType: "", buffer: Buffer.from("H,2026-01-02,true,1.5\nD,1,a\nD,2,b\nT,2\n") });
+  await button(page, "Use this file").click();
+  await expect(row(page, "daily")).toContainText("2 read");
+  await expect(page.locator(".run")).not.toContainText("fail");
+});
+
+test("a header can have nothing but its mark, and marks can be numbers", async ({ page, demo }) => {
+  await begin(page, demo, "coded.csv", "01\n02,a,2026-01-02\n02,b,2026-01-03\n03,7\n");
+  await button(page, "Use this file").click();
+  await expect(row(page, "result")).toContainText("3 would be written");
+  const text = await written(page);
+  expect(text).toContain('tag: "02"');
+  expect(text).toContain('extract: { record_type: "01" }');
+});
+
+test("the end of a file has to hold the number of records", async ({ page, demo }) => {
+  await begin(page, demo, "odd.dat", "HX1\nPA00001\nPB00002\nT9\n\n");
+  await expect(asks(page).getByLabel("What T is")).toHaveValue("records");
+  await asks(page).getByLabel("What T is").selectOption("trailer");
+  await expect(kind(page, "T").getByRole("alert")).toContainText("No value in this line is 2, the number of records.");
+  await asks(page).getByLabel("Length of the kind of a line").fill("4");
+  await asks(page).getByLabel("Length of the kind of a line").press("Enter");
+  await expect(asks(page).getByRole("alert")).toContainText("Line 1 ends inside this place.");
+});
+
+test("rows of different lengths can still be of one kind", async ({ page, demo }) => {
+  await begin(page, demo, "short.csv", "state,city,n\nopen,Oslo,1\nshut,Rome\nopen,Bern,2\nshut,Kyiv\n");
+  await asks(page).getByLabel("How the file is laid out").selectOption({ label: "All rows are alike, and the first one names the columns" });
+  await expect(asks(page)).toContainText("Fields: state, city, n");
+});

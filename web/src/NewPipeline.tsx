@@ -22,7 +22,7 @@ export function NewPipeline({ from, dirty, shared, onStart, onClose }: { from: O
         <button onClick={() => dialog.current?.close()}>Close</button>
       </div>
       <p>Start with a file of the kind that you want to read. You get a pipeline that reads the file and writes every record. Then add steps in between.</p>
-      <p className="hint">It can be CSV, JSON, XML, text in columns, X12, EDIFACT, HL7 or SWIFT. The first row of a CSV file must name its columns.</p>
+      <p className="hint">It can be CSV, JSON, XML, text in columns, X12, EDIFACT, HL7 or SWIFT. The first row of a CSV file must name its columns, unless the rows are of several kinds.</p>
       <p className="hint">Klinx suggests what each column holds, such as text, numbers or dates. You can change that. The file is used for tests only.</p>
       {dirty && <p>Your draft is not saved. Save it first, or it will be lost.</p>}
       <div className="row">
@@ -60,6 +60,7 @@ function NewList({ shared }: { shared: Shared }) {
         <PickFile
           label="Take the fields from a file"
           onPick={(_, layout) => {
+            if (layout.kinds) return setProblem("A list to share holds the fields of one kind of record. Choose a file with one kind, or start a pipeline from this one.");
             setProblem("");
             shared.create(to, sharedFields(layout)).then(
               () => shared.open(to),
