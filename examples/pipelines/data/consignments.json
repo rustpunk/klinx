@@ -1,0 +1,1142 @@
+{
+ "consignments": [
+  {
+   "id": "C-1041",
+   "sender": { "name": "Halden Paper", "city": "Gdansk" },
+   "booking": 90071992547409104,
+   "legs": [
+    {
+     "mode": "sea",
+     "stops": [
+      {
+       "port": "Hamburg",
+       "arrived": "2026-05-18",
+       "containers": [
+        {
+         "seal": "NX353459",
+         "temp_c": null,
+         "items": [
+          {
+           "sku": "PMP-220",
+           "qty": 23,
+           "customs": {
+            "code": "8447.44",
+            "duties": [
+             { "kind": "import", "rate": 0.021, "paid_by": { "party": "receiver", "ref": "D-63311" } }
+            ]
+           }
+          },
+          { "sku": "LNS-50", "qty": 29 }
+         ]
+        }
+       ]
+      },
+      {
+       "port": "Hamburg",
+       "arrived": "2026-08-10",
+       "containers": [
+        {
+         "seal": "NX618393",
+         "temp_c": 2.1,
+         "items": [
+          { "sku": "BIK-7S", "qty": 32 }
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "papers": [
+    { "file": "1041-1.pdf", "pages": 9, "scan": 9007199254740993 }
+   ],
+   "tags": [
+    "rush",
+    "cold"
+   ]
+  },
+  {
+   "id": "C-1042",
+   "sender": { "name": "Corrib Dairy", "city": "Oslo" },
+   "booking": 90071992547409105,
+   "legs": [
+    {
+     "mode": "rail",
+     "stops": [
+      {
+       "port": "Hamburg",
+       "arrived": "2026-02-25",
+       "containers": [
+        {
+         "seal": "NX758600",
+         "temp_c": 6.8,
+         "items": [
+          { "sku": "TIL-08", "qty": 37 }
+         ]
+        },
+        {
+         "seal": "NX956723",
+         "temp_c": 4.1,
+         "items": [
+          {
+           "sku": "PMP-220",
+           "qty": 40,
+           "customs": {
+            "code": "6924.71",
+            "duties": [
+             { "kind": "import", "rate": 0.12, "paid_by": { "party": "sender", "ref": "D-93483" } },
+             { "kind": "excise", "rate": 0.12, "paid_by": { "party": "sender", "ref": "D-83011" } }
+            ]
+           }
+          },
+          { "sku": "LNS-50", "qty": 14 }
+         ]
+        }
+       ]
+      },
+      {
+       "port": "Oslo",
+       "arrived": "2026-08-12",
+       "containers": [
+        {
+         "seal": "NX595831",
+         "temp_c": null,
+         "items": [
+          { "sku": "PMP-220", "qty": 23 }
+         ]
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "mode": "road",
+     "stops": [
+      {
+       "port": "Cork",
+       "arrived": "2026-01-28",
+       "containers": [
+        {
+         "seal": "NX796864",
+         "temp_c": 4.2,
+         "items": [
+          {
+           "sku": "LNS-50",
+           "qty": 31,
+           "customs": {
+            "code": "6831.33",
+            "duties": [
+             { "kind": "import", "rate": 0.05, "paid_by": { "party": "receiver", "ref": "D-23238" } },
+             { "kind": "excise", "rate": 0.021, "paid_by": { "party": "receiver", "ref": "D-72182" } },
+             { "kind": "handling", "rate": 0.021, "paid_by": { "party": "receiver", "ref": "D-42723" } }
+            ]
+           }
+          },
+          {
+           "sku": "BIK-7S",
+           "qty": 29,
+           "customs": {
+            "code": "5171.19",
+            "duties": [
+             { "kind": "import", "rate": 0.12, "paid_by": { "party": "sender", "ref": "D-78169" } },
+             { "kind": "excise", "rate": 0.05, "paid_by": { "party": "receiver", "ref": "D-49122" } },
+             { "kind": "handling", "rate": 0.021, "paid_by": { "party": "sender", "ref": "D-12969" } }
+            ]
+           }
+          }
+         ]
+        },
+        {
+         "seal": "NX601503",
+         "temp_c": null,
+         "items": [
+          {
+           "sku": "TIL-08",
+           "qty": 39,
+           "customs": {
+            "code": "6611.78",
+            "duties": [
+             { "kind": "import", "rate": 0.05, "paid_by": { "party": "sender", "ref": "D-31956" } }
+            ]
+           }
+          },
+          {
+           "sku": "TIL-08",
+           "qty": 30,
+           "customs": {
+            "code": "6425.37",
+            "duties": [
+             { "kind": "import", "rate": 0.05, "paid_by": { "party": "sender", "ref": "D-66670" } },
+             { "kind": "excise", "rate": 0.12, "paid_by": { "party": "sender", "ref": "D-60401" } }
+            ]
+           }
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "port": "Rotterdam",
+       "arrived": "2026-07-17",
+       "containers": [
+        {
+         "seal": "NX614841",
+         "temp_c": null,
+         "items": [
+          {
+           "sku": "LNS-50",
+           "qty": 56,
+           "customs": {
+            "code": "4801.85",
+            "duties": [
+             { "kind": "import", "rate": 0.12, "paid_by": { "party": "sender", "ref": "D-35421" } },
+             { "kind": "excise", "rate": 0.021, "paid_by": { "party": "sender", "ref": "D-92656" } },
+             { "kind": "handling", "rate": 0.12, "paid_by": { "party": "receiver", "ref": "D-48011" } }
+            ]
+           }
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "papers": [
+    { "file": "1042-1.pdf", "pages": 4, "scan": 9007199254740994 }
+   ],
+   "tags": []
+  },
+  {
+   "id": "C-1043",
+   "sender": { "name": "Halden Paper", "city": "Turku" },
+   "booking": 90071992547409106,
+   "legs": [
+    {
+     "mode": "sea",
+     "stops": [
+      {
+       "port": "Gdansk",
+       "arrived": "2026-06-10",
+       "containers": [
+        {
+         "seal": "NX977771",
+         "temp_c": 3.5,
+         "items": [
+          {
+           "sku": "PAP-A3",
+           "qty": 29,
+           "customs": {
+            "code": "8033.52",
+            "duties": [
+             { "kind": "import", "rate": 0.05, "paid_by": { "party": "receiver", "ref": "D-99385" } }
+            ]
+           }
+          }
+         ]
+        },
+        {
+         "seal": "NX382850",
+         "temp_c": null,
+         "items": [
+          { "sku": "BIK-7S", "qty": 50 }
+         ]
+        }
+       ]
+      },
+      {
+       "port": "Antwerp",
+       "arrived": "2026-07-26",
+       "containers": [
+        {
+         "seal": "NX427569",
+         "temp_c": null,
+         "items": [
+          {
+           "sku": "LNS-50",
+           "qty": 9,
+           "customs": {
+            "code": "5791.67",
+            "duties": [
+             { "kind": "import", "rate": 0.021, "paid_by": { "party": "receiver", "ref": "D-88485" } },
+             { "kind": "excise", "rate": 0.12, "paid_by": { "party": "receiver", "ref": "D-24298" } },
+             { "kind": "handling", "rate": 0.021, "paid_by": { "party": "receiver", "ref": "D-79737" } }
+            ]
+           }
+          },
+          {
+           "sku": "PMP-220",
+           "qty": 44,
+           "customs": {
+            "code": "5981.41",
+            "duties": [
+             { "kind": "import", "rate": 0.021, "paid_by": { "party": "sender", "ref": "D-57223" } },
+             { "kind": "excise", "rate": 0.12, "paid_by": { "party": "receiver", "ref": "D-57803" } }
+            ]
+           }
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "mode": "rail",
+     "stops": [
+      {
+       "port": "Hamburg",
+       "arrived": "2026-09-18",
+       "containers": [
+        {
+         "seal": "NX726890",
+         "temp_c": 2.9,
+         "items": [
+          {
+           "sku": "PMP-220",
+           "qty": 20,
+           "customs": {
+            "code": "7693.94",
+            "duties": [
+             { "kind": "import", "rate": 0.021, "paid_by": { "party": "sender", "ref": "D-55618" } },
+             { "kind": "excise", "rate": 0.021, "paid_by": { "party": "receiver", "ref": "D-63546" } },
+             { "kind": "handling", "rate": 0.05, "paid_by": { "party": "sender", "ref": "D-33209" } }
+            ]
+           }
+          },
+          { "sku": "TIL-08", "qty": 48 }
+         ]
+        },
+        {
+         "seal": "NX136033",
+         "temp_c": 4.4,
+         "items": [
+          {
+           "sku": "PAP-A3",
+           "qty": 21,
+           "customs": {
+            "code": "5424.52",
+            "duties": [
+             { "kind": "import", "rate": 0.021, "paid_by": { "party": "receiver", "ref": "D-65247" } },
+             { "kind": "excise", "rate": 0.021, "paid_by": { "party": "receiver", "ref": "D-66026" } }
+            ]
+           }
+          },
+          { "sku": "LNS-50", "qty": 7 }
+         ]
+        }
+       ]
+      },
+      {
+       "port": "Oslo",
+       "arrived": "2026-01-25",
+       "containers": [
+        {
+         "seal": "NX115288",
+         "temp_c": 4.3,
+         "items": [
+          {
+           "sku": "BIK-7S",
+           "qty": 7,
+           "customs": {
+            "code": "8671.84",
+            "duties": [
+             { "kind": "import", "rate": 0.021, "paid_by": { "party": "sender", "ref": "D-98370" } },
+             { "kind": "excise", "rate": 0.05, "paid_by": { "party": "receiver", "ref": "D-69280" } }
+            ]
+           }
+          },
+          {
+           "sku": "TIL-08",
+           "qty": 22,
+           "customs": {
+            "code": "7315.62",
+            "duties": [
+             { "kind": "import", "rate": 0.05, "paid_by": { "party": "receiver", "ref": "D-36262" } },
+             { "kind": "excise", "rate": 0.05, "paid_by": { "party": "receiver", "ref": "D-18372" } }
+            ]
+           }
+          }
+         ]
+        },
+        {
+         "seal": "NX521090",
+         "temp_c": 6.4,
+         "items": [
+          {
+           "sku": "CRK-12",
+           "qty": 21,
+           "customs": {
+            "code": "9103.21",
+            "duties": [
+             { "kind": "import", "rate": 0.05, "paid_by": { "party": "sender", "ref": "D-83262" } }
+            ]
+           }
+          },
+          {
+           "sku": "PAP-A3",
+           "qty": 29,
+           "customs": {
+            "code": "7967.86",
+            "duties": [
+             { "kind": "import", "rate": 0.021, "paid_by": { "party": "receiver", "ref": "D-31137" } }
+            ]
+           }
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "papers": [],
+   "tags": [
+    "fragile"
+   ]
+  },
+  {
+   "id": "C-1044",
+   "sender": { "name": "Corrib Dairy", "city": "Oslo" },
+   "booking": 90071992547409107,
+   "legs": [],
+   "papers": [
+    { "file": "1044-1.pdf", "pages": 4, "scan": 9007199254740995 },
+    { "file": "1044-2.pdf", "pages": 4, "scan": 9007199254740996 }
+   ],
+   "tags": []
+  },
+  {
+   "id": "C-1045",
+   "sender": { "name": "Halden Paper", "city": "Cork" },
+   "booking": 90071992547409108,
+   "legs": [
+    {
+     "mode": "sea",
+     "stops": [
+      {
+       "port": "Gdansk",
+       "arrived": "2026-01-23",
+       "containers": [
+        {
+         "seal": "NX478145",
+         "temp_c": 7.1,
+         "items": [
+          {
+           "sku": "PAP-A3",
+           "qty": 47,
+           "customs": {
+            "code": "8030.20",
+            "duties": [
+             { "kind": "import", "rate": 0.021, "paid_by": { "party": "sender", "ref": "D-10675" } }
+            ]
+           }
+          },
+          {
+           "sku": "PMP-220",
+           "qty": 56,
+           "customs": {
+            "code": "7828.35",
+            "duties": [
+             { "kind": "import", "rate": 0.021, "paid_by": { "party": "receiver", "ref": "D-31862" } },
+             { "kind": "excise", "rate": 0.12, "paid_by": { "party": "receiver", "ref": "D-80748" } }
+            ]
+           }
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "papers": [
+    { "file": "1045-1.pdf", "pages": 4, "scan": 9007199254740997 },
+    { "file": "1045-2.pdf", "pages": 3, "scan": 9007199254740998 }
+   ],
+   "tags": [
+    "pallet"
+   ]
+  },
+  {
+   "id": "C-1046",
+   "sender": { "name": "Tiber Ceramics", "city": "Oslo" },
+   "booking": 90071992547409109,
+   "legs": [
+    {
+     "mode": "rail",
+     "stops": [
+      {
+       "port": "Gdansk",
+       "arrived": "2026-08-25",
+       "containers": [
+        {
+         "seal": "NX651620",
+         "temp_c": null,
+         "items": [
+          {
+           "sku": "PMP-220",
+           "qty": 26,
+           "customs": {
+            "code": "7945.98",
+            "duties": [
+             { "kind": "import", "rate": 0.05, "paid_by": { "party": "sender", "ref": "D-90592" } }
+            ]
+           }
+          },
+          {
+           "sku": "TIL-08",
+           "qty": 49,
+           "customs": {
+            "code": "4357.97",
+            "duties": [
+             { "kind": "import", "rate": 0.05, "paid_by": { "party": "sender", "ref": "D-19254" } }
+            ]
+           }
+          }
+         ]
+        },
+        {
+         "seal": "NX227593",
+         "temp_c": 5.2,
+         "items": [
+          {
+           "sku": "LNS-50",
+           "qty": 47,
+           "customs": {
+            "code": "9188.34",
+            "duties": [
+             { "kind": "import", "rate": 0.021, "paid_by": { "party": "sender", "ref": "D-74788" } },
+             { "kind": "excise", "rate": 0.12, "paid_by": { "party": "receiver", "ref": "D-23082" } }
+            ]
+           }
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "papers": [],
+   "tags": []
+  },
+  {
+   "id": "C-1047",
+   "sender": { "name": "Tiber Ceramics", "city": "Gdansk" },
+   "booking": 90071992547409110,
+   "legs": [
+    {
+     "mode": "road",
+     "stops": [
+      {
+       "port": "Cork",
+       "arrived": "2026-01-17",
+       "containers": [
+        {
+         "seal": "NX237749",
+         "temp_c": null,
+         "items": [
+          {
+           "sku": "PMP-220",
+           "qty": 29,
+           "customs": {
+            "code": "6053.41",
+            "duties": [
+             { "kind": "import", "rate": 0.021, "paid_by": { "party": "receiver", "ref": "D-77984" } },
+             { "kind": "excise", "rate": 0.12, "paid_by": { "party": "sender", "ref": "D-17333" } },
+             { "kind": "handling", "rate": 0.05, "paid_by": { "party": "receiver", "ref": "D-29720" } }
+            ]
+           }
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "port": "Turku",
+       "arrived": "2026-08-24",
+       "containers": [
+        {
+         "seal": "NX949175",
+         "temp_c": 6.1,
+         "items": [
+          {
+           "sku": "LNS-50",
+           "qty": 59,
+           "customs": {
+            "code": "5663.35",
+            "duties": [
+             { "kind": "import", "rate": 0.021, "paid_by": { "party": "sender", "ref": "D-16018" } }
+            ]
+           }
+          }
+         ]
+        },
+        {
+         "seal": "NX942145",
+         "temp_c": 6.5,
+         "items": [
+          { "sku": "LNS-50", "qty": 8 },
+          {
+           "sku": "PAP-A3",
+           "qty": 43,
+           "customs": {
+            "code": "8762.49",
+            "duties": [
+             { "kind": "import", "rate": 0.021, "paid_by": { "party": "receiver", "ref": "D-96061" } },
+             { "kind": "excise", "rate": 0.05, "paid_by": { "party": "sender", "ref": "D-31759" } }
+            ]
+           }
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "mode": "road",
+     "stops": [
+      {
+       "port": "Hamburg",
+       "arrived": "2026-04-20",
+       "containers": [
+        {
+         "seal": "NX269760",
+         "temp_c": null,
+         "items": [
+          {
+           "sku": "PMP-220",
+           "qty": 29,
+           "customs": {
+            "code": "4907.84",
+            "duties": [
+             { "kind": "import", "rate": 0.12, "paid_by": { "party": "receiver", "ref": "D-35373" } }
+            ]
+           }
+          },
+          {
+           "sku": "PAP-A3",
+           "qty": 27,
+           "customs": {
+            "code": "8474.14",
+            "duties": [
+             { "kind": "import", "rate": 0.05, "paid_by": { "party": "receiver", "ref": "D-51616" } }
+            ]
+           }
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "papers": [
+    { "file": "1047-1.pdf", "pages": 8, "scan": 9007199254740999 }
+   ],
+   "tags": []
+  },
+  {
+   "id": "C-1048",
+   "sender": { "name": "Tiber Ceramics", "city": "Turku" },
+   "booking": 90071992547409111,
+   "legs": [
+    {
+     "mode": "rail",
+     "stops": [
+      {
+       "port": "Antwerp",
+       "arrived": "2026-09-13",
+       "containers": [
+        {
+         "seal": "NX896655",
+         "temp_c": null,
+         "items": [
+          {
+           "sku": "LNS-50",
+           "qty": 49,
+           "customs": {
+            "code": "5893.81",
+            "duties": [
+             { "kind": "import", "rate": 0.12, "paid_by": { "party": "sender", "ref": "D-33160" } },
+             { "kind": "excise", "rate": 0.021, "paid_by": { "party": "receiver", "ref": "D-63955" } },
+             { "kind": "handling", "rate": 0.12, "paid_by": { "party": "sender", "ref": "D-63165" } }
+            ]
+           }
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "mode": "road",
+     "stops": [
+      {
+       "port": "Antwerp",
+       "arrived": "2026-03-15",
+       "containers": [
+        {
+         "seal": "NX984627",
+         "temp_c": 2,
+         "items": [
+          {
+           "sku": "LNS-50",
+           "qty": 55,
+           "customs": {
+            "code": "4979.26",
+            "duties": [
+             { "kind": "import", "rate": 0.05, "paid_by": { "party": "receiver", "ref": "D-82164" } }
+            ]
+           }
+          }
+         ]
+        },
+        {
+         "seal": "NX421321",
+         "temp_c": 6.1,
+         "items": [
+          {
+           "sku": "BIK-7S",
+           "qty": 13,
+           "customs": {
+            "code": "4215.60",
+            "duties": [
+             { "kind": "import", "rate": 0.05, "paid_by": { "party": "sender", "ref": "D-93457" } },
+             { "kind": "excise", "rate": 0.021, "paid_by": { "party": "receiver", "ref": "D-14956" } },
+             { "kind": "handling", "rate": 0.05, "paid_by": { "party": "sender", "ref": "D-77897" } }
+            ]
+           }
+          },
+          {
+           "sku": "PAP-A3",
+           "qty": 53,
+           "customs": {
+            "code": "7760.84",
+            "duties": [
+             { "kind": "import", "rate": 0.05, "paid_by": { "party": "sender", "ref": "D-25995" } }
+            ]
+           }
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "papers": [
+    { "file": "1048-1.pdf", "pages": 6, "scan": 90071992547409100 },
+    { "file": "1048-2.pdf", "pages": 8, "scan": 90071992547409101 }
+   ],
+   "tags": [
+    "pallet"
+   ]
+  },
+  {
+   "id": "C-1049",
+   "sender": { "name": "Tiber Ceramics", "city": "Gdansk" },
+   "booking": 90071992547409112,
+   "legs": [
+    {
+     "mode": "road",
+     "stops": [
+      {
+       "port": "Antwerp",
+       "arrived": "2026-02-18",
+       "containers": [
+        {
+         "seal": "NX981027",
+         "temp_c": 6.6,
+         "items": [
+          { "sku": "BIK-7S", "qty": 50 }
+         ]
+        }
+       ]
+      },
+      {
+       "port": "Rotterdam",
+       "arrived": "2026-06-25",
+       "containers": [
+        {
+         "seal": "NX525755",
+         "temp_c": 7.3,
+         "items": [
+          {
+           "sku": "CRK-12",
+           "qty": 21,
+           "customs": {
+            "code": "6691.14",
+            "duties": [
+             { "kind": "import", "rate": 0.05, "paid_by": { "party": "receiver", "ref": "D-76312" } },
+             { "kind": "excise", "rate": 0.05, "paid_by": { "party": "receiver", "ref": "D-67240" } }
+            ]
+           }
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "mode": "road",
+     "stops": [
+      {
+       "port": "Hamburg",
+       "arrived": "2026-06-28",
+       "containers": [
+        {
+         "seal": "NX233939",
+         "temp_c": null,
+         "items": [
+          {
+           "sku": "BIK-7S",
+           "qty": 58,
+           "customs": {
+            "code": "8033.45",
+            "duties": [
+             { "kind": "import", "rate": 0.12, "paid_by": { "party": "sender", "ref": "D-80177" } }
+            ]
+           }
+          },
+          {
+           "sku": "TIL-08",
+           "qty": 4,
+           "customs": {
+            "code": "5255.25",
+            "duties": [
+             { "kind": "import", "rate": 0.12, "paid_by": { "party": "sender", "ref": "D-19803" } },
+             { "kind": "excise", "rate": 0.12, "paid_by": { "party": "sender", "ref": "D-20063" } }
+            ]
+           }
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "port": "Hamburg",
+       "arrived": "2026-08-23",
+       "containers": [
+        {
+         "seal": "NX219063",
+         "temp_c": null,
+         "items": [
+          {
+           "sku": "PAP-A3",
+           "qty": 51,
+           "customs": {
+            "code": "7213.44",
+            "duties": [
+             { "kind": "import", "rate": 0.12, "paid_by": { "party": "sender", "ref": "D-26248" } },
+             { "kind": "excise", "rate": 0.021, "paid_by": { "party": "receiver", "ref": "D-60909" } },
+             { "kind": "handling", "rate": 0.021, "paid_by": { "party": "sender", "ref": "D-65621" } }
+            ]
+           }
+          }
+         ]
+        },
+        {
+         "seal": "NX965980",
+         "temp_c": 4.4,
+         "items": [
+          { "sku": "CRK-12", "qty": 20 },
+          {
+           "sku": "BIK-7S",
+           "qty": 42,
+           "customs": {
+            "code": "4294.13",
+            "duties": [
+             { "kind": "import", "rate": 0.05, "paid_by": { "party": "sender", "ref": "D-35866" } },
+             { "kind": "excise", "rate": 0.05, "paid_by": { "party": "receiver", "ref": "D-69704" } },
+             { "kind": "handling", "rate": 0.05, "paid_by": { "party": "sender", "ref": "D-41339" } }
+            ]
+           }
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "papers": [
+    { "file": "1049-1.pdf", "pages": 7, "scan": 90071992547409102 }
+   ],
+   "tags": []
+  },
+  {
+   "id": "C-1050",
+   "sender": { "name": "Tiber Ceramics", "city": "Antwerp" },
+   "booking": 90071992547409113,
+   "legs": [
+    {
+     "mode": "sea",
+     "stops": [
+      {
+       "port": "Gdansk",
+       "arrived": "2026-07-15",
+       "containers": [
+        {
+         "seal": "NX680170",
+         "temp_c": null,
+         "items": [
+          {
+           "sku": "CRK-12",
+           "qty": 29,
+           "customs": {
+            "code": "5427.83",
+            "duties": [
+             { "kind": "import", "rate": 0.021, "paid_by": { "party": "receiver", "ref": "D-17302" } },
+             { "kind": "excise", "rate": 0.12, "paid_by": { "party": "receiver", "ref": "D-38871" } },
+             { "kind": "handling", "rate": 0.05, "paid_by": { "party": "receiver", "ref": "D-61501" } }
+            ]
+           }
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "papers": [
+    { "file": "1050-1.pdf", "pages": 2, "scan": 90071992547409103 }
+   ],
+   "tags": [
+    "rush",
+    "cold"
+   ]
+  },
+  {
+   "id": "C-1051",
+   "sender": { "name": "Halden Paper", "city": "Turku" },
+   "booking": 90071992547409114,
+   "legs": [
+    {
+     "mode": "road",
+     "stops": [
+      {
+       "port": "Turku",
+       "arrived": "2026-02-11",
+       "containers": [
+        {
+         "seal": "NX125995",
+         "temp_c": null,
+         "items": [
+          {
+           "sku": "PAP-A3",
+           "qty": 35,
+           "customs": {
+            "code": "7097.75",
+            "duties": [
+             { "kind": "import", "rate": 0.021, "paid_by": { "party": "sender", "ref": "D-18866" } },
+             { "kind": "excise", "rate": 0.12, "paid_by": { "party": "receiver", "ref": "D-34093" } },
+             { "kind": "handling", "rate": 0.05, "paid_by": { "party": "receiver", "ref": "D-67450" } }
+            ]
+           }
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "port": "Antwerp",
+       "arrived": "2026-03-16",
+       "containers": [
+        {
+         "seal": "NX333298",
+         "temp_c": 5.1,
+         "items": [
+          {
+           "sku": "PMP-220",
+           "qty": 52,
+           "customs": {
+            "code": "8055.67",
+            "duties": [
+             { "kind": "import", "rate": 0.021, "paid_by": { "party": "sender", "ref": "D-74867" } },
+             { "kind": "excise", "rate": 0.05, "paid_by": { "party": "receiver", "ref": "D-24781" } }
+            ]
+           }
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "mode": "road",
+     "stops": [
+      {
+       "port": "Cork",
+       "arrived": "2026-08-12",
+       "containers": [
+        {
+         "seal": "NX523459",
+         "temp_c": 3.8,
+         "items": [
+          {
+           "sku": "BIK-7S",
+           "qty": 45,
+           "customs": {
+            "code": "4170.60",
+            "duties": [
+             { "kind": "import", "rate": 0.021, "paid_by": { "party": "receiver", "ref": "D-80413" } },
+             { "kind": "excise", "rate": 0.05, "paid_by": { "party": "receiver", "ref": "D-44063" } }
+            ]
+           }
+          }
+         ]
+        },
+        {
+         "seal": "NX316535",
+         "temp_c": 6.3,
+         "items": [
+          {
+           "sku": "TIL-08",
+           "qty": 55,
+           "customs": {
+            "code": "8309.83",
+            "duties": [
+             { "kind": "import", "rate": 0.12, "paid_by": { "party": "receiver", "ref": "D-79418" } },
+             { "kind": "excise", "rate": 0.05, "paid_by": { "party": "sender", "ref": "D-47945" } },
+             { "kind": "handling", "rate": 0.021, "paid_by": { "party": "receiver", "ref": "D-69409" } }
+            ]
+           }
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "port": "Gdansk",
+       "arrived": "2026-09-26",
+       "containers": [
+        {
+         "seal": "NX416059",
+         "temp_c": null,
+         "items": [
+          {
+           "sku": "TIL-08",
+           "qty": 34,
+           "customs": {
+            "code": "8548.61",
+            "duties": [
+             { "kind": "import", "rate": 0.12, "paid_by": { "party": "receiver", "ref": "D-37056" } }
+            ]
+           }
+          }
+         ]
+        },
+        {
+         "seal": "NX761220",
+         "temp_c": 5,
+         "items": [
+          {
+           "sku": "BIK-7S",
+           "qty": 28,
+           "customs": {
+            "code": "7847.82",
+            "duties": [
+             { "kind": "import", "rate": 0.021, "paid_by": { "party": "receiver", "ref": "D-54660" } },
+             { "kind": "excise", "rate": 0.021, "paid_by": { "party": "sender", "ref": "D-37120" } }
+            ]
+           }
+          },
+          {
+           "sku": "LNS-50",
+           "qty": 13,
+           "customs": {
+            "code": "7735.54",
+            "duties": [
+             { "kind": "import", "rate": 0.05, "paid_by": { "party": "sender", "ref": "D-26099" } },
+             { "kind": "excise", "rate": 0.05, "paid_by": { "party": "sender", "ref": "D-75727" } }
+            ]
+           }
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "papers": [],
+   "tags": [
+    "pallet"
+   ]
+  },
+  {
+   "id": "C-1052",
+   "sender": { "name": "Tiber Ceramics", "city": "Turku" },
+   "booking": 90071992547409115,
+   "legs": [
+    {
+     "mode": "sea",
+     "stops": [
+      {
+       "port": "Turku",
+       "arrived": "2026-06-17",
+       "containers": [
+        {
+         "seal": "NX710857",
+         "temp_c": null,
+         "items": [
+          { "sku": "PMP-220", "qty": 44 }
+         ]
+        },
+        {
+         "seal": "NX195118",
+         "temp_c": null,
+         "items": [
+          {
+           "sku": "PMP-220",
+           "qty": 6,
+           "customs": {
+            "code": "4730.94",
+            "duties": [
+             { "kind": "import", "rate": 0.12, "paid_by": { "party": "receiver", "ref": "D-63448" } }
+            ]
+           }
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "port": "Rotterdam",
+       "arrived": "2026-04-17",
+       "containers": [
+        {
+         "seal": "NX627010",
+         "temp_c": 2.4,
+         "items": [
+          {
+           "sku": "TIL-08",
+           "qty": 41,
+           "customs": {
+            "code": "8880.28",
+            "duties": [
+             { "kind": "import", "rate": 0.05, "paid_by": { "party": "receiver", "ref": "D-58210" } }
+            ]
+           }
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "papers": [],
+   "tags": [
+    "fragile"
+   ]
+  }
+ ]
+}

@@ -710,6 +710,36 @@ input.places { width: 90px; }
 .grip { position: absolute; top: 0; right: 0; width: 9px; height: 100%; cursor: col-resize; touch-action: none; }
 .grip::after { content: ""; position: absolute; inset: 8px 0 8px auto; width: 1px; background: var(--line-1); }
 .grip:is(:hover, :active)::after { inset-block: 0; width: 3px; background: var(--draft-text); }
+/* What each row of the table is. */
+.levels { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.levels .chips { flex-wrap: wrap; padding: 0; overflow: visible; }
+.levels .chip { min-height: 30px; padding-block: 3px; font: 13px/20px var(--mono); border-color: var(--control-line); }
+.levels .chip small { font-size: 13px; color: var(--text-2); }
+.levels .chip[aria-pressed="true"] { background: var(--text); border-color: var(--text); color: var(--on-text); }
+.levels .chip[aria-pressed="true"] small { color: inherit; }
+/* A row for each thing in a list. The things around it are told once, in the row they start with. */
+.unfolded { container-type: inline-size; scroll-padding-top: 52px; }
+.grid.unfolded td { transition: background-color .14s ease-out; }
+.unfolded small { font-size: inherit; color: var(--text-2); }
+.unfolded .again { opacity: 0; }
+.unfolded .again button { pointer-events: none; }
+.unfolded tr:is(:hover, [aria-selected="true"]) .again { opacity: 1; }
+.unfolded tr:is(:hover, [aria-selected="true"]) .again button { pointer-events: auto; }
+.unfolded .rank { border-left: 1px solid var(--line-1); }
+.unfolded tbody tr:focus-visible { outline: 2px solid var(--draft-text); outline-offset: -2px; }
+/* The selected row, the rows beside it in the same list, and each thing around them as one block. */
+.grid.unfolded tbody tr.kin :is(td, th), .grid.unfolded tbody td.of { background: var(--healthy-tint); }
+.grid.unfolded tbody tr[aria-selected="true"] td { background: color-mix(in oklab, var(--strand) 34%, var(--surface)); color: var(--text); }
+.unfolded tr[aria-selected="true"] :is(td.own, td.rank), .unfolded td.of .once { font-weight: 700; }
+.unfolded tr[aria-selected="true"] :is(small, .nil) { color: inherit; }
+/* From the row that says it down to the row that takes it. */
+.unfolded td.way::before { content: ""; position: absolute; inset: 0 auto 0 0; width: 2px; background: var(--strand); }
+.unfolded td.way.first::before { top: 6px; }
+.unfolded tr[aria-selected="true"] td.way::before { bottom: 6px; }
+/* All of a long value can be read in the row that is selected. */
+.unfolded tr[aria-selected="true"] td.own { white-space: pre-wrap; overflow-wrap: anywhere; }
+.unfolded .around th { padding-block: 8px 4px; border-bottom-color: var(--line-1); max-width: none; font-weight: 600; overflow: visible; }
+.unfolded .around th > span { position: sticky; left: 12px; display: inline-block; max-width: calc(100cqw - 24px); white-space: normal; overflow-wrap: anywhere; }
 .under { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; min-height: 42px; padding: 4px 6px 4px 12px; border-top: 1px solid var(--line-1); }
 .cell-says { flex: 1 1 280px; min-width: 0; max-height: 82px; overflow: auto; overflow-wrap: anywhere; }
 .cell-says .code { margin-right: 6px; color: var(--text-2); }

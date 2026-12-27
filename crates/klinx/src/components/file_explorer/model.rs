@@ -544,6 +544,7 @@ mod tests {
         let expected = [
             "accounts.yaml",
             "audit_join.yaml",
+            "consignments.yaml",
             "customer_clean.yaml",
             "customer_etl.yaml",
             "hopping_sliding_5m_1h.yaml",

@@ -542,3 +542,11 @@ Klinx and Dioxus Desktop share rfd 0.17.2 with XDG portal support on Linux. This
 - An empty value makes any field of such a file `nullable`, texts too. The reader of several kinds refuses an empty text otherwise, unlike the one for a plain CSV file.
 - Fields of one name in several kinds are one field after the source, so they need one type. Suggested names begin with the name of their kind and never meet.
 - A shared list of fields is not made from such a file, because headers are read by the source and not by its schema.
+
+## 2026-12-27 — Rows for the lists inside records
+
+- A cell with a list or a group arrives in the browser as JSON text. `web/src/nested.ts` is the only place that reads it, and it keeps every digit of a number, which `JSON.parse` alone does not. A group only adds dotted names, as in Clinker, so only a list of things makes a level.
+- `Unfolded.tsx` gives each thing at a chosen level a row. It works on the records of the page that is loaded, and its counts say so. The server still sorts, filters and pages whole records, so these rows cannot be sorted by a value inside them.
+- A record or a thing with nothing at that level keeps one row, as `keep_empty` does in the engine.
+- The chosen level belongs to the table of the pipeline (`useTable()`), so it stays from step to step. It is not saved in a view.
+- XML has no such levels: Clinker reads repeats inside repeats as one list for each field.

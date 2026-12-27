@@ -5,6 +5,7 @@ import { Grid, Waiting } from "./Grid";
 import { Effects } from "./Effects";
 import type { Host, Opened } from "./host";
 import { useGlide } from "./motion";
+import { inside, levels } from "./nested";
 import { Pager, Pick } from "./parts";
 import { AS_IS, expressions, rewrites, usedBeyond, uses } from "./lineage";
 import type { Named } from "./lineage";
@@ -12,6 +13,7 @@ import type { Path, Pin, View } from "./lineage";
 import { driver, lookedUp, rewritten, unread } from "./pipeline";
 import type { Pipeline, Stage } from "./pipeline";
 import { Passing, passes } from "./Steps";
+import { Levels, Unfolded } from "./Unfolded";
 import { Views } from "./Views";
 import { sameRecord } from "./views";
 import type { Order, Table, View as Setup } from "./views";
@@ -113,6 +115,10 @@ export function Records(props: Shared & { /** The fields of the step in the draf
   if (named.current && named.value) last.current = { trial: trial.trial, held, value: named.value };
   const placed = last.current?.trial === trial.trial ? last.current : undefined;
   const data = rows.current || rows.value?.fields.join() === counted.fields.map((f) => f.name).join() ? rows.value : undefined;
+  const things = useMemo(() => data?.rows.map((r) => inside(r, data.fields)) ?? [], [data]);
+  const nested = useMemo(() => levels(things), [things]);
+  const { each, setEach } = table;
+  const way = each && data?.fields.some((f) => each[0] === f || each[0].startsWith(`${f}.`)) ? each : undefined;
   const [head] = headline(counted, data, filters.length > 0, !!trial.failure, certain);
   const shownOutcomes = counted.outcomes.filter((o) => o.shown > 0);
   const focus = shownOutcomes.find(isProblem) ?? (filters.length && shownOutcomes.length === 1 ? shownOutcomes[0] : undefined);
@@ -180,7 +186,9 @@ export function Records(props: Shared & { /** The fields of the step in the draf
           </button>
         </p>
       )}
-      {data.total > 0 && (
+      {data.total > 0 && (nested.length > 0 || way) && <Levels levels={nested} way={way} shown={data.rows.length} total={data.total} kind={counted.kind} onWay={setEach} />}
+      {data.total > 0 && way && <Unfolded key={JSON.stringify([stage.name, way])} way={way} things={things} data={data} counted={counted} table={table} busy={!rows.current} onFilter={onFilter} />}
+      {data.total > 0 && !way && (
         <Grid
           keys={(!stale && !channel && soughtBy(stage)) || []}
           data={data}
