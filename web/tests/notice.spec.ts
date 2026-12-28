@@ -65,8 +65,40 @@ test("the public demo takes no file before the person agrees that it is sent awa
   await expect(notice(page)).toBeHidden();
 });
 
+test("the public demo says beside each file button where files go", async ({ page, demo }) => {
+  await remote(page, demo);
+  const says = /sent to a server run by Rustpunk.*personal, customer or confidential/;
+  const add = page.locator(".add-input");
+  await expect(add).toContainText(says);
+  await expect(add.locator("input[type=file]")).toHaveAccessibleDescription(says);
+  await page.locator(".stage-name", { hasText: "orders" }).first().click();
+  await page.getByRole("button", { name: "Form", exact: true }).click();
+  await expect(page.locator(".form .file-note")).toContainText(says);
+  await page.getByRole("button", { name: "New pipeline" }).click();
+  await expect(page.getByRole("dialog", { name: "New pipeline" })).toContainText(says);
+
+  for (const [scheme, width] of [["light", 1440], ["dark", 320]] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.setViewportSize({ width, height: 850 });
+    await accessible(page, scheme);
+    if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/beside-new-${width}.png` });
+  }
+  await page.keyboard.press("Escape");
+  for (const [scheme, width] of [["dark", 320], ["light", 1440]] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.setViewportSize({ width, height: 850 });
+    await add.scrollIntoViewIfNeeded();
+    await accessible(page, scheme);
+    if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/beside-add-${width}.png` });
+    if (process.env.SHOTS) await page.locator(".form .file-note").scrollIntoViewIfNeeded();
+    if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/beside-form-${width}.png` });
+  }
+});
+
 test("a demo on this computer sends nothing away and does not ask", async ({ page, demo }) => {
   await page.goto(`${demo}/?pipeline=order_fulfillment.yaml`);
+  await expect(page.locator(".add-input")).toBeVisible();
+  await expect(page.locator(".file-note")).toHaveCount(0);
   const chooser = page.waitForEvent("filechooser");
   await page.locator(".add-input label").click();
   await chooser;
