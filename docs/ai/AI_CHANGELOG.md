@@ -4,6 +4,12 @@
 
 This file is lightweight architecture/change memory for future agents. It should record durable facts, major changes, and resolved uncertainty. Do not invent past decisions.
 
+## 2026-12-28: The Public Demo Asks Before It Takes a File
+
+- **Every button that chooses files is a `FileButton`** (`web/src/FileButton.tsx`). A new one must be too, because it is the only place where the public demo says that files go to its server.
+- **It takes no file before the person ticks that they use sample data only**, also none that is dropped on it. The answer lasts for the browser tab.
+- **It asks only in demo mode, and only if the page does not come from this computer.** A workspace server belongs to the people who use it.
+
 ## 2026-12-26: Pinned Columns, Pinned Records and Saved Views
 
 - **`useTable` in `web/src/views.ts` holds how the table is set up**, for the whole pipeline and by field name. A name that a step does not have is ignored there and kept for the others.

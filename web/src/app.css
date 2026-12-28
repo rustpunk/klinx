@@ -624,6 +624,8 @@ dialog.tall { height: min(720px, calc(100dvh - 28px)); }
 dialog.wide { width: min(860px, calc(100vw - 28px)); }
 dialog > * { flex-shrink: 0; }
 dialog label.row > input[type="radio"] { flex: none; }
+dialog .agree { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px; align-items: start; padding: 12px; border: 1px solid var(--control-line); border-radius: 6px; cursor: pointer; }
+dialog .agree input { width: 18px; height: 18px; min-height: 0; margin: 1px 0 0; }
 .lines { width: max-content; padding: 6px 8px; font-size: 14px; line-height: 26px; }
 .lines span { display: inline-block; white-space: pre; cursor: pointer; border-left: 1px solid transparent; box-sizing: content-box; }
 .lines .even { background: var(--fill-2); }

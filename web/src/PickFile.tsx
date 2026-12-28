@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { fixedLayout, recognise, suggestedStarts } from "./formats";
 import type { Found, Lines, Reading } from "./formats";
+import { FileButton } from "./FileButton";
 import { Kinds } from "./Kinds";
 import { Marks } from "./Marks";
 import { Pick } from "./parts";
@@ -31,18 +32,7 @@ export function PickFile({ label, primary, onPick }: { label: string; primary?: 
   };
   return (
     <>
-      <label className={primary ? "button primary" : "button"}>
-        {label}
-        <input
-          type="file"
-          className="visually-hidden"
-          onChange={(e) => {
-            void load(e.target.files?.[0]);
-            // The same file can be chosen again after it was corrected.
-            e.target.value = "";
-          }}
-        />
-      </label>
+      <FileButton label={label} primary={primary} onFiles={([file]) => void load(file)} />
       {problem && (
         <span role="alert" className="problem-text">
           {problem}

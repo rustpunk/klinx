@@ -130,7 +130,7 @@ process.stdout.write(`<!doctype html>
 <main><section class="intro"><h1>${title}</h1>
 <p>Klinx tests a data pipeline and shows you its records at each step: what was read, what changed, what found no match and where each one went.</p>
 <a class="open" href="/demo/">Open the demo</a>
-<p class="terms">No sign-up. Use sample data only. Your changes are sent to be tested but not saved, so download anything you want to keep.</p></section>
+<p class="terms">No sign-up. Use sample data only. Your changes and the files you choose are sent to our server to be tested but not saved, so download anything you want to keep.</p></section>
 ${figure}</main>
 <footer>Also here: <a href="/temporal/">run a Temporal workflow and see its telemetry</a></footer>
 </body></html>

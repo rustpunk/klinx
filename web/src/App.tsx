@@ -3,6 +3,7 @@ import { Failed, again, post } from "./api";
 import type { Along, Id } from "./api";
 import { explain, host as connect } from "./host";
 import type { Host, Opened } from "./host";
+import { PublicServer, isRemote } from "./FileButton";
 import { Git } from "./Git";
 import { NewPipeline } from "./NewPipeline";
 import type { Started } from "./NewPipeline";
@@ -525,5 +526,11 @@ function Workspace() {
 }
 
 export function App() {
-  return auth === "demo" ? <Demo /> : <Workspace />;
+  return auth === "demo" ? (
+    <PublicServer value={isRemote()}>
+      <Demo />
+    </PublicServer>
+  ) : (
+    <Workspace />
+  );
 }
