@@ -153,6 +153,8 @@ test("a view brings back columns, order and records, also at another visit", asy
   await expect(heads(page).nth(1)).toHaveAttribute("aria-sort", "ascending");
   await grid(page).getByRole("gridcell", { name: "PROD-B" }).first().click();
   await button(page, "Show only records with this value").click();
+  // The rows from before the choice stay until the new ones are there.
+  await expect(numbers(page)).toHaveCount(2);
   const shown = await numbers(page).allTextContents();
   await button(page, "Views").click();
   await accessible(page, "saving a view");

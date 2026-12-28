@@ -7,6 +7,7 @@ import { Formula } from "./Formula";
 import type { Try } from "./Formula";
 import { note, option, removable, remove, setting } from "./edits";
 import type { Edit } from "./edits";
+import { FileButton } from "./FileButton";
 import { FileSettings, Format, covered } from "./FileSettings";
 import { PLACES, SchemaFields, SourceFields } from "./SchemaFields";
 import { KeyForm } from "./KeyForm";
@@ -394,10 +395,11 @@ function Source(props: FormProps) {
             {own ? <span className="code">{own.name}</span> : assigned[stage.name] ? <span className="code">{assigned[stage.name]}</span> : "No file chosen"}
             {counted && !stale && `, ${count(counted.received)} ${counted.received === 1 ? "record" : "records"}`}
           </span>
-          <label className="button">
-            {own || assigned[stage.name] ? (several ? "Use other files" : "Use another file") : several ? "Choose files" : "Choose a file"}
-            <input type="file" multiple={several} className="visually-hidden" onChange={(e) => void load([...(e.target.files ?? [])])} />
-          </label>
+          <FileButton
+            label={own || assigned[stage.name] ? (several ? "Use other files" : "Use another file") : several ? "Choose files" : "Choose a file"}
+            multiple={several}
+            onFiles={(files) => void load(files)}
+          />
           {own && assigned[stage.name] && <button onClick={() => onData(stage.name)}>Go back to {assigned[stage.name]}</button>}
         </div>
         {problem ? <span className="problem-text">{problem}</span> : <span className="hint">Only this test uses it. The pipeline and its real input stay as they are.</span>}
