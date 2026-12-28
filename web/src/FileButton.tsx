@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useId, useRef, useState } from "react";
 
 /** Whether files go to the public demo, and not to a server of one's own. */
 export const PublicServer = createContext(false);
@@ -27,11 +27,13 @@ function agree() {
   }
 }
 
-/** The one way to choose files. On a public server it first says where they go,
- * once for each browser tab, and takes none before the person agrees. */
+/** The one way to choose files. On a public server it always says beside the
+ * button where they go. It asks once for each browser tab, and takes none
+ * before the person agrees. */
 export function FileButton({ label, primary, multiple, onFiles }: { label: string; primary?: boolean; multiple?: boolean; onFiles: (files: File[]) => void }) {
   const isPublic = useContext(PublicServer);
   const input = useRef<HTMLInputElement>(null);
+  const note = useId();
   const [asking, setAsking] = useState(false);
   const refused = () => isPublic && !hasAgreed();
   return (
@@ -41,6 +43,7 @@ export function FileButton({ label, primary, multiple, onFiles }: { label: strin
         <input
           ref={input}
           type="file"
+          aria-describedby={isPublic ? note : undefined}
           multiple={multiple}
           className="visually-hidden"
           onClick={(e) => {
@@ -58,6 +61,11 @@ export function FileButton({ label, primary, multiple, onFiles }: { label: strin
           }}
         />
       </label>
+      {isPublic && (
+        <span id={note} className="hint file-note">
+          Files are sent to a server run by Rustpunk. Do not use personal, customer or confidential data.
+        </span>
+      )}
       {asking && (
         <Notice
           onClose={() => setAsking(false)}
